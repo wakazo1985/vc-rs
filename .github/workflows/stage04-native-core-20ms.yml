@@ -640,7 +640,7 @@ jobs:
           #include <vector>
           using Clock=std::chrono::steady_clock;
           double ms(Clock::time_point t){return std::chrono::duration<double,std::milli>(Clock::now()-t).count();}
-          void require(bool v,const char* msg){if(!v) throw std::runtime_error(msg);}
+          void require(bool v,const std::string& msg){if(!v) throw std::runtime_error(msg);}
           struct Preset{const char* name;int pitch;float index,protect,rms;const char* pth_sha;const char* index_sha;int sr;};
           constexpr std::array<Preset,4> presets{{
           #include "presets.inc"

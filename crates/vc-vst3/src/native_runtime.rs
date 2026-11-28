@@ -130,7 +130,7 @@ impl PluginRuntime {
     pub(crate) fn converter_ready(&self)->bool{!self.shared.core.load(Ordering::Acquire).is_null()}
     pub fn current_latency(&self)->u32{self.shared.delay.load(Ordering::Acquire)}
     pub fn tail_samples(&self)->Option<u32>{self.converter_ready().then(||self.current_latency())}
-    pub fn reset(&mut self){let p=self.shared.core.load(Ordering::Acquire);if !p.is_null(){unsafe{((*p).reset)((*p).engine);}}self.last_slot=4;}
+    pub fn reset(&mut self){let p=self.shared.core.load(Ordering::Acquire);if !p.is_null(){unsafe{((*p).reset)((*p).engine);}}self.last_slot=u32::MAX;}
     pub fn prime_original(&mut self,channels:&mut [&mut [f32]]){self.feed(channels,4,false);}
     pub fn process_block(&mut self,channels:&mut [&mut [f32]]){
         let slot=self.params.selected_voice();
