@@ -28,6 +28,8 @@ on:
   push:
     branches: [main, dev]
   pull_request:
+    paths-ignore:
+      - '.github/workflows/stage*.yml'
 
 # A newer push to the same ref cancels its still-running CI.
 concurrency:

@@ -1,6 +1,7 @@
 name: Stage 04 Windows CUDA native build
 on:
   pull_request:
+    types: [opened, reopened]
     branches: [main]
     paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml']
   push:
@@ -14,6 +15,9 @@ jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 55
+    concurrency:
+      group: voicebank-windows-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -42,7 +46,7 @@ jobs:
         id: vcpkg-cache
         with:
           path: ${{ runner.temp }}/voicebank-vcpkg-cache
-          key: voicebank-win-vcpkg-${{ runner.os }}-${{ hashFiles('.github/workflows/stage04-windows-cuda.yml') }}
+          key: voicebank-win-vcpkg-v1-${{ runner.os }}-x64
           restore-keys: voicebank-win-vcpkg-${{ runner.os }}-
       - name: Acquire official dependencies
         shell: pwsh
@@ -71,6 +75,7 @@ jobs:
           curl.exe --fail --location --retry 3 "https://raw.githubusercontent.com/pytorch/pytorch/v2.7.1/torch/csrc/jit/serialization/unpickler.h" -o native/upstream_unpickler.h
           if ($LASTEXITCODE) { throw "Unpickler header download failed" }
       - uses: actions/cache/save@v4
+        continue-on-error: true
         if: steps.torch-cache.outputs.cache-hit != 'true'
         with:
           path: |
@@ -78,6 +83,7 @@ jobs:
             nvtx
           key: ${{ steps.torch-cache.outputs.cache-primary-key }}
       - uses: actions/cache/save@v4
+        continue-on-error: true
         if: steps.vcpkg-cache.outputs.cache-hit != 'true'
         with:
           path: ${{ runner.temp }}/voicebank-vcpkg-cache

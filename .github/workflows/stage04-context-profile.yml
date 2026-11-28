@@ -1,6 +1,7 @@
 name: Stage 04 context and stage profiling
 on:
   pull_request:
+    types: [opened, reopened]
     branches: [main]
     paths:
       - '.github/workflows/stage04-context-profile.yml'
@@ -8,6 +9,7 @@ on:
     branches: [stage01-python-verification]
     paths:
       - '.github/workflows/stage04-context-profile.yml'
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read

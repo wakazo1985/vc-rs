@@ -1,6 +1,7 @@
 name: Stage 04 original RVC streaming benchmark
 on:
   pull_request:
+    types: [opened, reopened]
     branches: [main]
     paths:
       - '.github/workflows/stage04-stream.yml'
@@ -8,6 +9,7 @@ on:
     branches: [stage01-python-verification]
     paths:
       - '.github/workflows/stage04-stream.yml'
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read

@@ -1,6 +1,7 @@
 name: Stage 03 freeze selected RVC presets
 on:
   pull_request:
+    types: [opened, reopened]
     branches: [main]
     paths:
       - '.github/workflows/stage03-freeze.yml'
@@ -8,6 +9,7 @@ on:
     branches: [stage01-python-verification]
     paths:
       - '.github/workflows/stage03-freeze.yml'
+  workflow_dispatch:
 permissions:
   actions: read
   contents: read
