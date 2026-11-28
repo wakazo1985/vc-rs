@@ -21,7 +21,8 @@ type Reset=unsafe extern "C" fn(*mut c_void);
 type Process=unsafe extern "C" fn(*mut c_void,*const f32,*mut f32,usize);
 type Counters=unsafe extern "C" fn(*mut c_void,*mut u64,usize)->bool;
 type Delay=unsafe extern "C" fn()->u32;
-struct Core{_dll:libloading::Library,engine:*mut c_void,destroy:Destroy,select:Select,reset:Reset,process:Process,counters:Counters,delay:u32}
+type Metrics=unsafe extern "C" fn(*mut c_void,u32,*mut u64,usize)->bool;
+struct Core{_dll:libloading::Library,engine:*mut c_void,destroy:Destroy,select:Select,reset:Reset,process:Process,counters:Counters,metrics:Option<Metrics>,delay:u32}
 impl Core {
     #[cfg(windows)]
     fn load()->anyhow::Result<Self>{
@@ -36,12 +37,13 @@ impl Core {
             let reset=*library.get::<Reset>(b"voicebank_reset\0")?;
             let process=*library.get::<Process>(b"voicebank_process\0")?;
             let counters=*library.get::<Counters>(b"voicebank_get_counters\0")?;
+            let metrics=library.get::<Metrics>(b"voicebank_get_voice_metrics\0").ok().map(|x|*x);
             let delay=(*library.get::<Delay>(b"voicebank_scheduled_delay_samples\0")?)();
             anyhow::ensure!(delay==TRANSPORT_DELAY as u32,"Unexpected native queue delay: {delay}");
             let mut err=[0 as c_char;4096];
             let engine=create(path.as_ptr(),err.as_mut_ptr(),err.len());
             anyhow::ensure!(!engine.is_null(),"Native model load: {}",CStr::from_ptr(err.as_ptr()).to_string_lossy());
-            Ok(Self{_dll:library,engine,destroy,select,reset,process,counters,delay})
+            Ok(Self{_dll:library,engine,destroy,select,reset,process,counters,metrics,delay})
         }
     }
     #[cfg(not(windows))]
@@ -83,6 +85,7 @@ impl PluginRuntime {
             let mut owner:Option<Box<Core>>=None;
             let mut attempt=supported && !cfg!(test);
             let mut previous=[0u64;6];
+            let mut last_metrics=[[0u64;5];4];let mut reported=[0u64;4];let mut report_at=std::time::Instant::now();
             if !supported{let reason=format!("Original only: requires 48 kHz realtime and host max block <=256; current rate={rate}, block={max_block}");*thread_status.lock().unwrap()=PluginStatus::new(reason.clone());p.diagnostics.event("UNSUPPORTED_HOST",&reason);}
             while !s.stop.load(Ordering::Acquire){
                 let requested=reload.swap(false,Ordering::AcqRel)|p.profile_reload_requested.swap(false,Ordering::AcqRel);
@@ -143,6 +146,17 @@ impl PluginRuntime {
                         previous=v;
                     }
                 }
+                if let Some(c)=owner.as_ref(){if let Some(metrics)=c.metrics{
+                    for slot in 0..4{let mut v=[0u64;5];if unsafe{metrics(c.engine,slot as u32,v.as_mut_ptr(),v.len())}&&v[0]!=last_metrics[slot][0]{
+                        p.diagnostics.chunks.fetch_add(v[0].saturating_sub(last_metrics[slot][0]),Ordering::Relaxed);
+                        p.diagnostics.last_processing_us.store(v[1],Ordering::Relaxed);
+                        p.diagnostics.last_switch_us.store(v[4],Ordering::Relaxed);
+                        last_metrics[slot]=v;
+                    }}
+                    if report_at.elapsed()>=Duration::from_secs(1){for slot in 0..4{let v=last_metrics[slot];if v[0]!=reported[slot]{
+                        p.diagnostics.event("NATIVE_VOICE_METRICS",&format!("F{} frames={} last_us={} max_us={} deadline_misses={} switch_compute_us={}",slot+6,v[0],v[1],v[2],v[3],v[4]));reported[slot]=v[0];
+                    }}report_at=std::time::Instant::now();}
+                }}
                 p.flush_profile();
                 thread::park_timeout(Duration::from_millis(50));
             }

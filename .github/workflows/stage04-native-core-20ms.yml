@@ -321,6 +321,10 @@ jobs:
           #include <cstdint>
           #include <cstddef>
           #include <type_traits>
+          #include <chrono>
+          #ifdef _WIN32
+          #include <windows.h>
+          #endif
           namespace voicebank {
           constexpr int host_rate=48000,feature_rate=16000;
           constexpr size_t host_hop=480,feature_hop=160,history_frames=5120;
@@ -351,6 +355,28 @@ jobs:
            }
           };
           struct Counters {std::atomic<uint64_t> input_overrun{0},output_overrun{0},underrun_samples{0},late_samples{0},worker_failures{0},discontinuities{0};};
+          class FallbackJoin {
+           bool valid_=false,converted_=false;float last_=0,offset_=0;unsigned remaining_=0;
+           public:
+           void reset() noexcept{valid_=false;converted_=false;last_=offset_=0;remaining_=0;}
+           float run(float value,bool converted) noexcept{
+            constexpr unsigned fade=48;
+            if(valid_&&converted!=converted_){offset_=last_-value;remaining_=fade;}
+            if(remaining_){value+=offset_*float(remaining_-1)/float(fade-1);--remaining_;}
+            last_=value;valid_=true;converted_=converted;return value;
+           }
+          };
+          struct VoiceMetrics {
+           std::atomic<uint64_t> frames{0},last_us{0},max_us{0},deadline_misses{0},last_switch_us{0};
+           void record(uint64_t elapsed,bool missed,bool switched) noexcept{
+            last_us.store(elapsed,std::memory_order_relaxed);
+            auto old=max_us.load(std::memory_order_relaxed);
+            while(old<elapsed&&!max_us.compare_exchange_weak(old,elapsed,std::memory_order_relaxed)){}
+            if(missed)deadline_misses.fetch_add(1,std::memory_order_relaxed);
+            if(switched)last_switch_us.store(elapsed,std::memory_order_relaxed);
+            frames.fetch_add(1,std::memory_order_release);
+           }
+          };
           class AudioBridge {
            Spsc<InputFrame,32> in_;
            Spsc<OutputFrame,32> out_;
@@ -360,14 +386,35 @@ jobs:
            uint64_t cursor_=0,session_start_=0,epoch_=0;
            std::array<float,internal_delay> dry_delay_{};
            std::atomic<uint64_t> requested_epoch_{0};
+           FallbackJoin fallback_join_;
+           #ifdef _WIN32
+           HANDLE event_=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+           #endif
            public:
+           ~AudioBridge(){
+           #ifdef _WIN32
+            if(event_)CloseHandle(event_);
+           #endif
+           }
+           void wake() noexcept{
+           #ifdef _WIN32
+            if(event_)SetEvent(event_);
+           #endif
+           }
+           void wait() noexcept{
+           #ifdef _WIN32
+            if(event_){WaitForSingleObject(event_,1);return;}
+           #endif
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+           }
+           std::array<VoiceMetrics,4> metrics;
            Counters counts;
            std::atomic<uint64_t> published_cursor{0};
            std::atomic<unsigned> selected{bypass_slot};
-           void request_reset()noexcept{requested_epoch_.fetch_add(1,std::memory_order_release);}
+           void request_reset()noexcept{requested_epoch_.fetch_add(1,std::memory_order_release);wake();}
            void callback(const float* input,float* output,size_t n) noexcept {
             auto requested=requested_epoch_.load(std::memory_order_acquire);
-            if(requested!=epoch_){epoch_=requested;session_start_=cursor_;input_fill_=0;pending_at_=host_hop;dry_delay_.fill(0);}
+            if(requested!=epoch_){epoch_=requested;session_start_=cursor_;input_fill_=0;pending_at_=host_hop;dry_delay_.fill(0);fallback_join_.reset();}
             for(size_t i=0;i<n;++i){
              auto seq=cursor_++;
              if(input_fill_==0){building_.first=seq;building_.voice=selected.load(std::memory_order_acquire);building_.epoch=epoch_;}
@@ -375,7 +422,7 @@ jobs:
              const float delayed=dry_delay_[seq%internal_delay];
              dry_delay_[seq%internal_delay]=dry;
              building_.samples[input_fill_++]=dry;
-             if(input_fill_==host_hop){if(!in_.push(building_))counts.input_overrun.fetch_add(1,std::memory_order_relaxed);input_fill_=0;}
+             if(input_fill_==host_hop){if(!in_.push(building_))counts.input_overrun.fetch_add(1,std::memory_order_relaxed);else wake();input_fill_=0;}
              output[i]=0;
              if(seq-session_start_<internal_delay)continue;
              auto wanted=seq-internal_delay;
@@ -392,6 +439,7 @@ jobs:
               break;
              }
              if(!emitted){output[i]=delayed;counts.underrun_samples.fetch_add(1,std::memory_order_relaxed);}
+             output[i]=fallback_join_.run(output[i],emitted);
             }
             published_cursor.store(cursor_,std::memory_order_release);
            }
@@ -555,6 +603,11 @@ jobs:
            for(size_t i=0;i<240;++i)assert(play[i]==0);
            for(size_t i=240;i<480;++i)assert(play[i]==.75f);
            std::cout<<"RESET_EPOCH_PASS stale_block_rejected\n";
+           FallbackJoin fj;assert(fj.run(.5f,true)==.5f);assert(fj.run(-.5f,false)==.5f);
+           float joined=0;for(unsigned i=1;i<48;++i)joined=fj.run(-.5f,false);assert(joined==-.5f);
+           VoiceMetrics metric;metric.record(3000,false,true);metric.record(6000,true,false);
+           assert(metric.frames==2&&metric.last_us==6000&&metric.max_us==6000&&metric.deadline_misses==1&&metric.last_switch_us==3000);
+           std::cout<<"FALLBACK_JOIN_AND_METRICS_PASS\n";
            static_assert(compute_deadline_ms==5.0);
            // A callback cannot wait for an asynchronous GPU result. Validate
            // the configured block bound against the frame submission deadline.
@@ -614,7 +667,10 @@ jobs:
             add_library(voicebank_core SHARED core.cpp unpickler.cpp)
             set_property(TARGET voicebank_core PROPERTY CXX_STANDARD 17)
             target_compile_definitions(voicebank_core PRIVATE VOICEBANK_CUDA=1 VOICEBANK_RUNTIME=1)
-            target_link_libraries(voicebank_core PRIVATE "${TORCH_LIBRARIES}" faiss OpenSSL::Crypto LAPACK::LAPACK BLAS::BLAS OpenMP::OpenMP_CXX CUDA::cudart Threads::Threads)
+            if(WIN32)
+            target_link_libraries(voicebank_core PRIVATE avrt)
+          endif()
+          target_link_libraries(voicebank_core PRIVATE "${TORCH_LIBRARIES}" faiss OpenSSL::Crypto LAPACK::LAPACK BLAS::BLAS OpenMP::OpenMP_CXX CUDA::cudart Threads::Threads)
           endif()
           EOF
           cat > core.cpp <<'EOF'
@@ -629,6 +685,9 @@ jobs:
           #include <c10/cuda/CUDAGuard.h>
           #include <c10/cuda/CUDAStream.h>
           #include <cuda_runtime_api.h>
+          #ifdef _WIN32
+          #include <avrt.h>
+          #endif
           #endif
           #include <torch/csrc/jit/serialization/unpickler.h>
           #include <openssl/sha.h>
@@ -1520,6 +1579,7 @@ jobs:
             started=true;epoch=input.epoch;next=input.first+voicebank::host_hop;
             auto& window=history.append(input);
             if(bridge.published_cursor.load(std::memory_order_acquire)>input.first+voicebank::internal_delay){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
+            auto work_start=Clock::now();
             unsigned id=input.voice;
             if(id>voicebank::bypass_slot){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
             try{
@@ -1537,7 +1597,10 @@ jobs:
              }
              join.run(id,out.samples);previous=id;
              for(float v:out.samples)require(std::isfinite(v),"invalid output");
-             if(bridge.published_cursor.load(std::memory_order_acquire)>out.first+voicebank::internal_delay)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
+             auto elapsed=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-work_start).count());
+             bool late=bridge.published_cursor.load(std::memory_order_acquire)>out.first+voicebank::internal_delay;
+             if(id<4)bridge.metrics[id].record(elapsed,late||elapsed>5000,changed);
+             if(late)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
              else bridge.submit(out);
             }catch(const std::exception& e){
              bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
@@ -1578,12 +1641,18 @@ jobs:
             running.store(true,std::memory_order_release);
             thread=std::thread([this]{
              c10::cuda::CUDAGuard dg(dev);at::NoGradGuard guard;
+          #ifdef _WIN32
+             DWORD task=0;HANDLE mmcss=AvSetMmThreadCharacteristicsW(L"Pro Audio",&task);
+          #endif
              while(running.load(std::memory_order_acquire)){
-              if(!worker->step())std::this_thread::sleep_for(std::chrono::microseconds(100));
+              if(!worker->step())bridge.wait();
              }
+          #ifdef _WIN32
+             if(mmcss)AvRevertMmThreadCharacteristics(mmcss);
+          #endif
             });
            }
-           ~VoicebankEngine(){running.store(false,std::memory_order_release);if(thread.joinable())thread.join();}
+           ~VoicebankEngine(){running.store(false,std::memory_order_release);bridge.wake();if(thread.joinable())thread.join();}
           };
           #ifdef _WIN32
           #define VB_EXPORT extern "C" __declspec(dllexport)
@@ -1610,6 +1679,10 @@ jobs:
            if(!p||!out||n<6)return false;auto& c=static_cast<VoicebankEngine*>(p)->bridge.counts;
            out[0]=c.input_overrun;out[1]=c.output_overrun;out[2]=c.underrun_samples;out[3]=c.late_samples;out[4]=c.worker_failures;out[5]=c.discontinuities;return true;
           }
+          VB_EXPORT bool voicebank_get_voice_metrics(void* p,unsigned slot,uint64_t* out,size_t n) noexcept {
+            if(!p||slot>=4||!out||n<5)return false;auto& m=static_cast<VoicebankEngine*>(p)->bridge.metrics[slot];
+            out[0]=m.frames.load(std::memory_order_acquire);out[1]=m.last_us;out[2]=m.max_us;out[3]=m.deadline_misses;out[4]=m.last_switch_us;return true;
+           }
           VB_EXPORT unsigned voicebank_scheduled_delay_samples() noexcept{return voicebank::internal_delay;}
           #endif
           #endif
