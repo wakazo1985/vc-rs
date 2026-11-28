@@ -70,14 +70,33 @@ Original model files are not distributed in this CI artifact. They must be suppl
 Do not install over an existing plugin before passing the GPU and audio quality acceptance tests.
 No Python runtime or ONNX models are used.
 '@ | Set-Content (Join-Path $Output 'README.txt')
+# Each directory has a placement guide so artifact ZIPs retain it.
+$placement=[ordered]@{
+ 'toddler'='F6 Maxwell: place original .pth and .index directly here.'
+ 'girl'='F7 D: place D.pth and D.index directly here.'
+ 'male'='F8 Russell Archey: place original .pth and .index directly here.'
+ 'robot'='F9 Joyca High: place original .pth and .index directly here.'
+ 'common/hubert_base'='Place original RVC pytorch_model.bin here.'
+ 'common/applio_contentvec'='Place original Applio ContentVec pytorch_model.bin here.'
+ 'common/predictors'='Place original rmvpe.pt here.'
+}
+foreach($entry in $placement.GetEnumerator()){
+ $dir=Join-Path $models $entry.Key
+ New-Item -ItemType Directory -Force $dir | Out-Null
+ $entry.Value | Set-Content (Join-Path $dir 'PLACE_ORIGINAL_FILES_HERE.txt') -Encoding utf8
+}
 @'
-F6.pth F6.index
-F7.pth F7.index
-F8.pth F8.index
-F9.pth F9.index
-hubert.bin applio_contentvec.bin rmvpe.pt
-Place the original files here (or retain the supported existing model subdirectories).
-'@ | Set-Content (Join-Path $models 'original-files.txt')
+Place each original model in its own directory. Do not rename or convert models.
+Extract model archives before placing the .pth and .index files.
+The original SHA-256 is checked by the native engine.
+toddler: F6 Maxwell
+girl: F7 D
+male: F8 Russell Archey
+robot: F9 Joyca High
+common/hubert_base: original RVC pytorch_model.bin
+common/applio_contentvec: original Applio pytorch_model.bin
+common/predictors: original rmvpe.pt
+'@ | Set-Content (Join-Path $models 'original-files.txt') -Encoding utf8
 # SHA256 manifest for delivered binaries, not a substitute for the model manifest.
 Get-ChildItem $Output -File -Recurse | Where-Object {$_.Name -ne 'package-sha256.json'} | ForEach-Object {
  $rel=$_.FullName.Substring((Resolve-Path $Output).Path.Length+1)
