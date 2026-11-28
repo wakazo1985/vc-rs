@@ -331,8 +331,8 @@ jobs:
           constexpr float pi=3.14159265358979323846f;
           static_assert(std::atomic<uint64_t>::is_always_lock_free);
           static_assert(std::atomic<unsigned>::is_always_lock_free);
-          struct InputFrame {uint64_t first;std::array<float,host_hop> samples;unsigned voice=bypass_slot;};
-          struct OutputFrame {uint64_t first;std::array<float,host_hop> samples;};
+          struct InputFrame {uint64_t first;std::array<float,host_hop> samples;unsigned voice=bypass_slot;uint64_t epoch=0;};
+          struct OutputFrame {uint64_t first;std::array<float,host_hop> samples;uint64_t epoch=0;};
           template<class T,size_t N> struct Spsc {
            static_assert((N&(N-1))==0&&N>0);
            static_assert(std::is_trivially_copyable_v<T>);
@@ -357,23 +357,28 @@ jobs:
            InputFrame building_{};
            OutputFrame pending_{};
            size_t input_fill_=0,pending_at_=host_hop;
-           uint64_t cursor_=0;
+           uint64_t cursor_=0,session_start_=0,epoch_=0;
+           std::atomic<uint64_t> requested_epoch_{0};
            public:
            Counters counts;
            std::atomic<uint64_t> published_cursor{0};
            std::atomic<unsigned> selected{bypass_slot};
+           void request_reset()noexcept{requested_epoch_.fetch_add(1,std::memory_order_release);}
            void callback(const float* input,float* output,size_t n) noexcept {
+            auto requested=requested_epoch_.load(std::memory_order_acquire);
+            if(requested!=epoch_){epoch_=requested;session_start_=cursor_;input_fill_=0;pending_at_=host_hop;}
             for(size_t i=0;i<n;++i){
              auto seq=cursor_++;
-             if(input_fill_==0){building_.first=seq;building_.voice=selected.load(std::memory_order_acquire);}
+             if(input_fill_==0){building_.first=seq;building_.voice=selected.load(std::memory_order_acquire);building_.epoch=epoch_;}
              building_.samples[input_fill_++]=std::isfinite(input[i])?input[i]:0.0f;
              if(input_fill_==host_hop){if(!in_.push(building_))counts.input_overrun.fetch_add(1,std::memory_order_relaxed);input_fill_=0;}
              output[i]=0;
-             if(seq<internal_delay)continue;
+             if(seq-session_start_<internal_delay)continue;
              auto wanted=seq-internal_delay;
              bool emitted=false;
              while(true){
               if(pending_at_==host_hop){if(!out_.pop(pending_))break;pending_at_=0;}
+              if(pending_.epoch!=epoch_){pending_at_=host_hop;continue;}
               uint64_t available=pending_.first+pending_at_;
               if(available<wanted){
                auto skip=std::min<uint64_t>(host_hop-pending_at_,wanted-available);
@@ -386,8 +391,9 @@ jobs:
             }
             published_cursor.store(cursor_,std::memory_order_release);
            }
-           bool take(InputFrame& frame) noexcept{return in_.pop(frame);}
+           bool take(InputFrame& frame) noexcept{while(in_.pop(frame)){if(frame.epoch==requested_epoch_.load(std::memory_order_acquire))return true;}return false;}
            bool submit(const OutputFrame& frame) noexcept {
+            if(frame.epoch!=requested_epoch_.load(std::memory_order_acquire))return false;
             if(!out_.push(frame)){counts.output_overrun.fetch_add(1,std::memory_order_relaxed);return false;}return true;
            }
           };
@@ -531,6 +537,18 @@ jobs:
            auto unchanged=ry;RealtimeEnvelope::run(rs,ry,1.f);assert(unchanged==ry);
            rs.fill(0);RealtimeEnvelope::run(rs,ry,.25f);for(float v:ry)assert(v==0);
            std::cout<<"REALTIME_RMS_PASS 40ms_window 10ms_hop\n";
+           AudioBridge reset_test;std::array<float,480> old_in{},new_in{},play{};old_in.fill(.25f);new_in.fill(.75f);
+           reset_test.callback(old_in.data(),play.data(),480);
+           InputFrame old_frame;assert(reset_test.take(old_frame));
+           reset_test.request_reset();OutputFrame stale{};stale.first=old_frame.first;stale.epoch=old_frame.epoch;stale.samples=old_frame.samples;
+           assert(!reset_test.submit(stale));
+           reset_test.callback(new_in.data(),play.data(),480);
+           InputFrame fresh;assert(reset_test.take(fresh)&&fresh.epoch!=old_frame.epoch&&fresh.samples[0]==.75f);
+           OutputFrame ready{};ready.first=fresh.first;ready.epoch=fresh.epoch;ready.samples=fresh.samples;assert(reset_test.submit(ready));
+           reset_test.callback(new_in.data(),play.data(),480);
+           for(size_t i=0;i<240;++i)assert(play[i]==0);
+           for(size_t i=240;i<480;++i)assert(play[i]==.75f);
+           std::cout<<"RESET_EPOCH_PASS stale_block_rejected\n";
            static_assert(compute_deadline_ms==5.0);
            AudioBridge selection;std::array<float,240> dry{},played{};
            selection.selected.store(2);selection.callback(dry.data(),played.data(),240);
@@ -895,7 +913,7 @@ jobs:
            }
            at::Tensor hidden(const at::Tensor& m)const{
             auto t=m.size(2);auto n=(32-t%32)%32;
-            auto x=at::constant_pad_nd(m,{0,n},0).transpose(1,2).unsqueeze(1);
+            auto x=at::constant_pad_nd(m,{0,n},0).transpose(1,2).unsqueeze(1).to(W("unet.encoder.bn.weight").scalar_type());
             x=bn(x,"unet.encoder.bn");std::vector<at::Tensor> skip;
             for(int i=0;i<5;++i){x=blocks(x,"unet.encoder.layers."+std::to_string(i)+".conv");skip.push_back(x);x=at::avg_pool2d(x,{2,2},{2,2},{0,0},false,true,std::nullopt);}
             for(int i=0;i<4;++i)x=blocks(x,"unet.intermediate.layers."+std::to_string(i)+".conv");
@@ -910,7 +928,7 @@ jobs:
             for(auto suffix:{"","_reverse"})for(auto key:{"weight_ih_l0","weight_hh_l0","bias_ih_l0","bias_hh_l0"})p.push_back(W(std::string("fc.0.gru.")+key+suffix));
             auto hx=at::zeros({2,x.size(0),256},x.options());
             x=std::get<0>(at::gru(x,hx,p,true,1,0.0,false,true,true));
-            return at::sigmoid(at::linear(x,W("fc.1.weight"),W("fc.1.bias"))).slice(1,0,t).contiguous();
+            return at::sigmoid(at::linear(x,W("fc.1.weight"),W("fc.1.bias"))).slice(1,0,t).to(at::kFloat).contiguous();
            }
            at::Tensor decode(const at::Tensor& h)const{
             auto sal=h.squeeze(0);auto centers=sal.argmax(1,true);
@@ -957,7 +975,7 @@ jobs:
            at::Tensor norm(const at::Tensor& x,const std::string& k)const{return at::layer_norm(x,{x.size(-1)},W(k+".weight"),W(k+".bias"),1e-5,true);}
            at::Tensor linear(const at::Tensor& x,const std::string& k)const{return at::linear(x,W(k+".weight"),W(k+".bias"));}
            at::Tensor forward(const at::Tensor& input,bool v1=false)const{
-            auto x=input.unsqueeze(1);
+            auto x=input.to(W("feature_extractor.conv_layers.0.conv.weight").scalar_type()).unsqueeze(1);
             for(int i=0;i<7;++i){
              auto k="feature_extractor.conv_layers."+std::to_string(i);
              x=at::conv1d(x,W(k+".conv.weight"),std::nullopt,at::IntArrayRef{i==0?5:2},at::IntArrayRef{0},at::IntArrayRef{1},1);
@@ -978,7 +996,7 @@ jobs:
              auto ff=linear(at::gelu(linear(x,k+".feed_forward.intermediate_dense"),"none"),k+".feed_forward.output_dense");
              x=norm(x+ff,k+".final_layer_norm");
             }
-            return (v1?linear(x,"final_proj"):x).contiguous();
+            return (v1?linear(x,"final_proj"):x).to(at::kFloat).contiguous();
            }
           };
           void verify_hubert(){
@@ -1070,7 +1088,22 @@ jobs:
            std::ostringstream out;for(unsigned i=0;i<n;++i)out<<std::hex<<std::setw(2)<<std::setfill('0')<<int(digest[i]);return out.str();
           }
           std::string checked_asset(const std::filesystem::path& root,const std::string& name,const char* expected){
-           auto p=(root/name).u8string();require(file_sha256(p)==expected,"original SHA-256 mismatch");return p;
+           auto exact=root/name;
+           if(std::filesystem::is_regular_file(exact)&&file_sha256(exact.u8string())==expected)return exact.u8string();
+           std::vector<std::filesystem::path> dirs;
+           if(name.size()>2&&name[0]=='F'){
+            const std::array<const char*,4> old={"toddler","girl","male","robot"};
+            int n=name[1]-'6';
+            if(n>=0&&n<4)dirs={root/old[size_t(n)]};
+           }else dirs={root/"common",root/"common"/"hubert_base",root/"common"/"applio_contentvec",root/"common"/"contentvec",root/"common"/"predictors"};
+           std::string extension=std::filesystem::path(name).extension().string();
+           for(auto& dir:dirs){
+            if(!std::filesystem::is_directory(dir))continue;
+            for(const auto& entry:std::filesystem::directory_iterator(dir)){
+             if(entry.is_regular_file()&&entry.path().extension()==extension&&file_sha256(entry.path().u8string())==expected)return entry.path().u8string();
+            }
+           }
+           throw std::runtime_error("original file missing or SHA-256 mismatch: "+name);
           }
           struct Model {
            c10::IValue checkpoint;
@@ -1271,6 +1304,42 @@ jobs:
            }
           }
           #ifdef VOICEBANK_CUDA
+          // Frontend half precision is also gated per original model. FFT and
+          // F0 decoding stay FP32/FP64; no modified checkpoint is written.
+          void choose_front_precision(NativeHubert& hub,NativeHubert& applio,NativeRMVPE& rm,const at::Device& dev){
+           at::NoGradGuard guard;
+           auto x=at::arange(5120,at::TensorOptions().dtype(at::kFloat).device(dev))/16000.;
+           std::array<at::Tensor,2> inputs{
+            (at::sin(x*772.8318)*.2+at::sin(x*1545.6636)*.06).reshape({1,-1}),
+            (at::sin(x*1193.8052+300*x.square())*.17+at::sin(x*2181.2)*.03).reshape({1,-1})};
+           auto sync=[](){require(cudaDeviceSynchronize()==cudaSuccess,"CUDA precision gate sync");};
+           for(auto* m:{&hub,&applio}){
+            auto saved=m->w;auto saved_pos=m->pos_weight;
+            std::array<at::Tensor,2> reference;
+            sync();auto t=Clock::now();for(size_t i=0;i<inputs.size();++i)reference[i]=m->forward(inputs[i]);sync();double fp32=ms(t);
+            bool ok=false;double error=0,fp16=0;
+            try{
+             for(auto& kv:m->w)kv.second=kv.second.to(at::kHalf);m->pos_weight=m->pos_weight.to(at::kHalf);
+             sync();t=Clock::now();std::array<at::Tensor,2> out;
+             for(size_t i=0;i<inputs.size();++i)out[i]=m->forward(inputs[i]);sync();fp16=ms(t);ok=fp16<fp32;
+             for(size_t i=0;i<inputs.size();++i){error=std::max(error,(out[i]-reference[i]).abs().max().item<double>());ok=ok&&at::isfinite(out[i]).all().item<bool>()&&at::allclose(out[i],reference[i],2e-3,2e-3);}
+            }catch(const std::exception& e){std::cerr<<"HUBERT_FP16_REJECTED "<<e.what()<<std::endl;}
+            if(!ok){m->w=std::move(saved);m->pos_weight=saved_pos;}
+            std::cout<<"HUBERT_PRECISION "<<(m==&hub?"RVC":"Applio")<<" error="<<error<<" fp32_ms="<<fp32<<" fp16_ms="<<fp16<<" selected="<<ok<<std::endl;
+           }
+           auto saved=rm.w;std::array<at::Tensor,2> mel,reference;
+           for(size_t i=0;i<inputs.size();++i)mel[i]=rm.mel(inputs[i]);
+           sync();auto t=Clock::now();for(size_t i=0;i<inputs.size();++i)reference[i]=rm.decode(rm.hidden(mel[i]));sync();double fp32=ms(t);
+           bool ok=false;double error=0,fp16=0;
+           try{
+            for(auto& kv:rm.w)kv.second=kv.second.to(at::kHalf);
+            sync();t=Clock::now();std::array<at::Tensor,2> out;
+            for(size_t i=0;i<inputs.size();++i)out[i]=rm.decode(rm.hidden(mel[i]));sync();fp16=ms(t);ok=fp16<fp32;
+            for(size_t i=0;i<inputs.size();++i){error=std::max(error,(out[i]-reference[i]).abs().max().item<double>());ok=ok&&at::isfinite(out[i]).all().item<bool>()&&at::allclose(out[i],reference[i],1e-4,0.05);}
+           }catch(const std::exception& e){std::cerr<<"RMVPE_FP16_REJECTED "<<e.what()<<std::endl;}
+           if(!ok)rm.w=std::move(saved);
+           std::cout<<"RMVPE_PRECISION error_hz="<<error<<" fp32_ms="<<fp32<<" fp16_ms="<<fp16<<" selected="<<ok<<std::endl;
+          }
           // Actual four-model GPU compute harness, not a host/audio end-to-end latency test.
           struct GpuVoice {
            const Model& model;
@@ -1391,6 +1460,7 @@ jobs:
            for(auto* w:{&hubert.w,&applio.w,&rmvpe.w})for(auto& kv:*w)kv.second=kv.second.to(dev);
            hubert.pos_weight=hubert.pos_weight.to(dev);applio.pos_weight=applio.pos_weight.to(dev);rmvpe.basis=rmvpe.basis.to(dev);rmvpe.window=rmvpe.window.to(dev);
            require(cudaDeviceSynchronize()==cudaSuccess,"GPU preload");
+           choose_front_precision(hubert,applio,rmvpe,dev);
            auto stream=c10::cuda::getStreamFromPool(false,0);
            std::array<std::unique_ptr<GpuVoice>,4> voices;
            for(size_t i=0;i<4;++i)voices[i]=std::make_unique<GpuVoice>(*bank[i],i==0?applio:hubert,rmvpe,dev,stream);
@@ -1425,20 +1495,20 @@ jobs:
            voicebank::SwitchJoin join;
            voicebank::CausalSola sola;
            std::array<float,voicebank::sola_window> candidate{},source_tail{};
-           uint64_t next=0;bool started=false;unsigned previous=4;
+           uint64_t next=0,epoch=0;bool started=false;unsigned previous=4;
            NativeAudioWorker(voicebank::AudioBridge& b,std::array<std::unique_ptr<GpuVoice>,4>& v):bridge(b),voices(v){}
            bool step(){
             voicebank::InputFrame input;
             if(!bridge.take(input))return false;
-            if(started&&input.first!=next){history.reset();envelope.reset();join.reset();sola.reset();previous=voicebank::bypass_slot;bridge.counts.discontinuities.fetch_add(1,std::memory_order_relaxed);}
-            started=true;next=input.first+voicebank::host_hop;
+            if(!started||input.epoch!=epoch||input.first!=next){history.reset();envelope.reset();join.reset();sola.reset();previous=voicebank::bypass_slot;if(started&&input.epoch==epoch)bridge.counts.discontinuities.fetch_add(1,std::memory_order_relaxed);}
+            started=true;epoch=input.epoch;next=input.first+voicebank::host_hop;
             auto& window=history.append(input);
             if(bridge.published_cursor.load(std::memory_order_acquire)>input.first+voicebank::internal_delay){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
             unsigned id=input.voice;
             if(id>voicebank::bypass_slot){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
             try{
              at::NoGradGuard guard;
-             voicebank::OutputFrame out{};out.first=input.first;
+             voicebank::OutputFrame out{};out.first=input.first;out.epoch=input.epoch;
              bool changed=previous!=id;
              if(changed){envelope.reset();sola.reset();}
              if(id==voicebank::bypass_slot)out.samples=input.samples;
@@ -1482,6 +1552,7 @@ jobs:
             for(auto* w:{&hubert->w,&applio->w,&rmvpe->w})for(auto& kv:*w)kv.second=kv.second.to(dev);
             hubert->pos_weight=hubert->pos_weight.to(dev);applio->pos_weight=applio->pos_weight.to(dev);rmvpe->basis=rmvpe->basis.to(dev);rmvpe->window=rmvpe->window.to(dev);
             require(cudaDeviceSynchronize()==cudaSuccess,"CUDA preload");
+            choose_front_precision(*hubert,*applio,*rmvpe,dev);
             auto stream=c10::cuda::getStreamFromPool(false,0);
             for(size_t i=0;i<4;++i){
              voices[i]=std::make_unique<GpuVoice>(*models[i],i==0?*applio:*hubert,*rmvpe,dev,stream);
@@ -1512,6 +1583,7 @@ jobs:
            if(!p||slot>voicebank::bypass_slot)return false;static_cast<VoicebankEngine*>(p)->bridge.selected.store(slot,std::memory_order_release);return true;
           }
           VB_EXPORT bool voicebank_bypass(void* p) noexcept{return voicebank_select(p,voicebank::bypass_slot);}
+          VB_EXPORT void voicebank_reset(void* p)noexcept{if(p)static_cast<VoicebankEngine*>(p)->bridge.request_reset();}
           VB_EXPORT void voicebank_process(void* p,const float* in,float* out,size_t n) noexcept {
            if(!out)return;
            if(!p||!in){std::fill_n(out,n,0.f);return;}
