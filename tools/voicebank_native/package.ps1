@@ -69,6 +69,7 @@ Contains native host and original-checkpoint inference DLL, dependencies and opt
 Original model files are not distributed in this CI artifact. They must be supplied from the already-held originals and checked against the pinned SHA-256 manifest at runtime.
 Do not install over an existing plugin before passing the GPU and audio quality acceptance tests.
 No Python runtime or ONNX models are used.
+To verify all original files without starting Wave Link, run Diagnostics/Verify_Models.cmd.
 '@ | Set-Content (Join-Path $Output 'README.txt')
 # Each directory has a placement guide so artifact ZIPs retain it.
 $placement=[ordered]@{
@@ -97,6 +98,13 @@ common/hubert_base: original RVC pytorch_model.bin
 common/applio_contentvec: original Applio pytorch_model.bin
 common/predictors: original rmvpe.pt
 '@ | Set-Content (Join-Path $models 'original-files.txt') -Encoding utf8
+@'
+@echo off
+cd /d "%~dp0"
+VoiceBank_Diagnostic.exe --verify-models
+if errorlevel 1 echo Model verification failed. See the errors above.
+pause
+'@ | Set-Content (Join-Path $diag 'Verify_Models.cmd') -Encoding ascii
 # SHA256 manifest for delivered binaries, not a substitute for the model manifest.
 Get-ChildItem $Output -File -Recurse | Where-Object {$_.Name -ne 'package-sha256.json'} | ForEach-Object {
  $rel=$_.FullName.Substring((Resolve-Path $Output).Path.Length+1)

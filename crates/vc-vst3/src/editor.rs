@@ -187,6 +187,10 @@ fn draw_contents(ui: &mut egui::Ui, setter: &ParamSetter, state: &mut EditorStat
     draw_diagnostics(ui, setter, state);
     if cfg!(feature = "native-voicebank") {
         ui.heading("Original checkpoints (fixed)");
+        ui.small("Keep original filenames in models/toddler, girl, male, robot and common subfolders.");
+        if let Some(dir) = crate::diagnostics::local_dir() {
+            ui.label(dir.join("models").display().to_string());
+        }
         ui.label("F6 Maxwell Young: +20 / index 0.75 / protect 0.50");
         ui.label("F7 D: +15 / index 1.00 / protect 0.33 / RMS 0.25");
         ui.label("F8 Russell Archey: -12 / index 0.00 / protect 0.33");

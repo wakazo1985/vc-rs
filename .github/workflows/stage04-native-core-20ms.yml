@@ -1165,33 +1165,83 @@ jobs:
            require(EVP_DigestFinal_ex(ctx.get(),digest,&n)==1&&n==32,"SHA-256 finish");
            std::ostringstream out;for(unsigned i=0;i<n;++i)out<<std::hex<<std::setw(2)<<std::setfill('0')<<int(digest[i]);return out.str();
           }
-          std::string checked_asset(const std::filesystem::path& root,const std::string& name,const char* expected){
-           auto exact=root/name;
-           if(std::filesystem::is_regular_file(exact)&&file_sha256(exact.u8string())==expected)return exact.u8string();
-           std::vector<std::filesystem::path> dirs;
+          std::filesystem::path model_subdir(const std::string& name){
            if(name.size()>2&&name[0]=='F'){
-            const std::array<const char*,4> old={"toddler","girl","male","robot"};
-            int n=name[1]-'6';
-            if(n>=0&&n<4)dirs={root/old[size_t(n)]};
-           }else dirs={root/"common",root/"common"/"hubert_base",root/"common"/"applio_contentvec",root/"common"/"contentvec",root/"common"/"predictors"};
-           std::string extension=std::filesystem::path(name).extension().string();
-           for(auto& dir:dirs){
-            if(!std::filesystem::is_directory(dir))continue;
-            for(const auto& entry:std::filesystem::directory_iterator(dir)){
-             if(entry.is_regular_file()&&entry.path().extension()==extension&&file_sha256(entry.path().u8string())==expected)return entry.path().u8string();
-            }
+            const std::array<const char*,4> dirs={"toddler","girl","male","robot"};
+            int n=name[1]-'6';if(n>=0&&n<4)return dirs[size_t(n)];
            }
-           throw std::runtime_error("original file missing or SHA-256 mismatch: "+name);
+           if(name=="hubert.bin")return "common/hubert_base";
+           if(name=="applio_contentvec.bin")return "common/applio_contentvec";
+           if(name=="rmvpe.pt")return "common/predictors";
+           throw std::runtime_error("Unknown model asset: "+name);
+          }
+          std::string checked_asset(const std::filesystem::path& root,const std::string& name,const char* expected,bool grouped=false){
+           // Flat filenames are reserved for isolated reference fixtures. Production uses
+           // the exact packaged directory for each model, never another character's folder.
+           auto dir=grouped?root/model_subdir(name):root;
+           auto exact=dir/name;
+           if(!grouped){
+            require(std::filesystem::is_regular_file(exact),"Reference file missing: "+exact.u8string());
+            require(file_sha256(exact.u8string())==expected,"Reference SHA-256 mismatch: "+exact.u8string());
+            return exact.u8string();
+           }
+           require(std::filesystem::is_directory(dir),"Missing model folder: "+dir.u8string());
+           auto extension=std::filesystem::path(name).extension();
+           std::vector<std::filesystem::path> candidates;
+           for(const auto& entry:std::filesystem::directory_iterator(dir)){
+            if(entry.is_regular_file()&&entry.path().extension()==extension)candidates.push_back(entry.path());
+           }
+           std::sort(candidates.begin(),candidates.end());
+           for(const auto& candidate:candidates){
+            if(file_sha256(candidate.u8string())==expected)return candidate.u8string();
+           }
+           throw std::runtime_error((candidates.empty()?"Missing original "+extension.u8string()+" file":"Original SHA-256 mismatch")+" for "+name+" in "+dir.u8string());
+          }
+          struct OriginalPaths {
+           std::array<std::string,4> pth,index;
+           std::string hubert,applio,rmvpe;
+          };
+          OriginalPaths verify_original_layout(const std::filesystem::path& root){
+           OriginalPaths p;std::string errors;
+           auto check=[&](std::string& path,const std::string& name,const char* hash){
+            try{path=checked_asset(root,name,hash,true);std::cout<<"ORIGINAL_MODEL_OK "<<name<<" "<<path<<std::endl;}
+            catch(const std::exception& e){errors+=std::string(e.what())+"\n";}
+           };
+           for(size_t n=0;n<4;++n){check(p.pth[n],std::string(presets[n].name)+".pth",presets[n].pth_sha);check(p.index[n],std::string(presets[n].name)+".index",presets[n].index_sha);}
+           check(p.hubert,"hubert.bin","cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5");
+           check(p.applio,"applio_contentvec.bin","d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e");
+           check(p.rmvpe,"rmvpe.pt","6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193");
+           require(errors.empty(),errors);
+           return p;
+          }
+          void verify_layout_resolver(){
+           namespace fs=std::filesystem;
+           auto root=fs::temp_directory_path()/("voicebank-layout-"+std::to_string(Clock::now().time_since_epoch().count()));
+           struct Cleanup{fs::path p;~Cleanup(){std::error_code ec;fs::remove_all(p,ec);}} cleanup{root};
+           for(const auto* n:{"F6.pth","F7.pth","F8.pth","F9.pth","hubert.bin","applio_contentvec.bin","rmvpe.pt"})fs::create_directories(root/model_subdir(n));
+           auto f=root/"girl"/"D.pth";{std::ofstream o(f);o<<"original bytes";}
+           auto sha=file_sha256(f.u8string());
+           require(checked_asset(root,"F7.pth",sha.c_str(),true)==f.u8string(),"original filename resolution failed");
+           auto reject=[&](const std::string& name,const char* hash){try{checked_asset(root,name,hash,true);}catch(const std::exception&){return;}throw std::runtime_error("unexpected model lookup success "+name);};
+           reject("F6.pth",sha.c_str());reject("F7.pth","incorrect");
+           fs::copy_file(f,root/"F6.pth");reject("F6.pth",sha.c_str());
+           auto h=root/"common/hubert_base/pytorch_model.bin";fs::copy_file(f,h);
+           require(checked_asset(root,"hubert.bin",sha.c_str(),true)==h.u8string(),"HuBERT original filename");
+           reject("applio_contentvec.bin",sha.c_str());
+           fs::copy_file(f,root/"common/applio_contentvec/pytorch_model.bin");
+           require(checked_asset(root,"applio_contentvec.bin",sha.c_str(),true)!=(h.u8string()),"shared model folder isolation");
+           try{verify_original_layout(root);throw std::logic_error("invalid layout accepted");}catch(const std::runtime_error& e){require(std::string(e.what()).find("F9.index")!=std::string::npos,"missing aggregate diagnostics");}
+           std::cout<<"MODEL_LAYOUT_PASS original_names folder_isolation hash_rejection aggregate_errors"<<std::endl;
           }
           struct Model {
            c10::IValue checkpoint;
            std::unique_ptr<faiss::Index> index;
            const Preset* preset;
            std::vector<float> index_vectors;
-           Model(const Preset& p,const std::filesystem::path& dir=".",bool verify_reference=true):preset(&p){
+           Model(const Preset& p,const std::filesystem::path& dir=".",bool verify_reference=true,const std::string& resolved_pth={},const std::string& resolved_index={}):preset(&p){
             auto start=Clock::now();
-            auto pth=checked_asset(dir,std::string(p.name)+".pth",p.pth_sha);
-            auto idx=checked_asset(dir,std::string(p.name)+".index",p.index_sha);
+            auto pth=resolved_pth.empty()?checked_asset(dir,std::string(p.name)+".pth",p.pth_sha):resolved_pth;
+            auto idx=resolved_index.empty()?checked_asset(dir,std::string(p.name)+".index",p.index_sha):resolved_index;
             caffe2::serialize::PyTorchStreamReader reader(pth);
             checkpoint=load_original(reader);
             auto root=checkpoint.toGenericDict();
@@ -1650,11 +1700,12 @@ jobs:
            std::atomic<bool> running{false};
            std::thread thread;
            explicit VoicebankEngine(const std::filesystem::path& root){
+            auto paths=verify_original_layout(root);
             at::NoGradGuard guard;c10::cuda::CUDAGuard dg(dev);
-            for(size_t i=0;i<4;++i)models[i]=std::make_unique<Model>(presets[i],root,false);
-            hubert=std::make_unique<NativeHubert>(checked_asset(root,"hubert.bin","cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5"));
-            applio=std::make_unique<NativeHubert>(checked_asset(root,"applio_contentvec.bin","d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e"));
-            rmvpe=std::make_unique<NativeRMVPE>(checked_asset(root,"rmvpe.pt","6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193"));
+            for(size_t i=0;i<4;++i)models[i]=std::make_unique<Model>(presets[i],root,false,paths.pth[i],paths.index[i]);
+            hubert=std::make_unique<NativeHubert>(paths.hubert);
+            applio=std::make_unique<NativeHubert>(paths.applio);
+            rmvpe=std::make_unique<NativeRMVPE>(paths.rmvpe);
             for(auto* w:{&hubert->w,&applio->w,&rmvpe->w})for(auto& kv:*w)kv.second=kv.second.to(dev);
             hubert->pos_weight=hubert->pos_weight.to(dev);applio->pos_weight=applio->pos_weight.to(dev);rmvpe->basis=rmvpe->basis.to(dev);rmvpe->window=rmvpe->window.to(dev);
             require(cudaDeviceSynchronize()==cudaSuccess,"CUDA preload");
@@ -1686,6 +1737,10 @@ jobs:
           #else
           #define VB_EXPORT extern "C" __attribute__((visibility("default")))
           #endif
+          VB_EXPORT bool voicebank_verify_models(const char* path,char* err,size_t cap) noexcept {
+           try{require(path!=nullptr,"Model root missing");verify_original_layout(std::filesystem::u8path(path));return true;}
+           catch(const std::exception& e){if(err&&cap){std::strncpy(err,e.what(),cap-1);err[cap-1]=0;}return false;}
+          }
           VB_EXPORT void* voicebank_create(const char* path,char* err,size_t cap) noexcept {
            try{return path?new VoicebankEngine(std::filesystem::u8path(path)):nullptr;}
            catch(const std::exception& e){if(err&&cap){std::strncpy(err,e.what(),cap-1);err[cap-1]=0;}return nullptr;}
@@ -1716,6 +1771,7 @@ jobs:
           #ifndef VOICEBANK_RUNTIME
           int main(int argc,char** argv){
            try{
+            verify_layout_resolver();
             // Load both public original checkpoints once; no reloading on selection.
             Model f6(presets[0]),f7(presets[1]),f8(presets[2]),f9(presets[3]);
             verify_encoder(f6.checkpoint.toGenericDict(),"F6");verify_encoder(f7.checkpoint.toGenericDict(),"F7");

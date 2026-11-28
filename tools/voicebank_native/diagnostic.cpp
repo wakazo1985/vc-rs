@@ -37,12 +37,13 @@ struct API{
  using Process=void(*)(void*,const float*,float*,size_t);
  using Counters=bool(*)(void*,U*,size_t);
  using Delay=unsigned(*)();
- Create create;Destroy destroy;Select select;Reset reset;Process process;Counters counters;Delay delay;
- explicit API(const fs::path& path):lib(path),create(lib.get<Create>("voicebank_create")),destroy(lib.get<Destroy>("voicebank_destroy")),select(lib.get<Select>("voicebank_select")),reset(lib.get<Reset>("voicebank_reset")),process(lib.get<Process>("voicebank_process")),counters(lib.get<Counters>("voicebank_get_counters")),delay(lib.get<Delay>("voicebank_scheduled_delay_samples")){}
+ using Verify=bool(*)(const char*,char*,size_t);
+ Create create;Destroy destroy;Select select;Reset reset;Process process;Counters counters;Delay delay;Verify verify;
+ explicit API(const fs::path& path):lib(path),create(lib.get<Create>("voicebank_create")),destroy(lib.get<Destroy>("voicebank_destroy")),select(lib.get<Select>("voicebank_select")),reset(lib.get<Reset>("voicebank_reset")),process(lib.get<Process>("voicebank_process")),counters(lib.get<Counters>("voicebank_get_counters")),delay(lib.get<Delay>("voicebank_scheduled_delay_samples")),verify(lib.get<Verify>("voicebank_verify_models")){}
 };
 struct Engine{
  API& a;void* p=nullptr;
- Engine(API& a,const fs::path& root):a(a){std::array<char,4096> err{};auto path=root.u8string();p=a.create(path.c_str(),err.data(),err.size());if(!p)throw std::runtime_error(err.data());}
+ Engine(API& a,const fs::path& root):a(a){std::array<char,16384> err{};auto path=root.u8string();p=a.create(path.c_str(),err.data(),err.size());if(!p)throw std::runtime_error(err.data());}
  ~Engine(){if(p)a.destroy(p);}
  std::array<U,6> counts(){std::array<U,6> c{};require(a.counters(p,c.data(),c.size()),"counter failure");return c;}
 };
@@ -81,6 +82,13 @@ struct TimerResolution{TimerResolution(){timeBeginPeriod(1);}~TimerResolution(){
 double ms(Clock::duration d){return std::chrono::duration<double,std::milli>(d).count();}
 int wmain(int argc,wchar_t** argv){
  try{
+  if(argc==2&&std::wstring(argv[1])==L"--verify-models"){
+   auto base=fs::absolute(argv[0]).parent_path().parent_path()/L"VoiceBank.vst3";
+   API a(base/L"Contents/x86_64-win/voicebank_core.dll");
+   auto path=(base/L"models").u8string();std::array<char,16384> err{};
+   require(a.verify(path.c_str(),err.data(),err.size()),err.data());
+   std::cout<<"ALL_11_ORIGINAL_MODELS_PASS; no GPU inference exercised\n";return 0;
+  }
   if(argc==4&&std::wstring(argv[1])==L"--smoke"){
    API a(argv[2]);Library vst(argv[3]);
    (void)vst.get<FARPROC>("GetPluginFactory");

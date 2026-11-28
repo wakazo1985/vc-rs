@@ -1,8 +1,6 @@
-name: Stage 06 Package verified Windows binaries
+name: Historical Stage 06 package (41fd3b24 only)
 on:
-  push:
-    branches: [stage01-python-verification]
-    paths: ['tools/voicebank_native/package.ps1', '.github/workflows/stage06-package-only.yml']
+  # Historical artifact only; never publish it for a new native model-layout change.
   workflow_dispatch:
 permissions:
   contents: read
@@ -54,7 +52,7 @@ jobs:
           Write-Output 'INTEGRATED_MODEL_DIRECTORIES_PASS'
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceBank-Windows-Integrated-With-Model-Folders
+          name: Historical-41fd3b24-Model-Folders
           path: integrated/
           compression-level: 0
           if-no-files-found: error

@@ -65,6 +65,7 @@ impl Core {
         let root = crate::diagnostics::local_dir()
             .ok_or_else(|| anyhow::anyhow!("VST3 bundle path missing"))?
             .join("models");
+        anyhow::ensure!(root.is_dir(), "Model folder missing: {}", root.display());
         let dll = crate::dll_path::plugin_dir()
             .ok_or_else(|| anyhow::anyhow!("VST3 DLL directory missing"))?
             .join("voicebank_core.dll");
@@ -91,7 +92,7 @@ impl Core {
                 delay == TRANSPORT_DELAY as u32,
                 "Unexpected native queue delay: {delay}"
             );
-            let mut err = [0 as c_char; 4096];
+            let mut err = [0 as c_char; 16384];
             let engine = create(path.as_ptr(), err.as_mut_ptr(), err.len());
             anyhow::ensure!(
                 !engine.is_null(),
