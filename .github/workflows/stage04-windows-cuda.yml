@@ -41,7 +41,7 @@ jobs:
           if ($LASTEXITCODE) { throw "LibTorch extract failed" }
           git clone --depth 1 --branch v1.10.0 https://github.com/facebookresearch/faiss.git native/faiss-src
           if ($LASTEXITCODE) { throw "FAISS checkout failed" }
-          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openblas:x64-windows openssl:x64-windows
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openblas:x64-windows lapack:x64-windows openssl:x64-windows
           if ($LASTEXITCODE) { throw "Native dependency install failed" }
           curl.exe --fail --location --retry 3 "https://raw.githubusercontent.com/pytorch/pytorch/v2.7.1/torch/csrc/jit/serialization/unpickler.h" -o native/upstream_unpickler.h
           if ($LASTEXITCODE) { throw "Unpickler header download failed" }
@@ -89,9 +89,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:TORCH_CUDA_ARCH_LIST = '12.0'
+          Write-Host "TORCH_CUDA_ARCH_LIST=$env:TORCH_CUDA_ARCH_LIST"
           $prefix = (Resolve-Path libtorch).Path
           $vcpkg = "$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
-          cmake -S native -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg" "-DCMAKE_PREFIX_PATH=$prefix" -DVCPKG_TARGET_TRIPLET=x64-windows -DBLA_VENDOR=OpenBLAS -DVOICEBANK_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120 -DTORCH_CUDA_ARCH_LIST=12.0
+          cmake -S native -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg" "-DCMAKE_PREFIX_PATH=$prefix" -DVCPKG_TARGET_TRIPLET=x64-windows -DVOICEBANK_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120
           if ($LASTEXITCODE) { throw "CMake configure failed" }
           cmake --build build --config Release --target voicebank_core voicebank_native --parallel 2
           if ($LASTEXITCODE) { throw "Windows CUDA build failed" }
