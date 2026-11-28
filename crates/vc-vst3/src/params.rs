@@ -116,13 +116,23 @@ pub struct VcRvcParams {
 impl VcRvcParams {
     pub(crate) fn selected_voice(&self) -> i32 {
         let held = self.held_voice.load(Ordering::Acquire);
-        if held > 0 { held } else { self.selected_voice.load(Ordering::Acquire) }
+        if held > 0 {
+            held
+        } else {
+            self.selected_voice.load(Ordering::Acquire)
+        }
     }
     pub(crate) fn set_hotkey_voice(&self, voice: i32) {
-        if voice == 0 { self.set_selected_voice(0); self.clear_hotkey_voice(); }
-        else { self.held_voice.store(voice.clamp(1,4), Ordering::Release); }
+        if voice == 0 {
+            self.set_selected_voice(0);
+            self.clear_hotkey_voice();
+        } else {
+            self.held_voice.store(voice.clamp(1, 4), Ordering::Release);
+        }
     }
-    pub(crate) fn clear_hotkey_voice(&self) { self.held_voice.store(-1, Ordering::Release); }
+    pub(crate) fn clear_hotkey_voice(&self) {
+        self.held_voice.store(-1, Ordering::Release);
+    }
     pub(crate) fn set_selected_voice(&self, voice: i32) {
         let voice = voice.clamp(0, 4);
         if self.selected_voice.swap(voice, Ordering::AcqRel) != voice {

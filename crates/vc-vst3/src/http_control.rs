@@ -194,7 +194,8 @@ fn profiles(params: &VcRvcParams) -> String {
             p.protect = [0.50, 0.33, 0.33, 0.33][i];
             p.rms_mix_rate = [1.0, 0.25, 1.0, 1.0][i];
         }
-        return serde_json::json!({"saved":effective,"defaults":effective,"read_only":true}).to_string();
+        return serde_json::json!({"saved":effective,"defaults":effective,"read_only":true})
+            .to_string();
     }
     serde_json::json!({"saved":settings.voice_profiles,"defaults":std::array::from_fn::<_,4,_>(crate::config::VoiceProfile::initial)}).to_string()
 }
@@ -229,7 +230,11 @@ fn save_voice_profile(
     body: &str,
 ) -> Result<(), (&'static str, String)> {
     if cfg!(feature = "native-voicebank") {
-        return Err(("409 Conflict", "Original checkpoint presets are fixed; shortcut and voice APIs remain available.".into()));
+        return Err((
+            "409 Conflict",
+            "Original checkpoint presets are fixed; shortcut and voice APIs remain available."
+                .into(),
+        ));
     }
     // Validate and persist before publishing changes to the live settings.
     // Only this slot is modified; shortcuts, model paths and other slots stay intact.

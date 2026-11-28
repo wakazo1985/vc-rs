@@ -192,7 +192,13 @@ fn draw_contents(ui: &mut egui::Ui, setter: &ParamSetter, state: &mut EditorStat
         ui.label("F8 Russell Archey: -12 / index 0.00 / protect 0.33");
         ui.label("F9 Joyca High: -16 / index 0.00 / protect 0.33");
         ui.small("48 kHz realtime only. Original and hold echo remain available if loading fails.");
-        if ui.add_enabled(!state.loading.load(Ordering::Acquire), egui::Button::new("Load / verify original models")).clicked() {
+        if ui
+            .add_enabled(
+                !state.loading.load(Ordering::Acquire),
+                egui::Button::new("Load / verify original models"),
+            )
+            .clicked()
+        {
             state.reload.store(true, Ordering::Release);
             state.reload_waker.wake();
         }
