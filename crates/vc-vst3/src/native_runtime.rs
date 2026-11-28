@@ -1,0 +1,164 @@
+//! Host adapter for the original-checkpoint C++ engine. No ONNX inference.
+use std::{ffi::{c_char,c_void,CStr,CString}, sync::{Arc,Mutex,atomic::{AtomicBool,AtomicPtr,AtomicU32,Ordering}},thread::{self,JoinHandle,Thread},time::Duration};
+use nice_plug::prelude::ProcessMode;
+use crate::{config::PluginConfig,params::VcRvcParams};
+use vc_core::validation::CONVERSION_TIMING_LIMITS;
+
+pub const MIN_CHUNK_MS:u32=CONVERSION_TIMING_LIMITS.min_chunk_ms;
+pub const MAX_CHUNK_MS:u32=CONVERSION_TIMING_LIMITS.max_chunk_ms;
+#[derive(Clone,Debug)]
+pub(crate) struct PluginStatus { pub summary:String,pub detail:Option<String> }
+impl PluginStatus {pub fn new(summary:impl Into<String>)->Self{Self{summary:summary.into(),detail:None}}}
+#[derive(Default)]
+pub(crate) struct ReloadWaker{thread:Mutex<Option<Thread>>}
+impl ReloadWaker{
+    pub(crate) fn wake(&self){if let Ok(t)=self.thread.lock(){if let Some(t)=t.as_ref(){t.unpark();}}}
+}
+type Create=unsafe extern "C" fn(*const c_char,*mut c_char,usize)->*mut c_void;
+type Destroy=unsafe extern "C" fn(*mut c_void);
+type Select=unsafe extern "C" fn(*mut c_void,u32)->bool;
+type Reset=unsafe extern "C" fn(*mut c_void);
+type Process=unsafe extern "C" fn(*mut c_void,*const f32,*mut f32,usize);
+type Counters=unsafe extern "C" fn(*mut c_void,*mut u64,usize)->bool;
+type Delay=unsafe extern "C" fn()->u32;
+struct Core{_dll:libloading::Library,engine:*mut c_void,destroy:Destroy,select:Select,reset:Reset,process:Process,counters:Counters,delay:u32}
+impl Core {
+    #[cfg(windows)]
+    fn load()->anyhow::Result<Self>{
+        let root=crate::diagnostics::local_dir().ok_or_else(||anyhow::anyhow!("VST3 bundle path missing"))?.join("models");
+        let dll=crate::dll_path::plugin_dir().ok_or_else(||anyhow::anyhow!("VST3 DLL directory missing"))?.join("voicebank_core.dll");
+        let path=CString::new(root.to_str().ok_or_else(||anyhow::anyhow!("Invalid model path"))?)?;
+        unsafe {
+            let library:libloading::Library=libloading::os::windows::Library::load_with_flags(&dll,0x00000100|0x00001000)?.into();
+            let create=*library.get::<Create>(b"voicebank_create\0")?;
+            let destroy=*library.get::<Destroy>(b"voicebank_destroy\0")?;
+            let select=*library.get::<Select>(b"voicebank_select\0")?;
+            let reset=*library.get::<Reset>(b"voicebank_reset\0")?;
+            let process=*library.get::<Process>(b"voicebank_process\0")?;
+            let counters=*library.get::<Counters>(b"voicebank_get_counters\0")?;
+            let delay=(*library.get::<Delay>(b"voicebank_scheduled_delay_samples\0")?)();
+            anyhow::ensure!(delay>0 && delay<=960,"Unexpected native queue delay: {delay}");
+            let mut err=[0 as c_char;4096];
+            let engine=create(path.as_ptr(),err.as_mut_ptr(),err.len());
+            anyhow::ensure!(!engine.is_null(),"Native model load: {}",CStr::from_ptr(err.as_ptr()).to_string_lossy());
+            Ok(Self{_dll:library,engine,destroy,select,reset,process,counters,delay})
+        }
+    }
+    #[cfg(not(windows))]
+    fn load()->anyhow::Result<Self>{anyhow::bail!("Native GPU host requires Windows")}
+}
+impl Drop for Core{fn drop(&mut self){unsafe{(self.destroy)(self.engine)}}}
+struct Shared { core:AtomicPtr<Core>,stop:AtomicBool,delay:AtomicU32,applied:Mutex<Option<PluginConfig>> }
+pub struct PluginRuntime {
+    shared:Arc<Shared>,worker:Option<JoinHandle<()>>,params:Arc<VcRvcParams>,
+    mono:Vec<f32>,output:Vec<f32>,rate:u32,mode:ProcessMode,
+    last_slot:u32,pub latency_samples:u32
+}
+impl PluginRuntime {
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(params:Arc<VcRvcParams>,reload:Arc<AtomicBool>,loading:Arc<AtomicBool>,dirty:Arc<AtomicBool>,status:Arc<Mutex<PluginStatus>>,waker:&Arc<ReloadWaker>,rate:u32,max_block:usize,mode:ProcessMode,_applied:Option<PluginConfig>)->Self{
+        let shared=Arc::new(Shared{core:AtomicPtr::new(std::ptr::null_mut()),stop:AtomicBool::new(false),delay:AtomicU32::new(0),applied:Mutex::new(None)});
+        let s=shared.clone();let p=params.clone();
+        let supported=rate==48000 && mode!=ProcessMode::Offline;
+        p.loaded_voice_mask.store(0,Ordering::Release);
+        let thread_status=status.clone();let thread_loading=loading.clone();
+        let worker=thread::Builder::new().name("voicebank-native-control".into()).spawn(move||{
+            let mut owner:Option<Box<Core>>=None;
+            let mut attempt=supported && !cfg!(test);
+            if !supported{*thread_status.lock().unwrap()=PluginStatus::new("Original only: native conversion requires 48 kHz realtime");}
+            while !s.stop.load(Ordering::Acquire){
+                let requested=reload.swap(false,Ordering::AcqRel)|p.profile_reload_requested.swap(false,Ordering::AcqRel);
+                if supported && (attempt||requested){
+                    attempt=false;
+                    if owner.is_none(){
+                        thread_loading.store(true,Ordering::Release);
+                        *thread_status.lock().unwrap()=PluginStatus::new("Loading four original checkpoints");
+                        match Core::load(){
+                            Ok(c)=>{
+                                let mut c=Box::new(c);
+                                s.delay.store(c.delay,Ordering::Release);
+                                s.core.store(&mut *c,Ordering::Release);
+                                owner=Some(c);
+                                p.loaded_voice_mask.store(0b11110,Ordering::Release);
+                                *s.applied.lock().unwrap()=Some(p.settings.read().unwrap().clone());
+                                *p.diagnostics.runtime_error.lock().unwrap()=None;
+                                *thread_status.lock().unwrap()=PluginStatus::new("Four original models loaded");
+                                p.diagnostics.event("NATIVE_LOAD","All four original checkpoints validated and preloaded");
+                                dirty.store(false,Ordering::Release);
+                            }
+                            Err(e)=>{
+                                let detail=format!("{e:#}");
+                                *p.diagnostics.runtime_error.lock().unwrap()=Some(detail.clone());
+                                *thread_status.lock().unwrap()=PluginStatus{summary:"Original only: native load failed".into(),detail:Some(detail.clone())};
+                                p.diagnostics.event("NATIVE_ERROR",&detail);
+                            }
+                        }
+                        thread_loading.store(false,Ordering::Release);
+                    }else{
+                        // All four files are already SHA-256 checked and held in memory.
+                        // Never free or swap a published engine while the audio callback uses it.
+                        *thread_status.lock().unwrap()=PluginStatus::new("Four original models already loaded; reinitialize host to reload files");
+                        thread_loading.store(false,Ordering::Release);
+                    }
+                }
+                if let Some(c)=owner.as_ref(){
+                    let mut v=[0u64;6];
+                    if unsafe{(c.counters)(c.engine,v.as_mut_ptr(),v.len())}{
+                        p.diagnostics.input_dropped.store(v[0],Ordering::Relaxed);
+                        p.diagnostics.output_dropped.store(v[1],Ordering::Relaxed);
+                        p.diagnostics.output_missing.store(v[2],Ordering::Relaxed);
+                        if v[4]!=0 { *p.diagnostics.runtime_error.lock().unwrap()=Some(format!("Native worker failures: {}",v[4])); }
+                    }
+                }
+                p.flush_profile();
+                thread::park_timeout(Duration::from_millis(50));
+            }
+            s.core.store(std::ptr::null_mut(),Ordering::Release);
+            drop(owner);
+            p.loaded_voice_mask.store(0,Ordering::Release);
+        }).ok();
+        if let Some(t)=worker.as_ref(){*waker.thread.lock().unwrap()=Some(t.thread().clone());}
+        else{*status.lock().unwrap()=PluginStatus::new("Native control thread failed; original only");loading.store(false,Ordering::Release);}
+        Self{shared,worker,params,mono:vec![0.;max_block],output:vec![0.;max_block],rate,mode,last_slot:4,latency_samples:0}
+    }
+    pub fn reconfigure(&mut self,rate:u32,max_block:usize,mode:ProcessMode)->bool{
+        if rate!=self.rate||mode!=self.mode{return false;}
+        self.mono.resize(max_block,0.);self.output.resize(max_block,0.);self.reset();true
+    }
+    pub fn applied_settings(&self)->Option<PluginConfig>{self.shared.applied.lock().unwrap().clone()}
+    pub(crate) fn realtime(&self)->bool{self.mode!=ProcessMode::Offline}
+    pub(crate) fn converter_ready(&self)->bool{!self.shared.core.load(Ordering::Acquire).is_null()}
+    pub fn current_latency(&self)->u32{self.shared.delay.load(Ordering::Acquire)}
+    pub fn tail_samples(&self)->Option<u32>{self.converter_ready().then(||self.current_latency())}
+    pub fn reset(&mut self){let p=self.shared.core.load(Ordering::Acquire);if !p.is_null(){unsafe{((*p).reset)((*p).engine);}}self.last_slot=4;}
+    pub fn prime_original(&mut self,channels:&mut [&mut [f32]]){self.feed(channels,4,false);}
+    pub fn process_block(&mut self,channels:&mut [&mut [f32]]){
+        let slot=self.params.selected_voice();
+        self.feed(channels,if (1..=4).contains(&slot){(slot-1) as u32}else{4},true);
+    }
+    fn feed(&mut self,channels:&mut [&mut [f32]],slot:u32,write:bool){
+        let ptr=self.shared.core.load(Ordering::Acquire);
+        if ptr.is_null()||channels.is_empty()||self.mono.is_empty(){return;}
+        // Pointer lifetime is controlled by host deactivation; worker never
+        // replaces an initialized engine. All callback calls are nonblocking.
+        let c=unsafe{&*ptr};
+        if slot!=self.last_slot{
+            if !unsafe{(c.select)(c.engine,slot)}{return;}
+            self.last_slot=slot;
+            self.params.diagnostics.switch_count.fetch_add(1,Ordering::Relaxed);
+        }
+        self.params.active_voice.store(if slot==4{0}else{slot as i32+1},Ordering::Release);
+        let n=channels.iter().map(|c|c.len()).min().unwrap_or(0);
+        let mut offset=0;
+        while offset<n{
+            let len=(n-offset).min(self.mono.len());
+            for i in 0..len{self.mono[i]=channels.iter().map(|ch|ch[offset+i]).sum::<f32>()/channels.len() as f32;}
+            unsafe{(c.process)(c.engine,self.mono.as_ptr(),self.output.as_mut_ptr(),len);}
+            if write{for ch in channels.iter_mut(){ch[offset..offset+len].copy_from_slice(&self.output[..len]);}}
+            offset+=len;
+        }
+    }
+}
+impl Drop for PluginRuntime{
+    fn drop(&mut self){self.shared.stop.store(true,Ordering::Release);if let Some(t)=self.worker.take(){t.thread().unpark();let _=t.join();}}
+}

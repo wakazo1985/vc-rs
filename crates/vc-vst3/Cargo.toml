@@ -12,6 +12,7 @@ workspace = true
 crate-type = ["cdylib", "lib"]
 
 [features]
+native-voicebank = ["dep:libloading"]
 # Default package: CPU + Windows ML via Windows App SDK Runtime 2.x, which keeps
 # ONNX Runtime/DirectML DLLs out of the bundle. Build CUDA or TensorRT packages
 # explicitly with `--no-default-features --features cuda|tensorrt`.
@@ -24,6 +25,7 @@ tensorrt = ["vc-core/tensorrt"]
 ui-snapshots = ["egui_kittest/snapshot", "dep:egui-wgpu", "dep:wgpu", "dep:image", "dep:pollster"]
 
 [dependencies]
+libloading = { workspace = true, optional = true }
 vc-models = { path = "../vc-models" }
 # Same test-only Vulkan renderer as the standalone GUI; absent from packages.
 egui-wgpu = { version = "0.34.3", default-features = false, optional = true }

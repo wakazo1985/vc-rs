@@ -170,7 +170,7 @@ jobs:
           if (!$dump) { throw "dumpbin missing" }
           $exports = & $dump.FullName /exports win-result/voicebank_core.dll | Out-String
           $exports | Set-Content win-result/exports.txt
-          foreach ($symbol in @('voicebank_create','voicebank_destroy','voicebank_select','voicebank_bypass','voicebank_process','voicebank_get_counters','voicebank_scheduled_delay_samples')) {
+          foreach ($symbol in @('voicebank_create','voicebank_destroy','voicebank_select','voicebank_bypass','voicebank_reset','voicebank_process','voicebank_get_counters','voicebank_scheduled_delay_samples')) {
             if ($exports -notmatch "\b$symbol\b") { throw "Missing export $symbol" }
           }
           $deps = & $dump.FullName /dependents win-result/voicebank_core.dll | Out-String

@@ -21,6 +21,10 @@ mod hotkeys;
 mod http_control;
 mod managed_models;
 mod params;
+#[cfg(not(feature = "native-voicebank"))]
+mod runtime;
+#[cfg(feature = "native-voicebank")]
+#[path = "native_runtime.rs"]
 mod runtime;
 mod voice_bank;
 
@@ -39,6 +43,7 @@ use config::PluginConfig;
 use params::VcRvcParams;
 use runtime::{PluginRuntime, PluginStatus, ReloadWaker};
 
+#[cfg(not(feature = "native-voicebank"))]
 pub(crate) mod plugin_identity {
     #[cfg(feature = "tensorrt")]
     pub const NAME: &str = "VC-RS RVC (TensorRT)";
@@ -67,6 +72,12 @@ pub(crate) mod plugin_identity {
     pub const NAME: &str = "VC-RS RVC";
     #[cfg(not(any(feature = "tensorrt", feature = "windowsml", feature = "cuda")))]
     pub const VST3_CLASS_ID: [u8; 16] = *b"VcRsRvcVoiceConv";
+}
+
+#[cfg(feature = "native-voicebank")]
+pub(crate) mod plugin_identity {
+    pub const NAME: &str = "VoiceBank (Native RVC)";
+    pub const VST3_CLASS_ID: [u8; 16] = *b"VcRsRvcTensorTRT";
 }
 
 pub struct VcRvcPlugin {
@@ -253,6 +264,8 @@ impl Plugin for VcRvcPlugin {
         let max_block = buffer_config.max_buffer_size as usize;
         self.echo = Some(echo::HoldEcho::new(sample_rate));
         self.was_original = self.params.selected_voice() == 0;
+        #[cfg(feature = "native-voicebank")]
+        { self.was_original = true; }
         self.last_host_latency = None;
         if let Some(runtime) = self.runtime.as_mut() {
             if runtime.reconfigure(sample_rate, max_block, buffer_config.process_mode) {
@@ -308,12 +321,14 @@ impl Plugin for VcRvcPlugin {
         }
         let requested = self.params.selected_voice();
         let fallback = self.runtime.as_ref().is_some_and(|r| {
-            r.realtime() && (!r.converter_ready() || !self.params.voice_loaded(requested))
+            (!r.converter_ready() || !self.params.voice_loaded(requested))
+                && (r.realtime() || cfg!(feature = "native-voicebank"))
         });
         // A missing or failed model must never mute the microphone indefinitely.
         // The HTTP screen reports fallback separately from the requested voice.
         let original = requested == 0 || fallback;
         if original != self.was_original {
+            #[cfg(not(feature = "native-voicebank"))]
             if let Some(runtime) = self.runtime.as_mut() {
                 runtime.reset();
             }
@@ -325,6 +340,10 @@ impl Plugin for VcRvcPlugin {
         let latency = if original {
             // The host buffer is already in-place: do not downmix, gate,
             // resample, infer, or apply RVC gain to the original voice.
+            #[cfg(feature = "native-voicebank")]
+            if let Some(runtime) = self.runtime.as_mut() {
+                runtime.prime_original(buffer.as_slice());
+            }
             0
         } else if let Some(runtime) = self.runtime.as_mut() {
             // Keep consuming and enqueueing audio during a loaded-to-loaded
@@ -404,7 +423,7 @@ impl Vst3Plugin for VcRvcPlugin {
 
 nice_export_vst3!(VcRvcPlugin);
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "native-voicebank")))]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};

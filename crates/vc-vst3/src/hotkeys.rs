@@ -30,7 +30,9 @@ impl Default for HotkeyConfig {
         Self {
             enabled: true,
             bindings: std::array::from_fn(|i| Binding {
-                key: 0x76 + i as u16,
+                key: if cfg!(feature = "native-voicebank") {
+                    [0x74, 0x75, 0x76, 0x77, 0x78, 0x7b][i]
+                } else { 0x76 + i as u16 },
                 modifiers: 0,
             }),
         }
@@ -226,7 +228,9 @@ mod tests {
         assert!(c.validate().is_ok());
         assert_eq!(
             c.bindings.map(|b| b.key),
-            [0x76, 0x77, 0x78, 0x79, 0x7a, 0x7b]
+            if cfg!(feature = "native-voicebank") {
+                [0x74, 0x75, 0x76, 0x77, 0x78, 0x7b]
+            } else { [0x76, 0x77, 0x78, 0x79, 0x7a, 0x7b] }
         );
         let mut s = KeyTracker::default();
         assert_eq!(s.update(c, 0, |_| false), Events::default());

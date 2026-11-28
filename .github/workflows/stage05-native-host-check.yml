@@ -1,0 +1,24 @@
+name: Stage 05 Native VST3 host check
+on:
+  push:
+    branches: [stage01-python-verification]
+    paths: ['crates/vc-vst3/**', '.github/workflows/stage05-native-host-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile existing frontend with native runtime only
+        run: cargo check -p vc-vst3 --no-default-features --features native-voicebank
+      - name: Build VST3 host
+        run: cargo build --release -p vc-vst3 --no-default-features --features native-voicebank
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Native-VoiceBank-VST3-host-only
+          path: target/release/vc_vst3.dll
+          if-no-files-found: error

@@ -185,6 +185,19 @@ fn draw_contents(ui: &mut egui::Ui, setter: &ParamSetter, state: &mut EditorStat
     ui.small("Echo applies only while held. Select a loaded voice after Load / Reload.");
     draw_hotkeys(ui, state);
     draw_diagnostics(ui, setter, state);
+    if cfg!(feature = "native-voicebank") {
+        ui.heading("Original checkpoints (fixed)");
+        ui.label("F6 Maxwell Young: +20 / index 0.75 / protect 0.50");
+        ui.label("F7 D: +15 / index 1.00 / protect 0.33 / RMS 0.25");
+        ui.label("F8 Russell Archey: -12 / index 0.00 / protect 0.33");
+        ui.label("F9 Joyca High: -16 / index 0.00 / protect 0.33");
+        ui.small("48 kHz realtime only. Original and hold echo remain available if loading fails.");
+        if ui.add_enabled(!state.loading.load(Ordering::Acquire), egui::Button::new("Load / verify original models")).clicked() {
+            state.reload.store(true, Ordering::Release);
+            state.reload_waker.wake();
+        }
+        return;
+    }
     ui.heading("Live controls");
     ui.small("Changes apply immediately and can be automated in your DAW.");
     egui::Grid::new("params").num_columns(2).show(ui, |ui| {
