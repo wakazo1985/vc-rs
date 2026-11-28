@@ -526,31 +526,32 @@ jobs:
             std::copy_n(in.begin()+best+host_hop,sola_overlap,previous_.begin());valid_=true;
            }
           };
-          // Upstream realtime RMS: centered 40 ms frames, 10 ms hop, linear
-          // interpolation with align_corners=True, 1e-3 output floor. Use the
-          // same aligned source/output candidate before SOLA; never apply to rate 1.
+          // Causal approximation of the upstream RMS mix using four complete 10 ms hops.
+          // This is not a centered offline window; no lookahead is added.
           class RealtimeEnvelope {
+           static constexpr size_t hops=4;
+           std::array<double,hops> source_energy_{},output_energy_{};
+           size_t head_=0,count_=0;
+           double previous_gain_=1.0;
+           bool initialized_=false;
            public:
-           void reset()noexcept{}
-           static void run(const std::array<float,sola_window>& in,std::array<float,sola_window>& out,float mix)noexcept{
+           void reset()noexcept{source_energy_.fill(0);output_energy_.fill(0);head_=count_=0;previous_gain_=1.0;initialized_=false;}
+           // Causal 40ms energy history, not the official centered offline window.
+           // No additional lookahead; mix value is unchanged.
+           void run(const std::array<float,sola_window>& in,std::array<float,sola_window>& out,float mix)noexcept{
             if(mix>=1.f)return;
-            constexpr size_t nodes=sola_window/host_hop+1;
-            std::array<double,nodes> a{},b{};
-            for(size_t k=0;k<nodes;++k){
-             int center=int(k*host_hop);
-             int lo=std::max(0,center-int(2*host_hop));
-             int hi=std::min(int(sola_window),center+int(2*host_hop));
-             double x=0,y=0;
-             for(int i=lo;i<hi;++i){x+=double(in[i])*in[i];y+=double(out[i])*out[i];}
-             a[k]=std::sqrt(x/(4*host_hop));b[k]=std::sqrt(y/(4*host_hop));
-            }
+            double x=0,y=0;
+            for(size_t i=sola_search;i<sola_search+host_hop;++i){x+=double(in[i])*in[i];y+=double(out[i])*out[i];}
+            source_energy_[head_]=x;output_energy_[head_]=y;head_=(head_+1)%hops;count_=std::min(count_+1,hops);
+            double sx=0,sy=0;for(size_t i=0;i<hops;++i){sx+=source_energy_[i];sy+=output_energy_[i];}
+            double a=std::sqrt(sx/(count_*host_hop)),b=std::sqrt(sy/(count_*host_hop));
+            double gain=std::pow(a/std::max(b,1e-3),1-mix);
+            if(!initialized_){previous_gain_=gain;initialized_=true;}
             for(size_t i=0;i<sola_window;++i){
-             double q=double(i)*(nodes-1)/sola_window;
-             size_t lo=size_t(q),hi=std::min(lo+1,nodes-1);
-             double u=q-lo;
-             double r1=a[lo]*(1-u)+a[hi]*u,r2=b[lo]*(1-u)+b[hi]*u;
-             out[i]*=float(std::pow(r1/std::max(r2,1e-3),1-mix));
+             double t=std::clamp((double(i)-sola_search)/host_hop,0.0,1.0);
+             out[i]*=float(previous_gain_+(gain-previous_gain_)*t);
             }
+            previous_gain_=gain;
            }
           };
           class SwitchJoin {
@@ -586,11 +587,15 @@ jobs:
            TailResampler r;std::array<float,1200> w;std::array<float,480> v;for(size_t i=0;i<w.size();++i)w[i]=std::sin(2*pi*1000*i/40000);assert(r.run(w.data(),w.size(),40000,v));double err=0;for(size_t i=0;i<v.size();++i){double ref=std::sin(2*pi*1000*(784+i*5./6)/40000);err+=(v[i]-ref)*(v[i]-ref);}err=std::sqrt(err/v.size());std::cout<<"RESAMPLE_40_TO_48 rms_error="<<err<<"\n";assert(err<.002);
            SharedHistory hist;InputFrame a{};a.samples.fill(.25);auto& h=hist.append(a);assert(h.back()>.24&&h.back()<.26);
            std::array<float,sola_window> rs{},ry{};rs.fill(.2f);ry.fill(.1f);
-           RealtimeEnvelope::run(rs,ry,.25f);
+           RealtimeEnvelope rms;rms.run(rs,ry,.25f);
            for(float v:ry)assert(std::abs(v-.1f*std::pow(2.f,.75f))<1e-6);
-           auto unchanged=ry;RealtimeEnvelope::run(rs,ry,1.f);assert(unchanged==ry);
-           rs.fill(0);RealtimeEnvelope::run(rs,ry,.25f);for(float v:ry)assert(v==0);
-           std::cout<<"REALTIME_RMS_PASS 40ms_window 10ms_hop\n";
+           auto unchanged=ry;rms.run(rs,ry,1.f);assert(unchanged==ry);
+           rms.reset();rs.fill(0);rms.run(rs,ry,.25f);for(float v:ry)assert(v==0);
+           rms.reset();rs.fill(.2f);for(int i=0;i<4;++i){ry.fill(.1f);rms.run(rs,ry,.25f);}
+           rs.fill(.4f);ry.fill(.1f);rms.run(rs,ry,.25f);
+           double expected=.1*std::pow(std::sqrt((3*.2*.2+.4*.4)/4)/.1,.75);
+           assert(std::abs(ry.back()-expected)<1e-6);
+           std::cout<<"REALTIME_RMS_PASS causal_40ms_history 10ms_hop\n";
            AudioBridge reset_test;std::array<float,480> old_in{},new_in{},play{};old_in.fill(.25f);new_in.fill(.75f);
            reset_test.callback(old_in.data(),play.data(),480);
            InputFrame old_frame;assert(reset_test.take(old_frame));
@@ -1435,9 +1440,9 @@ jobs:
             auto make_front=[&](){
              auto pitch_input=input;
              if(std::string(model.preset->name)=="F6"){
-              auto values=std::get<0>(input.abs().flatten().sort());
               double pos=(window-1)*0.999;auto lo=int64_t(pos);
-              auto q=values[lo]*(1-(pos-lo))+values[lo+1]*(pos-lo);
+              auto top=std::get<0>(input.abs().flatten().topk(window-lo,0,true,true));
+              auto q=top[window-lo-1]*(1-(pos-lo))+top[window-lo-2]*(pos-lo);
               pitch_input=input/q.clamp_min(1e-12);
              }
              features=hubert.forward(input);
@@ -1468,6 +1473,12 @@ jobs:
               auto fast=candidate->run(features);
               auto err=(fast-retrieved).abs().max().item<float>();
               require(at::isfinite(fast).all().item<bool>()&&at::allclose(fast,retrieved,2e-3,2e-3),"GPU IVF startup mismatch");
+              for(int n=0;n<3;++n){auto warm=candidate->run(features);stream.synchronize();}
+              double gpu_ms=0,cpu_ms=0;
+              for(int n=0;n<5;++n){auto t=Clock::now();auto value=candidate->run(features);stream.synchronize();gpu_ms+=ms(t);}
+              for(int n=0;n<5;++n){auto t=Clock::now();features_host.copy_(features,true);stream.synchronize();scratch->run(model,features_host,retrieved_host);retrieved.copy_(retrieved_host,true);stream.synchronize();cpu_ms+=ms(t);}
+              std::cout<<"IVF_SPEED_GATE "<<model.preset->name<<" gpu_ms="<<gpu_ms/5<<" cpu_transfer_ms="<<cpu_ms/5<<std::endl;
+              require(gpu_ms<cpu_ms,"GPU IVF slower than original CPU search plus transfer");
               gpu_index=std::move(candidate);retrieved=fast;
               std::cout<<"GPU_IVF_SELECTED "<<model.preset->name<<" max_abs_error="<<err<<std::endl;
              }catch(const std::exception& e){std::cerr<<"GPU_IVF_REJECTED "<<model.preset->name<<" reason="<<e.what()<<"; using original CPU FAISS"<<std::endl;}
@@ -1702,6 +1713,7 @@ jobs:
             verify_generator(f9.checkpoint.toGenericDict(),"F9");
             verify_rmvpe();
             verify_hubert();
+           {auto q=at::arange(5120,at::TensorOptions().dtype(at::kFloat)).remainder(37).abs();auto sorted=std::get<0>(q.sort());double pos=5119*.999;auto lo=int64_t(pos);auto top=std::get<0>(q.topk(5120-lo,0,true,true));require((sorted[lo]*(1-(pos-lo))+sorted[lo+1]*(pos-lo)).item<float>()==(top[5120-lo-1]*(1-(pos-lo))+top[5120-lo-2]*(pos-lo)).item<float>(),"quantile order statistic mismatch");}
             verify_pipeline(f8.checkpoint.toGenericDict(),f9.checkpoint.toGenericDict());
             verify_indexed_pipeline(f6,f7);
             verify_pipeline(f8.checkpoint.toGenericDict(),f9.checkpoint.toGenericDict(),true);
