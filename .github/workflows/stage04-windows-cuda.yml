@@ -2,10 +2,10 @@ name: Stage 04 Windows CUDA native build
 on:
   pull_request:
     branches: [main]
-    paths: ['.github/workflows/stage04-windows-cuda.yml']
+    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml']
   push:
     branches: [stage01-python-verification]
-    paths: ['.github/workflows/stage04-windows-cuda.yml']
+    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,6 +15,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 55
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: VoiceBank-Stage04-Native-Core-20ms
@@ -30,13 +31,15 @@ jobs:
           method: network
           sub-packages: '["nvcc","cudart","cublas","cublas_dev","cufft","cufft_dev","curand","curand_dev","cusolver","cusolver_dev","cusparse","cusparse_dev","nvrtc","nvrtc_dev","nvtx","thrust","visual_studio_integration"]'
           use-github-cache: 'true'
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: torch-cache
         with:
           path: |
             libtorch
             nvtx
           key: voicebank-win-libtorch-2.7.1-cu128-nvtx-v3.1.1
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: vcpkg-cache
         with:
           path: ${{ runner.temp }}/voicebank-vcpkg-cache
           key: voicebank-win-vcpkg-${{ runner.os }}-${{ hashFiles('.github/workflows/stage04-windows-cuda.yml') }}
@@ -67,12 +70,34 @@ jobs:
           if ($LASTEXITCODE) { throw "Native dependency install failed" }
           curl.exe --fail --location --retry 3 "https://raw.githubusercontent.com/pytorch/pytorch/v2.7.1/torch/csrc/jit/serialization/unpickler.h" -o native/upstream_unpickler.h
           if ($LASTEXITCODE) { throw "Unpickler header download failed" }
+      - uses: actions/cache/save@v4
+        if: steps.torch-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            libtorch
+            nvtx
+          key: ${{ steps.torch-cache.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v4
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/voicebank-vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
       - name: Isolate checkpoint parser from MSVC DLL imports
         shell: pwsh
         run: |
           @'
           import pathlib,re
           p=pathlib.Path("native")
+          # Source from the exact checked-out revision; only frozen preset metadata
+          # and the previously verified unpickler are inherited from the CPU artifact.
+          workflow=pathlib.Path(".github/workflows/stage04-native-core-20ms.yml").read_text()
+          for filename in ("core.cpp","CMakeLists.txt","rt_audio.hpp","test_rt.cpp"):
+              start="          cat > "+filename+" <<'EOF'\n"
+              assert workflow.count(start)==1, filename
+              body=workflow.split(start,1)[1].split("\n          EOF",1)[0]
+              lines=body.splitlines()
+              assert all(not line or line.startswith("          ") for line in lines), filename
+              (p/filename).write_text("\n".join(line[10:] if line else "" for line in lines)+"\n",encoding="utf-8")
           header=(p/"upstream_unpickler.h").read_text()
           header=header.replace("class TORCH_API Unpickler", "class VoicebankUnpickler")
           header=re.sub(r"\bUnpickler\b","VoicebankUnpickler",header)
@@ -125,8 +150,10 @@ jobs:
           New-Item -ItemType Directory -Force win-result | Out-Null
           Copy-Item build/Release/voicebank_core.dll,build/Release/voicebank_native.exe win-result/
           Copy-Item native/core.cpp,native/CMakeLists.txt,native/rt_audio.hpp,native/presets.inc,native/unpickler.cpp,native/voicebank_unpickler.h win-result/
-          Copy-Item native/acceptance.json win-result/cpu-acceptance.json
-          'Compilation only. No GPU or Wave Link runtime test. Not an installable VST3.' | Set-Content win-result/README.txt
+          Copy-Item native/acceptance.json win-result/prior-cpu-acceptance.json
+          git rev-parse HEAD | Set-Content win-result/source-commit.txt
+          Copy-Item native/test_rt.cpp win-result/
+          'Compilation only. Prior CPU artifact is not a validation of this revision. No GPU or Wave Link runtime test. Not an installable VST3.' | Set-Content win-result/README.txt
       - name: Validate exports and dependency names
         shell: pwsh
         run: |
@@ -137,7 +164,7 @@ jobs:
           if (!$dump) { throw "dumpbin missing" }
           $exports = & $dump.FullName /exports win-result/voicebank_core.dll | Out-String
           $exports | Set-Content win-result/exports.txt
-          foreach ($symbol in @('voicebank_create','voicebank_destroy','voicebank_select','voicebank_process','voicebank_get_counters','voicebank_scheduled_delay_samples')) {
+          foreach ($symbol in @('voicebank_create','voicebank_destroy','voicebank_select','voicebank_bypass','voicebank_process','voicebank_get_counters','voicebank_scheduled_delay_samples')) {
             if ($exports -notmatch "\b$symbol\b") { throw "Missing export $symbol" }
           }
           $deps = & $dump.FullName /dependents win-result/voicebank_core.dll | Out-String
