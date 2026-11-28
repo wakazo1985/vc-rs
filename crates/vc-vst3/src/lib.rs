@@ -332,6 +332,7 @@ impl Plugin for VcRvcPlugin {
             if let Some(runtime) = self.runtime.as_mut() {
                 runtime.reset();
             }
+            #[cfg(not(feature = "native-voicebank"))]
             if let Some(echo) = self.echo.as_mut() {
                 echo.clear();
             }

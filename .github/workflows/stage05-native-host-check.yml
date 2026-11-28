@@ -15,6 +15,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Compile existing frontend with native runtime only
         run: cargo check -p vc-vst3 --no-default-features --features native-voicebank
+      - name: Test native hold shortcut state machine
+        run: cargo test -p vc-vst3 --no-default-features --features native-voicebank --lib hotkeys::tests
       - name: Build VST3 host
         run: cargo build --release -p vc-vst3 --no-default-features --features native-voicebank
       - uses: actions/upload-artifact@v4

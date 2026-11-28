@@ -87,6 +87,7 @@ pub struct VcRvcParams {
     pub active_voice: AtomicI32,
     pub model_message: Mutex<String>,
     selected_voice: Arc<AtomicI32>,
+    held_voice: AtomicI32,
     #[id = "pitch"]
     pub pitch_shift: FloatParam,
     #[id = "speaker"]
@@ -114,8 +115,14 @@ pub struct VcRvcParams {
 
 impl VcRvcParams {
     pub(crate) fn selected_voice(&self) -> i32 {
-        self.selected_voice.load(Ordering::Acquire)
+        let held = self.held_voice.load(Ordering::Acquire);
+        if held > 0 { held } else { self.selected_voice.load(Ordering::Acquire) }
     }
+    pub(crate) fn set_hotkey_voice(&self, voice: i32) {
+        if voice == 0 { self.set_selected_voice(0); self.clear_hotkey_voice(); }
+        else { self.held_voice.store(voice.clamp(1,4), Ordering::Release); }
+    }
+    pub(crate) fn clear_hotkey_voice(&self) { self.held_voice.store(-1, Ordering::Release); }
     pub(crate) fn set_selected_voice(&self, voice: i32) {
         let voice = voice.clamp(0, 4);
         if self.selected_voice.swap(voice, Ordering::AcqRel) != voice {
@@ -135,7 +142,7 @@ impl VcRvcParams {
             return;
         }
         let mut config = self.settings.read().unwrap().clone();
-        config.startup_voice = self.selected_voice();
+        config.startup_voice = self.selected_voice.load(Ordering::Acquire);
         match crate::diagnostics::save_profile(&config) {
             Ok(()) => {
                 self.diagnostics.set_profile_error(None);
@@ -161,6 +168,7 @@ impl Default for VcRvcParams {
                     selection_callback.store(value, Ordering::Release)
                 })),
             selected_voice,
+            held_voice: AtomicI32::new(-1),
             echo_hotkey: AtomicBool::new(false),
             diagnostics: Arc::new(crate::diagnostics::Diagnostics::default()),
             save_requested: AtomicBool::new(false),

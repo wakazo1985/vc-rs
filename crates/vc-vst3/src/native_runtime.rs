@@ -59,13 +59,13 @@ impl PluginRuntime {
     pub fn start(params:Arc<VcRvcParams>,reload:Arc<AtomicBool>,loading:Arc<AtomicBool>,dirty:Arc<AtomicBool>,status:Arc<Mutex<PluginStatus>>,waker:&Arc<ReloadWaker>,rate:u32,max_block:usize,mode:ProcessMode,_applied:Option<PluginConfig>)->Self{
         let shared=Arc::new(Shared{core:AtomicPtr::new(std::ptr::null_mut()),stop:AtomicBool::new(false),delay:AtomicU32::new(0),applied:Mutex::new(None)});
         let s=shared.clone();let p=params.clone();
-        let supported=rate==48000 && mode!=ProcessMode::Offline;
+        let supported=rate==48000 && mode!=ProcessMode::Offline && (1..=256).contains(&max_block);
         p.loaded_voice_mask.store(0,Ordering::Release);
         let thread_status=status.clone();let thread_loading=loading.clone();
         let worker=thread::Builder::new().name("voicebank-native-control".into()).spawn(move||{
             let mut owner:Option<Box<Core>>=None;
             let mut attempt=supported && !cfg!(test);
-            if !supported{*thread_status.lock().unwrap()=PluginStatus::new("Original only: native conversion requires 48 kHz realtime");}
+            if !supported{let reason=format!("Original only: requires 48 kHz realtime and host max block <=256; current rate={rate}, block={max_block}");*thread_status.lock().unwrap()=PluginStatus::new(reason.clone());p.diagnostics.event("UNSUPPORTED_HOST",&reason);}
             while !s.stop.load(Ordering::Acquire){
                 let requested=reload.swap(false,Ordering::AcqRel)|p.profile_reload_requested.swap(false,Ordering::AcqRel);
                 if supported && (attempt||requested){
@@ -122,7 +122,7 @@ impl PluginRuntime {
         Self{shared,worker,params,mono:vec![0.;max_block],output:vec![0.;max_block],rate,mode,last_slot:4,latency_samples:0}
     }
     pub fn reconfigure(&mut self,rate:u32,max_block:usize,mode:ProcessMode)->bool{
-        if rate!=self.rate||mode!=self.mode{return false;}
+        if rate!=self.rate||mode!=self.mode||(max_block<=256)!=(self.mono.len()<=256){return false;}
         self.mono.resize(max_block,0.);self.output.resize(max_block,0.);self.reset();true
     }
     pub fn applied_settings(&self)->Option<PluginConfig>{self.shared.applied.lock().unwrap().clone()}
@@ -138,7 +138,8 @@ impl PluginRuntime {
     }
     fn feed(&mut self,channels:&mut [&mut [f32]],slot:u32,write:bool){
         let ptr=self.shared.core.load(Ordering::Acquire);
-        if ptr.is_null()||channels.is_empty()||self.mono.is_empty(){return;}
+        if ptr.is_null()||channels.is_empty()||self.mono.is_empty(){self.params.active_voice.store(0,Ordering::Release);return;}
+        if channels.iter().any(|c|c.len()>256){self.params.active_voice.store(0,Ordering::Release);self.reset();return;}
         // Pointer lifetime is controlled by host deactivation; worker never
         // replaces an initialized engine. All callback calls are nonblocking.
         let c=unsafe{&*ptr};

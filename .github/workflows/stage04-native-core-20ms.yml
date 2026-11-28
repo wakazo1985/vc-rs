@@ -358,6 +358,7 @@ jobs:
            OutputFrame pending_{};
            size_t input_fill_=0,pending_at_=host_hop;
            uint64_t cursor_=0,session_start_=0,epoch_=0;
+           std::array<float,internal_delay> dry_delay_{};
            std::atomic<uint64_t> requested_epoch_{0};
            public:
            Counters counts;
@@ -366,11 +367,14 @@ jobs:
            void request_reset()noexcept{requested_epoch_.fetch_add(1,std::memory_order_release);}
            void callback(const float* input,float* output,size_t n) noexcept {
             auto requested=requested_epoch_.load(std::memory_order_acquire);
-            if(requested!=epoch_){epoch_=requested;session_start_=cursor_;input_fill_=0;pending_at_=host_hop;}
+            if(requested!=epoch_){epoch_=requested;session_start_=cursor_;input_fill_=0;pending_at_=host_hop;dry_delay_.fill(0);}
             for(size_t i=0;i<n;++i){
              auto seq=cursor_++;
              if(input_fill_==0){building_.first=seq;building_.voice=selected.load(std::memory_order_acquire);building_.epoch=epoch_;}
-             building_.samples[input_fill_++]=std::isfinite(input[i])?input[i]:0.0f;
+             const float dry=std::isfinite(input[i])?input[i]:0.0f;
+             const float delayed=dry_delay_[seq%internal_delay];
+             dry_delay_[seq%internal_delay]=dry;
+             building_.samples[input_fill_++]=dry;
              if(input_fill_==host_hop){if(!in_.push(building_))counts.input_overrun.fetch_add(1,std::memory_order_relaxed);input_fill_=0;}
              output[i]=0;
              if(seq-session_start_<internal_delay)continue;
@@ -387,7 +391,7 @@ jobs:
               if(available==wanted){output[i]=pending_.samples[pending_at_++];emitted=true;break;}
               break;
              }
-             if(!emitted)counts.underrun_samples.fetch_add(1,std::memory_order_relaxed);
+             if(!emitted){output[i]=delayed;counts.underrun_samples.fetch_add(1,std::memory_order_relaxed);}
             }
             published_cursor.store(cursor_,std::memory_order_release);
            }
@@ -527,6 +531,8 @@ jobs:
            assert(q.counts.underrun_samples==0&&q.counts.late_samples==0);
            AudioBridge slow;for(size_t i=0;i<4800;i+=240){slow.callback(data.data()+i,out.data()+i,240);InputFrame in;while(slow.take(in)){if(in.first==0)continue;OutputFrame o;o.first=in.first;o.samples=in.samples;slow.submit(o);}}
            std::cout<<"MISSED_BLOCK underrun="<<slow.counts.underrun_samples<<" expected=480\n";assert(slow.counts.underrun_samples==480);
+           for(size_t i=internal_delay;i<internal_delay+host_hop;++i)assert(out[i]==data[i-internal_delay]);
+           std::cout<<"MISSED_BLOCK_DRY_FALLBACK_PASS\n";
            Decimator3 d;std::array<float,480> x;std::array<float,160> y;double pass=0,stop=0;for(int freq:{1000,12000}){d.reset();double sum=0;for(int block=0;block<20;++block){for(int i=0;i<480;++i)x[i]=std::sin(2*pi*freq*(block*480+i)/48000);d.run(x,y);if(block>0)for(auto v:y)sum+=v*v;}double rms=std::sqrt(sum/(19*160));if(freq==1000)pass=rms;else stop=rms;}
            std::cout<<"DECIMATOR pass_rms="<<pass<<" stop_rms="<<stop<<"\n";assert(pass>.68&&pass<.73&&stop<.002);
            TailResampler r;std::array<float,1200> w;std::array<float,480> v;for(size_t i=0;i<w.size();++i)w[i]=std::sin(2*pi*1000*i/40000);assert(r.run(w.data(),w.size(),40000,v));double err=0;for(size_t i=0;i<v.size();++i){double ref=std::sin(2*pi*1000*(784+i*5./6)/40000);err+=(v[i]-ref)*(v[i]-ref);}err=std::sqrt(err/v.size());std::cout<<"RESAMPLE_40_TO_48 rms_error="<<err<<"\n";assert(err<.002);
@@ -550,6 +556,13 @@ jobs:
            for(size_t i=240;i<480;++i)assert(play[i]==.75f);
            std::cout<<"RESET_EPOCH_PASS stale_block_rejected\n";
            static_assert(compute_deadline_ms==5.0);
+           // A callback cannot wait for an asynchronous GPU result. Validate
+           // the configured block bound against the frame submission deadline.
+           for(size_t b:{128u,256u,512u,1024u}){
+            size_t same=0;for(size_t k=0;k<256;++k){auto first=k*host_hop;same+=(first+host_hop-1)/b==(first+internal_delay)/b;}
+            std::cout<<"HOST_BLOCK_GEOMETRY block="<<b<<" same_callback="<<same<<"/256\n";
+            if(b<=256)assert(same==0);else assert(same>0);
+           }
            AudioBridge selection;std::array<float,240> dry{},played{};
            selection.selected.store(2);selection.callback(dry.data(),played.data(),240);
            selection.selected.store(bypass_slot);selection.callback(dry.data(),played.data(),240);
