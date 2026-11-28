@@ -1247,11 +1247,12 @@ jobs:
            at::Tensor run(const at::Tensor& h)const{
             auto q=h.squeeze(0).to(at::kFloat).contiguous();
             auto nc=q.size(0);
-            auto coarse=(q.unsqueeze(1)-centroids.unsqueeze(0)).square().sum(-1);
+            // Direct Euclidean kernel avoids allocating [queries,centroids,768].
+            auto coarse=at::cdist(q,centroids,2.0,std::optional<int64_t>{2}).square();
             auto cells=std::get<1>(coarse.topk(nprobe,-1,false,true));
             auto ids=lists.index_select(0,cells.flatten()).reshape({nc,nprobe*max_list});
             auto v=vectors.index_select(0,ids.clamp_min(0).flatten()).reshape({nc,nprobe*max_list,768});
-            auto d=(v-q.unsqueeze(1)).square().sum(-1).masked_fill(ids.lt(0),std::numeric_limits<float>::infinity());
+            auto d=at::cdist(q.unsqueeze(1),v,2.0,std::optional<int64_t>{2}).squeeze(1).square().masked_fill(ids.lt(0),std::numeric_limits<float>::infinity());
             auto nearest=d.topk(8,-1,false,true);
             auto distances=std::get<0>(nearest),positions=std::get<1>(nearest);
             auto best=ids.gather(1,positions);
@@ -1422,6 +1423,8 @@ jobs:
              auto enc32=neural.enc.w,flow32=neural.flow.w,gen32=neural.gen.w;
              auto time_synth=[&](){
               double best=1e30;
+              for(int n=0;n<3;++n){auto warm=neural.synthesize(features,f0,window,true,tail,indexed?retrieved:at::Tensor{},true);}
+              stream.synchronize();
               for(int n=0;n<3;++n){stream.synchronize();auto start=Clock::now();
                auto y=neural.synthesize(features,f0,window,true,tail,indexed?retrieved:at::Tensor{},true);
                stream.synchronize();best=std::min(best,ms(start));}
@@ -1457,7 +1460,7 @@ jobs:
             c10::cuda::CUDAStreamGuard sg(stream);
             auto ptr=history_host.data_ptr<float>();
             std::memcpy(ptr,shared,window*sizeof(float));
-            if(reset_pitch)pitch_cache.zero_();
+            if(reset_pitch)pitch_cache.zero_(); // refreshed from current 310ms input on this replay
             input.copy_(history_host,true);
             if(cpu_indexed){
              front->replay();features_host.copy_(features,true);stream.synchronize();

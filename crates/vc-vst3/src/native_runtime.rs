@@ -37,7 +37,7 @@ impl Core {
             let process=*library.get::<Process>(b"voicebank_process\0")?;
             let counters=*library.get::<Counters>(b"voicebank_get_counters\0")?;
             let delay=(*library.get::<Delay>(b"voicebank_scheduled_delay_samples\0")?)();
-            anyhow::ensure!(delay>0 && delay<=960,"Unexpected native queue delay: {delay}");
+            anyhow::ensure!(delay==TRANSPORT_DELAY as u32,"Unexpected native queue delay: {delay}");
             let mut err=[0 as c_char;4096];
             let engine=create(path.as_ptr(),err.as_mut_ptr(),err.len());
             anyhow::ensure!(!engine.is_null(),"Native model load: {}",CStr::from_ptr(err.as_ptr()).to_string_lossy());
@@ -48,23 +48,41 @@ impl Core {
     fn load()->anyhow::Result<Self>{anyhow::bail!("Native GPU host requires Windows")}
 }
 impl Drop for Core{fn drop(&mut self){unsafe{(self.destroy)(self.engine)}}}
-struct Shared { core:AtomicPtr<Core>,stop:AtomicBool,delay:AtomicU32,applied:Mutex<Option<PluginConfig>> }
+const TRANSPORT_DELAY:usize=720;
+struct DryDelay { data:[[f32;TRANSPORT_DELAY];2],cursor:usize }
+impl DryDelay {
+    fn new()->Self{Self{data:[[0.;TRANSPORT_DELAY];2],cursor:0}}
+    fn reset(&mut self){self.data=[[0.;TRANSPORT_DELAY];2];self.cursor=0;}
+    fn apply(&mut self,channels:&mut [&mut [f32]],write:bool){
+        let n=channels.iter().map(|c|c.len()).min().unwrap_or(0);
+        for i in 0..n{
+            for (ch,buffer) in channels.iter_mut().take(2).enumerate(){
+                let x=buffer[i];let y=self.data[ch][self.cursor];
+                self.data[ch][self.cursor]=x;if write{buffer[i]=y;}
+            }
+            self.cursor=(self.cursor+1)%TRANSPORT_DELAY;
+        }
+    }
+}
+struct Shared { core:AtomicPtr<Core>,stop:AtomicBool,delay:AtomicU32,faulted:AtomicBool,applied:Mutex<Option<PluginConfig>> }
 pub struct PluginRuntime {
     shared:Arc<Shared>,worker:Option<JoinHandle<()>>,params:Arc<VcRvcParams>,
     mono:Vec<f32>,output:Vec<f32>,rate:u32,mode:ProcessMode,
-    last_slot:u32,pub latency_samples:u32
+    last_slot:u32,dry:DryDelay,supported:bool,pub latency_samples:u32
 }
 impl PluginRuntime {
     #[allow(clippy::too_many_arguments)]
     pub fn start(params:Arc<VcRvcParams>,reload:Arc<AtomicBool>,loading:Arc<AtomicBool>,dirty:Arc<AtomicBool>,status:Arc<Mutex<PluginStatus>>,waker:&Arc<ReloadWaker>,rate:u32,max_block:usize,mode:ProcessMode,_applied:Option<PluginConfig>)->Self{
-        let shared=Arc::new(Shared{core:AtomicPtr::new(std::ptr::null_mut()),stop:AtomicBool::new(false),delay:AtomicU32::new(0),applied:Mutex::new(None)});
-        let s=shared.clone();let p=params.clone();
         let supported=rate==48000 && mode!=ProcessMode::Offline && (1..=256).contains(&max_block);
+        let latency=if supported{TRANSPORT_DELAY as u32}else{0};
+        let shared=Arc::new(Shared{core:AtomicPtr::new(std::ptr::null_mut()),stop:AtomicBool::new(false),delay:AtomicU32::new(latency),faulted:AtomicBool::new(false),applied:Mutex::new(None)});
+        let s=shared.clone();let p=params.clone();
         p.loaded_voice_mask.store(0,Ordering::Release);
         let thread_status=status.clone();let thread_loading=loading.clone();
         let worker=thread::Builder::new().name("voicebank-native-control".into()).spawn(move||{
             let mut owner:Option<Box<Core>>=None;
             let mut attempt=supported && !cfg!(test);
+            let mut previous=[0u64;6];
             if !supported{let reason=format!("Original only: requires 48 kHz realtime and host max block <=256; current rate={rate}, block={max_block}");*thread_status.lock().unwrap()=PluginStatus::new(reason.clone());p.diagnostics.event("UNSUPPORTED_HOST",&reason);}
             while !s.stop.load(Ordering::Acquire){
                 let requested=reload.swap(false,Ordering::AcqRel)|p.profile_reload_requested.swap(false,Ordering::AcqRel);
@@ -97,7 +115,12 @@ impl PluginRuntime {
                     }else{
                         // All four files are already SHA-256 checked and held in memory.
                         // Never free or swap a published engine while the audio callback uses it.
-                        *thread_status.lock().unwrap()=PluginStatus::new("Four original models already loaded; reinitialize host to reload files");
+                        if s.faulted.swap(false,Ordering::AcqRel){
+                            if let Some(c)=owner.as_ref(){unsafe{(c.reset)(c.engine);(c.counters)(c.engine,previous.as_mut_ptr(),previous.len());}}
+                            p.loaded_voice_mask.store(0b11110,Ordering::Release);
+                            *p.diagnostics.runtime_error.lock().unwrap()=None;
+                            *thread_status.lock().unwrap()=PluginStatus::new("Retry enabled; select a character");
+                        }else{*thread_status.lock().unwrap()=PluginStatus::new("Four original models already loaded; reinitialize host to reload files");}
                         thread_loading.store(false,Ordering::Release);
                     }
                 }
@@ -107,7 +130,17 @@ impl PluginRuntime {
                         p.diagnostics.input_dropped.store(v[0],Ordering::Relaxed);
                         p.diagnostics.output_dropped.store(v[1],Ordering::Relaxed);
                         p.diagnostics.output_missing.store(v[2],Ordering::Relaxed);
-                        if v[4]!=0 { *p.diagnostics.runtime_error.lock().unwrap()=Some(format!("Native worker failures: {}",v[4])); }
+                        let faults=v[4].saturating_sub(previous[4]);
+                        let missing=v[2].saturating_sub(previous[2]);
+                        let overrun=v[0].saturating_sub(previous[0])+v[1].saturating_sub(previous[1]);
+                        if (faults>=2||missing>=480||overrun>0)&&p.active_voice.load(Ordering::Acquire)!=0&&!s.faulted.swap(true,Ordering::AcqRel){
+                            let reason=format!("Native deadlines missed: worker={faults}, missing_samples={missing}, overrun={overrun}; delayed original fallback");
+                            p.loaded_voice_mask.store(0,Ordering::Release);
+                            *p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());
+                            *thread_status.lock().unwrap()=PluginStatus{summary:"Original only: realtime fault".into(),detail:Some(reason.clone())};
+                            p.diagnostics.event("NATIVE_FALLBACK",&reason);
+                        }
+                        previous=v;
                     }
                 }
                 p.flush_profile();
@@ -119,7 +152,7 @@ impl PluginRuntime {
         }).ok();
         if let Some(t)=worker.as_ref(){*waker.thread.lock().unwrap()=Some(t.thread().clone());}
         else{*status.lock().unwrap()=PluginStatus::new("Native control thread failed; original only");loading.store(false,Ordering::Release);}
-        Self{shared,worker,params,mono:vec![0.;max_block],output:vec![0.;max_block],rate,mode,last_slot:4,latency_samples:0}
+        Self{shared,worker,params,mono:vec![0.;max_block],output:vec![0.;max_block],rate,mode,last_slot:4,dry:DryDelay::new(),supported,latency_samples:latency}
     }
     pub fn reconfigure(&mut self,rate:u32,max_block:usize,mode:ProcessMode)->bool{
         if rate!=self.rate||mode!=self.mode||(max_block<=256)!=(self.mono.len()<=256){return false;}
@@ -127,19 +160,21 @@ impl PluginRuntime {
     }
     pub fn applied_settings(&self)->Option<PluginConfig>{self.shared.applied.lock().unwrap().clone()}
     pub(crate) fn realtime(&self)->bool{self.mode!=ProcessMode::Offline}
-    pub(crate) fn converter_ready(&self)->bool{!self.shared.core.load(Ordering::Acquire).is_null()}
+    pub(crate) fn converter_ready(&self)->bool{!self.shared.core.load(Ordering::Acquire).is_null()&&!self.shared.faulted.load(Ordering::Acquire)}
     pub fn current_latency(&self)->u32{self.shared.delay.load(Ordering::Acquire)}
     pub fn tail_samples(&self)->Option<u32>{self.converter_ready().then(||self.current_latency())}
-    pub fn reset(&mut self){let p=self.shared.core.load(Ordering::Acquire);if !p.is_null(){unsafe{((*p).reset)((*p).engine);}}self.last_slot=u32::MAX;}
-    pub fn prime_original(&mut self,channels:&mut [&mut [f32]]){self.feed(channels,4,false);}
+    pub fn reset(&mut self){let p=self.shared.core.load(Ordering::Acquire);if !p.is_null(){unsafe{((*p).reset)((*p).engine);}}self.last_slot=u32::MAX;self.dry.reset();}
+    pub fn prime_original(&mut self,channels:&mut [&mut [f32]]){self.feed(channels,4,false);if self.supported{self.dry.apply(channels,true);}}
     pub fn process_block(&mut self,channels:&mut [&mut [f32]]){
         let slot=self.params.selected_voice();
+        if !self.converter_ready()||channels.iter().any(|c|c.len()>256){self.prime_original(channels);return;}
+        if self.supported{self.dry.apply(channels,false);}
         self.feed(channels,if (1..=4).contains(&slot){(slot-1) as u32}else{4},true);
     }
     fn feed(&mut self,channels:&mut [&mut [f32]],slot:u32,write:bool){
         let ptr=self.shared.core.load(Ordering::Acquire);
         if ptr.is_null()||channels.is_empty()||self.mono.is_empty(){self.params.active_voice.store(0,Ordering::Release);return;}
-        if channels.iter().any(|c|c.len()>256){self.params.active_voice.store(0,Ordering::Release);self.reset();return;}
+        if channels.iter().any(|c|c.len()>256){self.params.active_voice.store(0,Ordering::Release);unsafe{let c=&*ptr;(c.reset)(c.engine);}self.last_slot=u32::MAX;return;}
         // Pointer lifetime is controlled by host deactivation; worker never
         // replaces an initialized engine. All callback calls are nonblocking.
         let c=unsafe{&*ptr};
@@ -158,6 +193,22 @@ impl PluginRuntime {
             if write{for ch in channels.iter_mut(){ch[offset..offset+len].copy_from_slice(&self.output[..len]);}}
             offset+=len;
         }
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn dry_delay_preserves_stereo_across_callbacks(){
+        let mut d=DryDelay::new();
+        let mut left=vec![0.25;1024];let mut right=vec![-0.5;1024];
+        for i in (0..1024).step_by(128){d.apply(&mut [&mut left[i..i+128],&mut right[i..i+128]],true);}
+        assert!(left[..720].iter().all(|&x|x==0.));assert!(right[..720].iter().all(|&x|x==0.));
+        assert!(left[720..].iter().all(|&x|x==0.25));assert!(right[720..].iter().all(|&x|x == -0.5));
+    }
+    #[test]fn dry_delay_history_is_kept_while_converting(){
+        let mut d=DryDelay::new();let mut a=[0.75;720];d.apply(&mut [&mut a],false);
+        assert_eq!(a,[0.75;720]);let mut b=[0.;128];d.apply(&mut [&mut b],true);assert_eq!(b,[0.75;128]);
+        d.reset();d.apply(&mut [&mut b],true);assert_eq!(b,[0.;128]);
     }
 }
 impl Drop for PluginRuntime{

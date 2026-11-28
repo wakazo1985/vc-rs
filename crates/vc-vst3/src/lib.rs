@@ -269,11 +269,7 @@ impl Plugin for VcRvcPlugin {
         self.last_host_latency = None;
         if let Some(runtime) = self.runtime.as_mut() {
             if runtime.reconfigure(sample_rate, max_block, buffer_config.process_mode) {
-                let latency = if self.was_original {
-                    0
-                } else {
-                    runtime.current_latency()
-                };
+                let latency = if cfg!(feature = "native-voicebank") || !self.was_original {runtime.current_latency()}else{0};
                 context.set_latency_samples(latency);
                 self.last_host_latency = Some(latency);
                 return true;
@@ -299,11 +295,7 @@ impl Plugin for VcRvcPlugin {
             buffer_config.process_mode,
             applied_settings,
         );
-        let latency = if self.was_original {
-            0
-        } else {
-            runtime.latency_samples
-        };
+        let latency = if cfg!(feature = "native-voicebank") || !self.was_original {runtime.latency_samples}else{0};
         context.set_latency_samples(latency);
         self.last_host_latency = Some(latency);
         self.runtime = Some(runtime);
@@ -345,7 +337,7 @@ impl Plugin for VcRvcPlugin {
             if let Some(runtime) = self.runtime.as_mut() {
                 runtime.prime_original(buffer.as_slice());
             }
-            0
+            if cfg!(feature = "native-voicebank") {self.runtime.as_ref().map_or(0,PluginRuntime::current_latency)}else{0}
         } else if let Some(runtime) = self.runtime.as_mut() {
             // Keep consuming and enqueueing audio during a loaded-to-loaded
             // switch. The worker owns the chunk boundary; flushing here loses
