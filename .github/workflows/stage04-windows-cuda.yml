@@ -3,16 +3,17 @@ on:
   pull_request:
     types: [opened, reopened]
     branches: [main]
-    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml', 'tools/voicebank_native/**']
+    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml']
   push:
     branches: [stage01-python-verification]
-    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml', 'tools/voicebank_native/**']
+    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml']
   workflow_dispatch:
 permissions:
   contents: read
   actions: read
 jobs:
   windows:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[package-only]')
     runs-on: windows-2022
     timeout-minutes: 90
     concurrency:

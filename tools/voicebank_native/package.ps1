@@ -21,7 +21,8 @@ Get-ChildItem (Join-Path $TorchRoot 'lib') -Filter '*.dll' | Where-Object {$_.Na
 Get-ChildItem $NativeBuild -Filter '*.dll' -Recurse | Where-Object {$_.FullName -match '[\\/]Release[\\/]' -and $_.Name -notmatch 'python'} | Copy-Item -Destination $bin -Force
 $vcpkgBin=Join-Path $NativeBuild 'vcpkg_installed/x64-windows/bin'
 $classicBin=Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows/bin'
-$search=@($bin,$vcpkgBin,$classicBin,(Join-Path $env:CUDA_PATH 'bin'))
+$search=@($bin,$vcpkgBin,$classicBin)
+if($env:CUDA_PATH){$search+=Join-Path $env:CUDA_PATH 'bin'}
 # Include direct and recursive static / delay-loaded dependencies, without
 # copying system DLLs or the display driver's nvcuda.dll.
 $seen=@{};$missing=@();$driver=@()
@@ -78,7 +79,7 @@ hubert.bin applio_contentvec.bin rmvpe.pt
 Place the original files here (or retain the supported existing model subdirectories).
 '@ | Set-Content (Join-Path $models 'original-files.txt')
 # SHA256 manifest for delivered binaries, not a substitute for the model manifest.
-Get-ChildItem $Output -File -Recurse | ForEach-Object {
+Get-ChildItem $Output -File -Recurse | Where-Object {$_.Name -ne 'package-sha256.json'} | ForEach-Object {
  $rel=$_.FullName.Substring((Resolve-Path $Output).Path.Length+1)
  [pscustomobject]@{Path=$rel;SHA256=(Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant();Bytes=$_.Length}
 } | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $Output 'package-sha256.json')

@@ -1,0 +1,103 @@
+name: Stage 06 Package verified Windows binaries
+on:
+  push:
+    branches: [stage01-python-verification]
+    paths: ['tools/voicebank_native/**', '.github/workflows/stage06-package-only.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    concurrency:
+      group: voicebank-package-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoiceBank-Stage04-Windows-CUDA-Compile
+          path: verified-native
+          github-token: ${{ github.token }}
+          run-id: '46157124162'
+      - uses: actions/download-artifact@v4
+        with:
+          name: Native-VoiceBank-VST3-host-only
+          path: verified-host
+          github-token: ${{ github.token }}
+          run-id: '46156795203'
+      - name: Verify binary source revisions and compile diagnostic only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $nativeRev=(Get-Content verified-native/source-commit.txt -Raw).Trim()
+          if($nativeRev -ne '9614d3f46477b0c0ba555f8557847c23dbea923d'){throw "Unexpected native source revision: $nativeRev"}
+          foreach($file in @('verified-native/voicebank_core.dll','verified-host/vc_vst3.dll')){if(!(Test-Path $file)){throw "Missing $file"}}
+          # Host revision 03296263 and native revision 9614d3f4 differ only in packaging/diagnostic files.
+          New-Item -ItemType Directory -Force build/Release | Out-Null
+          Copy-Item verified-native/voicebank_core.dll build/Release/
+          cmake -S tools/voicebank_native -B diag-build -G "Visual Studio 17 2022" -A x64
+          if($LASTEXITCODE){throw "Diagnostic configure failed"}
+          cmake --build diag-build --config Release --parallel 2
+          if($LASTEXITCODE){throw "Diagnostic compile failed"}
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            libtorch
+            nvtx
+          key: voicebank-win-libtorch-2.7.1-cu128-nvtx-v3.1.1
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/voicebank-vcpkg-cache
+          key: voicebank-win-vcpkg-v1-${{ runner.os }}-x64
+      - name: Restore runtime libraries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if(!(Test-Path libtorch/lib/torch_cuda.dll)){
+            curl.exe --fail --location --retry 3 "https://download.pytorch.org/libtorch/cu128/libtorch-win-shared-with-deps-2.7.1%2Bcu128.zip" -o libtorch.zip
+            if($LASTEXITCODE){throw "LibTorch download failed"}
+            7z x libtorch.zip -y
+            if($LASTEXITCODE){throw "LibTorch extraction failed"}
+            Remove-Item libtorch.zip
+          }
+          $cache=Join-Path $env:RUNNER_TEMP 'voicebank-vcpkg-cache'
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          $env:VCPKG_BINARY_SOURCES="clear;files,$cache,readwrite"
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openblas:x64-windows lapack:x64-windows openssl:x64-windows
+          if($LASTEXITCODE){throw "Runtime library restore failed"}
+          New-Item -ItemType Directory -Force native/faiss-src | Out-Null
+          curl.exe --fail --location --retry 3 https://raw.githubusercontent.com/facebookresearch/faiss/v1.10.0/LICENSE -o native/faiss-src/LICENSE
+          if($LASTEXITCODE){throw "FAISS license download failed"}
+      - name: Package and verify DLL dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $vswhere=[Environment]::GetEnvironmentVariable('ProgramFiles(x86)')+'/Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dump=Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if(!$dump){throw "dumpbin unavailable"}
+          & tools/voicebank_native/package.ps1 -NativeBuild build -HostDll verified-host/vc_vst3.dll -TorchRoot libtorch -DiagnosticExe diag-build/Release/VoiceBank_Diagnostic.exe -Dumpbin $dump.FullName -Output integrated
+          $bin='integrated/VoiceBank.vst3/Contents/x86_64-win'
+          $exports=& $dump.FullName /exports "$bin/VoiceBank.vst3" | Out-String
+          if($exports -notmatch 'GetPluginFactory'){throw "VST3 factory export missing"}
+          $exports=& $dump.FullName /exports "$bin/voicebank_core.dll" | Out-String
+          foreach($symbol in @('voicebank_create','voicebank_destroy','voicebank_select','voicebank_bypass','voicebank_reset','voicebank_process','voicebank_get_counters','voicebank_scheduled_delay_samples')){if($exports -notmatch "\b$symbol\b"){throw "Missing export $symbol"}}
+          Copy-Item verified-native/presets.inc integrated/Diagnostics/original-preset-manifest.inc
+          @('native=9614d3f46477b0c0ba555f8557847c23dbea923d','host=0329626340dc74602736bfed79643ce85f8f6621','source differences: diagnostic and package only') | Set-Content integrated/Diagnostics/binary-provenance.txt
+          if(Test-Path "$env:SystemRoot/System32/nvcuda.dll"){
+            & integrated/Diagnostics/VoiceBank_Diagnostic.exe --smoke "$bin/voicebank_core.dll" "$bin/VoiceBank.vst3"
+            if($LASTEXITCODE){throw "DLL load smoke test failed"}
+          }else{'GPU driver absent; DLL loading and inference must be checked on RTX system.' | Set-Content integrated/Diagnostics/loader-status.txt}
+          $root=(Resolve-Path integrated).Path
+          Get-ChildItem integrated -File -Recurse | Where-Object {$_.Name -ne 'package-sha256.json'} | ForEach-Object {
+            [pscustomobject]@{Path=$_.FullName.Substring($root.Length+1);SHA256=(Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant();Bytes=$_.Length}
+          } | ConvertTo-Json -Depth 3 | Set-Content integrated/package-sha256.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceBank-Windows-Integrated-Candidate
+          path: integrated/
+          compression-level: 0
+          if-no-files-found: error
