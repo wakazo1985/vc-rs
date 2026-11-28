@@ -690,6 +690,7 @@ jobs:
           #include <c10/cuda/CUDAGuard.h>
           #include <c10/cuda/CUDAStream.h>
           #include <cuda_runtime_api.h>
+          #include <cstdlib>
           #ifdef _WIN32
           #include <avrt.h>
           #endif
@@ -1429,15 +1430,9 @@ jobs:
            std::unique_ptr<RetrievalScratch> scratch;
            std::unique_ptr<DeviceIVF> gpu_index;
            std::unique_ptr<at::cuda::CUDAGraph> front,back,combined;
-           bool indexed,cpu_indexed=false,fp16=false;
+           bool indexed,cpu_indexed=false,fp16=false,eager=false;
            static constexpr int64_t window=5120,hop=160,tail=3;
-           GpuVoice(const Model& m,NativeHubert& h,NativeRMVPE& r,const at::Device& dev,c10::cuda::CUDAStream s):model(m),neural(m.checkpoint.toGenericDict(),*m.preset),hubert(h),rmvpe(r),stream(s),indexed(m.preset->index!=0.f){
-            c10::cuda::CUDAStreamGuard sg(stream);
-            neural.move_to(dev);
-            history_host=at::zeros({1,window},at::TensorOptions().dtype(at::kFloat).pinned_memory(true));
-            input=history_host.to(dev);
-            pitch_cache=at::zeros({window/160},input.options());
-            auto make_front=[&](){
+           void make_front(){
              auto pitch_input=input;
              if(std::string(model.preset->name)=="F6"){
               double pos=(window-1)*0.999;auto lo=int64_t(pos);
@@ -1456,7 +1451,22 @@ jobs:
              pitch_cache.slice(0,pitch_cache.numel()-recent.numel()).copy_(recent);
              f0=pitch_cache;
              if(gpu_index)retrieved=gpu_index->run(features);
-            };
+           }
+           void retrieve_cpu(){
+            if(!cpu_indexed)return;
+            features_host.copy_(features,true);stream.synchronize();
+            scratch->run(model,features_host,retrieved_host);
+            retrieved.copy_(retrieved_host,true);
+           }
+           void synth(){
+            output=neural.synthesize(features,f0,window,false,tail,indexed?retrieved:at::Tensor{},true);
+           }
+           GpuVoice(const Model& m,NativeHubert& h,NativeRMVPE& r,const at::Device& dev,c10::cuda::CUDAStream s):model(m),neural(m.checkpoint.toGenericDict(),*m.preset),hubert(h),rmvpe(r),stream(s),indexed(m.preset->index!=0.f){
+            c10::cuda::CUDAStreamGuard sg(stream);
+            neural.move_to(dev);
+            history_host=at::zeros({1,window},at::TensorOptions().dtype(at::kFloat).pinned_memory(true));
+            input=history_host.to(dev);
+            pitch_cache=at::zeros({window/160},input.options());
             auto phase=at::arange(window,at::TensorOptions().dtype(at::kFloat))/16000.;
             auto fixture_input=(at::sin(phase*772.8318)*0.2+at::sin(phase*1545.6636)*0.06).reshape({1,window});
             history_host.copy_(fixture_input);input.copy_(history_host,true);stream.synchronize();
@@ -1512,11 +1522,19 @@ jobs:
              }catch(const std::exception& e){fp16=false;std::cerr<<"FP16_REJECTED "<<model.preset->name<<" "<<e.what()<<std::endl;}
              if(!fp16){neural.enc.w=std::move(enc32);neural.flow.w=std::move(flow32);neural.gen.w=std::move(gen32);}
             }
-            auto synth=[&](){output=neural.synthesize(features,f0,window,false,tail,indexed?retrieved:at::Tensor{},true);};
-            for(int i=0;i<4;++i){make_front();synth();stream.synchronize();}
-            if(cpu_indexed){
+            // CPU-index warmup must retrieve from each fresh feature tensor,
+            // not use the previous startup fixture's retrieved features.
+            for(int i=0;i<4;++i){make_front();retrieve_cpu();synth();stream.synchronize();}
+            require(at::isfinite(output).all().item<bool>(),"GPU eager warmup invalid waveform");
+            const char* mode=std::getenv("VOICEBANK_EAGER_GPU");
+            eager=mode&&std::string(mode)=="1";
+            std::cout<<"GPU_EXECUTION "<<model.preset->name<<" mode="<<(eager?"eager":"cuda_graph")<<std::endl;
+            if(eager){
+             // Diagnostic path, no graph capture or graph-private allocation.
+            }else if(cpu_indexed){
              front=std::make_unique<at::cuda::CUDAGraph>();
              front->capture_begin();make_front();front->capture_end();stream.synchronize();
+             front->replay();retrieve_cpu();stream.synchronize();
              back=std::make_unique<at::cuda::CUDAGraph>();
              back->capture_begin();synth();back->capture_end();stream.synchronize();
             }else{
@@ -1532,11 +1550,9 @@ jobs:
             std::memcpy(ptr,shared,window*sizeof(float));
             if(reset_pitch)pitch_cache.zero_(); // refreshed from current 310ms input on this replay
             input.copy_(history_host,true);
-            if(cpu_indexed){
-             front->replay();features_host.copy_(features,true);stream.synchronize();
-             scratch->run(model,features_host,retrieved_host);
-             retrieved.copy_(retrieved_host,true);back->replay();
-            }else combined->replay();
+            if(eager){make_front();retrieve_cpu();synth();}
+            else if(cpu_indexed){front->replay();retrieve_cpu();back->replay();}
+            else combined->replay();
             output_host.copy_(output,true);stream.synchronize();return output_host;
            }
           };
