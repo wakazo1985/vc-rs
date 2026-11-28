@@ -3,10 +3,10 @@ on:
   pull_request:
     types: [opened, reopened]
     branches: [main]
-    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml']
+    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml', 'tools/voicebank_native/**']
   push:
     branches: [stage01-python-verification]
-    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml']
+    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml', 'tools/voicebank_native/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +14,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 55
+    timeout-minutes: 90
     concurrency:
       group: voicebank-windows-${{ github.ref }}
       cancel-in-progress: false
@@ -176,6 +176,39 @@ jobs:
           $deps = & $dump.FullName /dependents win-result/voicebank_core.dll | Out-String
           $deps | Set-Content win-result/dependencies.txt
           if ($deps -match 'python[0-9]*\.dll') { throw "Unexpected Python runtime dependency" }
+      - uses: Swatinem/rust-cache@v2
+      - name: Build matching VST3 and hardware diagnostic
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          cargo build --release -p vc-vst3 --no-default-features --features native-voicebank
+          if ($LASTEXITCODE) { throw "VST3 build failed" }
+          cmake -S tools/voicebank_native -B diag-build -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE) { throw "Diagnostic configure failed" }
+          cmake --build diag-build --config Release --parallel 2
+          if ($LASTEXITCODE) { throw "Diagnostic compile failed" }
+      - name: Assemble one matching-commit bundle and check dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $vswhere = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)') + '/Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dump = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          & tools/voicebank_native/package.ps1 -NativeBuild build -HostDll target/release/vc_vst3.dll -TorchRoot libtorch -DiagnosticExe diag-build/Release/VoiceBank_Diagnostic.exe -Dumpbin $dump.FullName -Output integrated
+          Copy-Item native/presets.inc integrated/Diagnostics/original-preset-manifest.inc
+          $bin = 'integrated/VoiceBank.vst3/Contents/x86_64-win'
+          $exports = & $dump.FullName /exports "$bin/VoiceBank.vst3" | Out-String
+          if ($exports -notmatch 'GetPluginFactory') { throw "VST3 factory export missing" }
+          if (Test-Path "$env:SystemRoot/System32/nvcuda.dll") {
+            & integrated/Diagnostics/VoiceBank_Diagnostic.exe --smoke "$bin/voicebank_core.dll" "$bin/VoiceBank.vst3"
+            if ($LASTEXITCODE) { throw "DLL load smoke test failed" }
+          } else { 'GPU driver absent on hosted runner; DLL load test requires GPU machine.' | Set-Content integrated/Diagnostics/loader-status.txt }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceBank-Windows-Integrated-Candidate
+          path: integrated/
+          compression-level: 0
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
