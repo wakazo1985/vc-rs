@@ -299,11 +299,14 @@ jobs:
           namespace voicebank {
           constexpr int host_rate=48000,feature_rate=16000;
           constexpr size_t host_hop=480,feature_hop=160,history_frames=5120;
-          constexpr size_t internal_delay=720; // 15 ms scheduling target, not measured physical latency
+          constexpr size_t internal_delay=720; // 15 ms scheduled transport; excludes resampler, SOLA and host/device
+          constexpr double compute_deadline_ms=1000.0*(internal_delay-host_hop)/host_rate;
+          constexpr unsigned bypass_slot=4;
+          constexpr size_t sola_overlap=96,sola_search=48,sola_window=host_hop+sola_overlap+sola_search;
           constexpr float pi=3.14159265358979323846f;
           static_assert(std::atomic<uint64_t>::is_always_lock_free);
           static_assert(std::atomic<unsigned>::is_always_lock_free);
-          struct InputFrame {uint64_t first;std::array<float,host_hop> samples;};
+          struct InputFrame {uint64_t first;std::array<float,host_hop> samples;unsigned voice=bypass_slot;};
           struct OutputFrame {uint64_t first;std::array<float,host_hop> samples;};
           template<class T,size_t N> struct Spsc {
            static_assert((N&(N-1))==0&&N>0);
@@ -333,11 +336,11 @@ jobs:
            public:
            Counters counts;
            std::atomic<uint64_t> published_cursor{0};
-           std::atomic<unsigned> selected{0};
+           std::atomic<unsigned> selected{bypass_slot};
            void callback(const float* input,float* output,size_t n) noexcept {
             for(size_t i=0;i<n;++i){
              auto seq=cursor_++;
-             if(input_fill_==0)building_.first=seq;
+             if(input_fill_==0){building_.first=seq;building_.voice=selected.load(std::memory_order_acquire);}
              building_.samples[input_fill_++]=std::isfinite(input[i])?input[i]:0.0f;
              if(input_fill_==host_hop){if(!in_.push(building_))counts.input_overrun.fetch_add(1,std::memory_order_relaxed);input_fill_=0;}
              output[i]=0;
@@ -397,13 +400,43 @@ jobs:
            std::array<std::array<float,2*half>,6> coeff_{};
            public:
            TailResampler(){for(int phase=0;phase<6;++phase){double s=0;double frac=phase/6.;for(int k=0;k<2*half;++k){double x=k-(half-1)-frac;double a=std::abs(x)/half;double w=a>=1?0:.5+.5*std::cos(pi*a);double sinc=x==0?1:std::sin(pi*x)/(pi*x);coeff_[phase][k]=float(w*sinc);s+=coeff_[phase][k];}for(auto& v:coeff_[phase])v=float(v/s);}}
-           bool run(const float* source,size_t count,int sr,std::array<float,host_hop>& out) const noexcept {
-            if(sr==48000){if(count<host_hop)return false;std::copy_n(source+count-host_hop,host_hop,out.begin());return true;}
-            if(sr!=40000||count<400+2*half)return false;
-            const int64_t begin=int64_t(count)-400-half;
-            for(int i=0;i<int(host_hop);++i){int n=i*5;int64_t center=begin+n/6;int phase=n%6;double y=0;
+           template<size_t N>
+           bool run(const float* source,size_t count,int sr,std::array<float,N>& out) const noexcept {
+            if(sr==48000){if(count<N)return false;std::copy_n(source+count-N,N,out.begin());return true;}
+            constexpr size_t needed=(N*5+5)/6;
+            if(sr!=40000||count<needed+2*half)return false;
+            const int64_t begin=int64_t(count)-needed-half;
+            for(int i=0;i<int(N);++i){int n=i*5;int64_t center=begin+n/6;int phase=n%6;double y=0;
              for(int k=0;k<2*half;++k){int64_t at=center+k-(half-1);if(at<0||at>=int64_t(count))return false;y+=source[at]*coeff_[phase][k];}out[i]=float(y);}
             return true;
+           }
+          };
+          // Short causal SOLA. The existing 30 ms synthesized tail is used; no extra
+          // input lookahead. Its 2-3 ms output alignment offset is ADDITIONAL to
+          // the transport delay, and must be included in physical latency tests.
+          class CausalSola {
+           std::array<float,sola_overlap> previous_{};
+           bool valid_=false;
+           public:
+           size_t offset=0;
+           void reset() noexcept{previous_.fill(0);valid_=false;offset=0;}
+           void run(const std::array<float,sola_window>& in,std::array<float,host_hop>& out) noexcept{
+            size_t best=sola_search;
+            if(valid_){
+             double best_score=-1e300,ref=0;for(float v:previous_)ref+=double(v)*v;
+             if(ref>1e-12){
+              for(size_t k=0;k<=sola_search;++k){
+               double cross=0,energy=0;
+               for(size_t j=0;j<sola_overlap;++j){double v=in[k+j];cross+=previous_[j]*v;energy+=v*v;}
+               double score=cross/std::sqrt(energy+1e-8);
+               if(score>best_score){best_score=score;best=k;}
+              }
+             }
+            }
+            offset=best;
+            std::copy_n(in.begin()+best,host_hop,out.begin());
+            if(valid_){for(size_t j=0;j<sola_overlap;++j){float w=.5f-.5f*std::cos(pi*float(j)/float(sola_overlap-1));out[j]=previous_[j]*(1-w)+out[j]*w;}}
+            std::copy_n(in.begin()+best+host_hop,sola_overlap,previous_.begin());valid_=true;
            }
           };
           // Experimental causal RMS. It is NOT the centered offline RMS reference.
@@ -454,7 +487,23 @@ jobs:
            std::cout<<"DECIMATOR pass_rms="<<pass<<" stop_rms="<<stop<<"\n";assert(pass>.68&&pass<.73&&stop<.002);
            TailResampler r;std::array<float,1200> w;std::array<float,480> v;for(size_t i=0;i<w.size();++i)w[i]=std::sin(2*pi*1000*i/40000);assert(r.run(w.data(),w.size(),40000,v));double err=0;for(size_t i=0;i<v.size();++i){double ref=std::sin(2*pi*1000*(784+i*5./6)/40000);err+=(v[i]-ref)*(v[i]-ref);}err=std::sqrt(err/v.size());std::cout<<"RESAMPLE_40_TO_48 rms_error="<<err<<"\n";assert(err<.002);
            SharedHistory hist;InputFrame a{};a.samples.fill(.25);auto& h=hist.append(a);assert(h.back()>.24&&h.back()<.26);
-           std::cout<<"RT_INFRA_PASS (identity scheduling and resampling only; no neural or device latency measured)\n";
+           static_assert(compute_deadline_ms==5.0);
+           AudioBridge selection;std::array<float,240> dry{},played{};
+           selection.selected.store(2);selection.callback(dry.data(),played.data(),240);
+           selection.selected.store(bypass_slot);selection.callback(dry.data(),played.data(),240);
+           InputFrame selected;assert(selection.take(selected)&&selected.voice==2);
+           selection.callback(dry.data(),played.data(),240);selection.callback(dry.data(),played.data(),240);
+           assert(selection.take(selected)&&selected.voice==bypass_slot);
+           CausalSola sola;std::array<float,sola_window> first{},second{};
+           for(size_t i=0;i<first.size();++i)first[i]=std::sin(.073*i)+.2f*std::cos(.19*i);
+           sola.run(first,v);assert(sola.offset==sola_search);
+           // Previous predicted overlap begins at search+hop. Shift the second
+           // candidate so its corresponding overlap begins at offset 17.
+           for(size_t i=0;i<second.size();++i){double t=double(i)+sola_search+host_hop-17;second[i]=std::sin(.073*t)+.2f*std::cos(.19*t);}
+           sola.run(second,v);assert(sola.offset==17);
+           assert(std::abs(v[0]-first[sola_search+host_hop])<1e-6);
+           std::cout<<"SOLA_ALIGNMENT offset="<<sola.offset<<" expected=17; COMPUTE_DEADLINE_MS="<<compute_deadline_ms<<"\n";
+           std::cout<<"RT_INFRA_PASS (identity scheduling, selection, resampling, SOLA alignment only; no neural or device latency measured)\n";
           }
           EOF
           g++ -std=c++17 -O2 -Wall -Wextra -Werror test_rt.cpp -o test_rt
@@ -911,14 +960,14 @@ jobs:
             return at::where(voiced,f,interp);
            }
            void move_to(const at::Device& dev){for(auto* p:{&enc.w,&flow.w,&gen.w})for(auto& kv:*p)kv.second=kv.second.to(dev);}
-           at::Tensor synthesize(const at::Tensor& features,const at::Tensor& f0,int64_t input_len,bool deterministic,int64_t tail_frames=0,at::Tensor retrieved={})const{
+           at::Tensor synthesize(const at::Tensor& features,const at::Tensor& f0,int64_t input_len,bool deterministic,int64_t tail_frames=0,at::Tensor retrieved={},bool pitch_prepared=false)const{
             require(preset.index==0.f||retrieved.defined(),"nonzero index needs retrieved features");
             auto base=tail_frames>0?at::cat({features,features.slice(1,features.size(1)-1,features.size(1))},1):features;
             auto phone=base.repeat_interleave(2,1);
             auto t=std::min({phone.size(1),f0.numel(),input_len/160});
             require(t>0,"insufficient frames");
             phone=phone.slice(1,0,t);
-            auto pf=(std::string(preset.name)=="F6"?f0:interpolate_f0(f0)).slice(0,0,t).reshape({1,t})*std::pow(2.,preset.pitch/12.);
+            auto pf=(pitch_prepared||std::string(preset.name)=="F6"?f0:interpolate_f0(f0)).slice(0,0,t).reshape({1,t})*std::pow(2.,preset.pitch/12.);
             if(retrieved.defined()){
              auto r=tail_frames>0?at::cat({retrieved,retrieved.slice(1,retrieved.size(1)-1,retrieved.size(1))},1):retrieved;
              r=r.repeat_interleave(2,1).slice(1,0,t);
@@ -1116,7 +1165,7 @@ jobs:
            NativeHubert& hubert;
            NativeRMVPE& rmvpe;
            c10::cuda::CUDAStream stream;
-           at::Tensor history_host,input,features,f0,retrieved,features_host,retrieved_host,output,output_host;
+           at::Tensor history_host,input,features,f0,pitch_cache,retrieved,features_host,retrieved_host,output,output_host;
            std::unique_ptr<RetrievalScratch> scratch;
            std::unique_ptr<at::cuda::CUDAGraph> front,back,combined;
            bool indexed;
@@ -1126,6 +1175,7 @@ jobs:
             neural.move_to(dev);
             history_host=at::zeros({1,window},at::TensorOptions().dtype(at::kFloat).pinned_memory(true));
             input=history_host.to(dev);
+            pitch_cache=at::zeros({window/160},input.options());
             auto make_front=[&](){
              auto pitch_input=input;
              if(std::string(model.preset->name)=="F6"){
@@ -1135,7 +1185,15 @@ jobs:
               pitch_input=input/q.clamp_min(1e-12);
              }
              features=hubert.forward(input);
-             f0=rmvpe.decode(rmvpe.hidden(rmvpe.mel(pitch_input)));
+             // Upstream RVC computes pitch on 4960 samples for a 160-sample hop
+             // and shifts the persistent 100 Hz cache, replacing pitch[3:-1].
+             auto raw=rmvpe.decode(rmvpe.hidden(rmvpe.mel(pitch_input.slice(-1,160,window))));
+             if(std::string(model.preset->name)!="F6")raw=NeuralPipeline::interpolate_f0(raw);
+             auto shifted=at::cat({pitch_cache.slice(0,1),at::zeros({1},pitch_cache.options())});
+             auto recent=raw.slice(0,3,raw.numel()-1);
+             pitch_cache.copy_(shifted);
+             pitch_cache.slice(0,pitch_cache.numel()-recent.numel()).copy_(recent);
+             f0=pitch_cache;
             };
             auto phase=at::arange(window,at::TensorOptions().dtype(at::kFloat))/16000.;
             auto fixture_input=(at::sin(phase*772.8318)*0.2+at::sin(phase*1545.6636)*0.06).reshape({1,window});
@@ -1149,7 +1207,7 @@ jobs:
              features_host.copy_(features,true);stream.synchronize();
              scratch->run(model,features_host,retrieved_host);retrieved.copy_(retrieved_host,true);
             }
-            auto synth=[&](){output=neural.synthesize(features,f0,window,false,tail,indexed?retrieved:at::Tensor{});};
+            auto synth=[&](){output=neural.synthesize(features,f0,window,false,tail,indexed?retrieved:at::Tensor{},true);};
             for(int i=0;i<4;++i){make_front();synth();stream.synchronize();}
             if(indexed){
              front=std::make_unique<at::cuda::CUDAGraph>();
@@ -1161,12 +1219,13 @@ jobs:
              combined->capture_begin();make_front();synth();combined->capture_end();stream.synchronize();
             }
             output_host=at::empty(output.sizes(),at::TensorOptions().dtype(at::kFloat).pinned_memory(true));
-            history_host.zero_();
+            history_host.zero_();pitch_cache.zero_();stream.synchronize();
            }
-           const at::Tensor& run_window(const float* shared){
+           const at::Tensor& run_window(const float* shared,bool reset_pitch=false){
             c10::cuda::CUDAStreamGuard sg(stream);
             auto ptr=history_host.data_ptr<float>();
             std::memcpy(ptr,shared,window*sizeof(float));
+            if(reset_pitch)pitch_cache.zero_();
             input.copy_(history_host,true);
             if(indexed){
              front->replay();features_host.copy_(features,true);stream.synchronize();
@@ -1193,17 +1252,17 @@ jobs:
            // Cycle all voices through the same input. No model load or graph capture in loop.
            for(int n=0;n<1200;++n){
             int i=(n/300)%4;
-            append(src+(n%32)*160);auto t=Clock::now();auto& out=voices[i]->run_window(shared.data());double d=ms(t);
-            times[i].push_back(d);misses[i]+=(d>10.);
+            append(src+(n%32)*160);auto t=Clock::now();auto& out=voices[i]->run_window(shared.data(),n%300==0);double d=ms(t);
+            times[i].push_back(d);misses[i]+=(d>voicebank::compute_deadline_ms);
             require(at::isfinite(out).all().item<bool>(),"GPU waveform nonfinite");
            }
            for(int i=0;i<4;++i){
             auto& ts=times[i];std::sort(ts.begin(),ts.end());
-            std::cout<<"CUDA_FIXED_WINDOW "<<bank[i]->preset->name<<" hop_ms=10 p50_ms="<<ts[149]<<" p99_ms="<<ts[296]<<" max_ms="<<ts.back()<<" deadline_misses="<<misses[i]<<" total_audio_latency=NOT_MEASURED"<<std::endl;
+            std::cout<<"CUDA_FIXED_WINDOW "<<bank[i]->preset->name<<" hop_ms=10 deadline_ms="<<voicebank::compute_deadline_ms<<" p50_ms="<<ts[149]<<" p99_ms="<<ts[296]<<" max_ms="<<ts.back()<<" deadline_misses="<<misses[i]<<" total_audio_latency=NOT_MEASURED"<<std::endl;
            }
            // Random access switches over preloaded models and a shared input history.
            // Treat this as switch compute time, not audio continuity or device latency.
-           for(int i=0;i<32;++i){append(src+(i%32)*160);auto t=Clock::now();auto& out=voices[i%4]->run_window(shared.data());require(at::isfinite(out).all().item<bool>(),"switch waveform");std::cout<<"CUDA_SWITCH "<<bank[i%4]->preset->name<<" compute_ms="<<ms(t)<<std::endl;}
+           for(int i=0;i<32;++i){append(src+(i%32)*160);auto t=Clock::now();auto& out=voices[i%4]->run_window(shared.data(),true);require(at::isfinite(out).all().item<bool>(),"switch waveform");std::cout<<"CUDA_SWITCH "<<bank[i%4]->preset->name<<" compute_ms="<<ms(t)<<std::endl;}
           }
           // Integration point for the host's worker thread. The callback uses only
           // AudioBridge; this method must never run on the audio thread.
@@ -1214,24 +1273,31 @@ jobs:
            voicebank::TailResampler resampler;
            voicebank::CausalEnvelope envelope;
            voicebank::SwitchJoin join;
+           voicebank::CausalSola sola;
+           std::array<float,voicebank::sola_window> candidate{};
            uint64_t next=0;bool started=false;unsigned previous=4;
            NativeAudioWorker(voicebank::AudioBridge& b,std::array<std::unique_ptr<GpuVoice>,4>& v):bridge(b),voices(v){}
            bool step(){
             voicebank::InputFrame input;
             if(!bridge.take(input))return false;
-            if(started&&input.first!=next){history.reset();envelope.reset();join.reset();bridge.counts.discontinuities.fetch_add(1,std::memory_order_relaxed);}
+            if(started&&input.first!=next){history.reset();envelope.reset();join.reset();sola.reset();previous=voicebank::bypass_slot;bridge.counts.discontinuities.fetch_add(1,std::memory_order_relaxed);}
             started=true;next=input.first+voicebank::host_hop;
             auto& window=history.append(input);
             if(bridge.published_cursor.load(std::memory_order_acquire)>input.first+voicebank::internal_delay){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
-            unsigned id=bridge.selected.load(std::memory_order_acquire);
-            if(id>=voices.size()){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
+            unsigned id=input.voice;
+            if(id>voicebank::bypass_slot){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
             try{
              at::NoGradGuard guard;
-             auto& audio=voices[id]->run_window(window.data());
              voicebank::OutputFrame out{};out.first=input.first;
-             require(resampler.run(audio.data_ptr<float>(),audio.numel(),voices[id]->neural.gen.sr,out.samples),"tail resample");
-             if(previous!=id)envelope.reset();
-             envelope.run(input,out,voices[id]->model.preset->rms);
+             bool changed=previous!=id;
+             if(changed){envelope.reset();sola.reset();}
+             if(id==voicebank::bypass_slot)out.samples=input.samples;
+             else {
+              auto& audio=voices[id]->run_window(window.data(),changed);
+              require(resampler.run(audio.data_ptr<float>(),audio.numel(),voices[id]->neural.gen.sr,candidate),"tail resample");
+              sola.run(candidate,out.samples);
+              envelope.run(input,out,voices[id]->model.preset->rms);
+             }
              join.run(id,out.samples);previous=id;
              for(float v:out.samples)require(std::isfinite(v),"invalid output");
              if(bridge.published_cursor.load(std::memory_order_acquire)>out.first+voicebank::internal_delay)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
@@ -1292,8 +1358,9 @@ jobs:
           }
           VB_EXPORT void voicebank_destroy(void* p) noexcept{delete static_cast<VoicebankEngine*>(p);}
           VB_EXPORT bool voicebank_select(void* p,unsigned slot) noexcept{
-           if(!p||slot>=4)return false;static_cast<VoicebankEngine*>(p)->bridge.selected.store(slot,std::memory_order_release);return true;
+           if(!p||slot>voicebank::bypass_slot)return false;static_cast<VoicebankEngine*>(p)->bridge.selected.store(slot,std::memory_order_release);return true;
           }
+          VB_EXPORT bool voicebank_bypass(void* p) noexcept{return voicebank_select(p,voicebank::bypass_slot);}
           VB_EXPORT void voicebank_process(void* p,const float* in,float* out,size_t n) noexcept {
            if(!out)return;
            if(!p||!in){std::fill_n(out,n,0.f);return;}
@@ -1371,13 +1438,16 @@ jobs:
             "measurement_scope":"microphone input to audible output including host, queue, GPU and device buffering",
             "sample_rate_hz":48000,
             "max_total_latency_samples_at_48k":960,
-            "processing_hop_candidates_ms":[5,10],
+            "processing_hop_candidates_ms":[10],
+            "transport_schedule_ms":15,
+            "compute_deadline_ms":5,
+            "additional_alignment_delay_ms":"2-3 ms SOLA + resampling + host and device; must measure",
             "note":"Official RVC feature/pitch geometry must be preserved or independently validated; 5ms is host callback candidate, not proven neural hop.",
             "original_files_only":true,
             "model_conversion":false,
             "python_resident":false,
             "acceptance":{"all_four_presets":true,"no_underruns":true,"no_dropped_blocks":true,"max_measured_total_latency_ms":20,"audio_quality_reference_check":true},
-            "native_scope":"Four originals, indexed F6/F7 fixed-input parity, F8/F9 fixed-input neural parity; F6 Applio source waveform parity separate; GPU benchmark plus experimental worker and tested host transport; physical audio latency not measured",
+            "native_scope":"Four originals, indexed F6/F7 fixed-input parity, F8/F9 fixed-input neural parity; F6 Applio source waveform parity separate; GPU benchmark plus experimental worker, SOLA, pitch cache and bypass; physical audio latency not measured",
             "gpu_measured":false,
             "audio_latency_measured":false,
             "overall":"NOT_PASSED"
