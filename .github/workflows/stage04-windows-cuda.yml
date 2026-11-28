@@ -29,16 +29,38 @@ jobs:
           cuda: '12.8.1'
           method: network
           sub-packages: '["nvcc","cudart","cublas","cublas_dev","cufft","cufft_dev","curand","curand_dev","cusolver","cusolver_dev","cusparse","cusparse_dev","nvrtc","nvrtc_dev","nvtx","thrust","visual_studio_integration"]'
-          use-github-cache: 'false'
+          use-github-cache: 'true'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            libtorch
+            nvtx
+          key: voicebank-win-libtorch-2.7.1-cu128-nvtx-v3.1.1
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/voicebank-vcpkg-cache
+          key: voicebank-win-vcpkg-${{ runner.os }}-${{ hashFiles('.github/workflows/stage04-windows-cuda.yml') }}
+          restore-keys: voicebank-win-vcpkg-${{ runner.os }}-
       - name: Acquire official dependencies
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           nvcc --version
-          curl.exe --fail --location --retry 3 "https://download.pytorch.org/libtorch/cu128/libtorch-win-shared-with-deps-2.7.1%2Bcu128.zip" -o libtorch.zip
-          if ($LASTEXITCODE) { throw "LibTorch download failed" }
-          7z x libtorch.zip -y
-          if ($LASTEXITCODE) { throw "LibTorch extract failed" }
+          if (!(Test-Path libtorch/share/cmake/Torch/TorchConfig.cmake)) {
+            curl.exe --fail --location --retry 3 "https://download.pytorch.org/libtorch/cu128/libtorch-win-shared-with-deps-2.7.1%2Bcu128.zip" -o libtorch.zip
+            if ($LASTEXITCODE) { throw "LibTorch download failed" }
+            7z x libtorch.zip -y
+            if ($LASTEXITCODE) { throw "LibTorch extract failed" }
+            Remove-Item libtorch.zip
+          }
+          if (!(Test-Path nvtx/c/include/nvtx3/nvToolsExt.h)) {
+            git clone --depth 1 --branch v3.1.1 https://github.com/NVIDIA/NVTX.git nvtx
+            if ($LASTEXITCODE) { throw "NVTX acquisition failed" }
+          }
+          if (!(Test-Path nvtx/c/include/nvtx3/nvToolsExt.h)) { throw "NVTX3 header missing" }
+          $cache = Join-Path $env:RUNNER_TEMP 'voicebank-vcpkg-cache'
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"
           git clone --depth 1 --branch v1.10.0 https://github.com/facebookresearch/faiss.git native/faiss-src
           if ($LASTEXITCODE) { throw "FAISS checkout failed" }
           & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openblas:x64-windows lapack:x64-windows openssl:x64-windows
@@ -92,8 +114,12 @@ jobs:
           Write-Host "TORCH_CUDA_ARCH_LIST=$env:TORCH_CUDA_ARCH_LIST"
           $prefix = (Resolve-Path libtorch).Path
           $vcpkg = "$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
-          cmake -S native -B build -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg" "-DCMAKE_PREFIX_PATH=$prefix" -DVCPKG_TARGET_TRIPLET=x64-windows -DVOICEBANK_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120
+          $nvtx = (Resolve-Path nvtx/c/include).Path
+          cmake -S native -B build -G "Visual Studio 17 2022" -A x64 "-Dnvtx3_dir:PATH=$nvtx" "-DCMAKE_TOOLCHAIN_FILE=$vcpkg" "-DCMAKE_PREFIX_PATH=$prefix" -DVCPKG_TARGET_TRIPLET=x64-windows -DVOICEBANK_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=120
           if ($LASTEXITCODE) { throw "CMake configure failed" }
+          # Verify CMake has selected NVTX3 before expensive compilation.
+          $cache = Get-Content build/CMakeCache.txt -Raw
+          if ($cache -notmatch 'nvtx3_dir:PATH=.+nvtx[/\\]c[/\\]include') { throw "NVTX3 not selected" }
           cmake --build build --config Release --target voicebank_core voicebank_native --parallel 2
           if ($LASTEXITCODE) { throw "Windows CUDA build failed" }
           New-Item -ItemType Directory -Force win-result | Out-Null
