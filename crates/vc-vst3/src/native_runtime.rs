@@ -418,16 +418,20 @@ impl PluginRuntime {
         } else {
             4
         };
-        let fed = self.feed(channels, slot);
+        let audible = self.feed(channels, slot);
         if self.supported {
             self.dry.apply(channels, true);
         }
         let character_requested = (1..=4).contains(&requested);
         if character_requested {
-            if slot < 4 && fed {
+            if let Some(active) = audible.filter(|_| slot < 4) {
                 for ch in channels.iter_mut() {
                     ch.copy_from_slice(&self.output[..ch.len()]);
                 }
+                self.params.active_voice.store(
+                    if active == slot { requested } else { -1 },
+                    Ordering::Release,
+                );
             } else {
                 for ch in channels.iter_mut() {
                     ch.fill(0.0);
@@ -438,14 +442,12 @@ impl PluginRuntime {
             self.params.active_voice.store(0, Ordering::Release);
         }
     }
-    fn feed(&mut self, channels: &[&mut [f32]], slot: u32) -> bool {
+    fn feed(&mut self, channels: &[&mut [f32]], slot: u32) -> Option<u32> {
         let ptr = self.shared.core.load(Ordering::Acquire);
-        let Some(first) = channels.first() else {
-            return false;
-        };
+        let first = channels.first()?;
         let n = first.len();
         if ptr.is_null() || n == 0 {
-            return false;
+            return None;
         }
         // Reject malformed host blocks. The caller emits silence for a
         // character request, or the independent dry delay for original.
@@ -455,7 +457,7 @@ impl PluginRuntime {
                 (c.reset)(c.engine);
             }
             self.last_slot = u32::MAX;
-            return false;
+            return None;
         }
         let c = unsafe { &*ptr };
         if slot != self.last_slot {
@@ -467,8 +469,7 @@ impl PluginRuntime {
                     (c.process)(c.engine, first.as_ptr(), self.output.as_mut_ptr(), n);
                 }
                 self.last_slot = 4;
-                self.params.active_voice.store(0, Ordering::Release);
-                return false;
+                return None;
             }
             self.last_slot = slot;
             self.params
@@ -479,18 +480,7 @@ impl PluginRuntime {
         unsafe {
             (c.process)(c.engine, first.as_ptr(), self.output.as_mut_ptr(), n);
         }
-        let audible = unsafe { (c.active)(c.engine) };
-        self.params.active_voice.store(
-            if audible < 4 {
-                audible as i32 + 1
-            } else if audible == 4 {
-                0
-            } else {
-                -1
-            },
-            Ordering::Release,
-        );
-        true
+        Some(unsafe { (c.active)(c.engine) })
     }
 }
 #[cfg(test)]

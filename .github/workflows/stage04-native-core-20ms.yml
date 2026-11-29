@@ -385,7 +385,7 @@ jobs:
            InputFrame building_{};
            OutputFrame pending_{};
            size_t input_fill_=0,pending_at_=host_hop;
-           uint64_t cursor_=0,session_start_=0,epoch_=0,selection_=0;
+           uint64_t cursor_=0,session_start_=0,epoch_=0,selection_=0,selection_first_=0;
            unsigned last_requested_voice_=bypass_slot;
            const size_t delay_;
            std::array<float,maximum_delay> dry_delay_{};
@@ -420,28 +420,35 @@ jobs:
            void request_reset()noexcept{requested_epoch_.fetch_add(1,std::memory_order_release);wake();}
            void callback(const float* input,float* output,size_t n) noexcept {
             auto requested=requested_epoch_.load(std::memory_order_acquire);
-            if(requested!=epoch_){epoch_=requested;session_start_=cursor_;input_fill_=0;pending_at_=host_hop;dry_delay_.fill(0);fallback_join_.reset();}
+            if(requested!=epoch_){epoch_=requested;session_start_=selection_first_=cursor_;input_fill_=0;pending_at_=host_hop;dry_delay_.fill(0);fallback_join_.reset();}
             const unsigned requested_voice=selected.load(std::memory_order_acquire);
             if(requested_voice!=last_requested_voice_){
              last_requested_voice_=requested_voice;++selection_;
+             selection_first_=cursor_-input_fill_;
              // A new selection must not inherit the last sample of a different voice.
              fallback_join_.reset();
              published_selection.store(selection_,std::memory_order_release);
              if(input_fill_){building_.voice=requested_voice;building_.selection=selection_;}
             }
             published_cursor.store(cursor_+n,std::memory_order_release);
+            // The host has already supplied the entire input block. Publish
+            // all complete input frames before rendering output, so inference
+            // can start immediately instead of waiting for the output loop.
+            for(size_t i=0;i<n;++i){
+             if(input_fill_==0){building_.first=cursor_+i;building_.voice=requested_voice;building_.epoch=epoch_;building_.selection=selection_;}
+             building_.samples[input_fill_++]=std::isfinite(input[i])?input[i]:0.f;
+             if(input_fill_==host_hop){
+              if(!in_.push(building_))counts.input_overrun.fetch_add(1,std::memory_order_relaxed);else wake();
+              input_fill_=0;
+             }
+            }
             bool block_missing=false;
             for(size_t i=0;i<n;++i){
              unsigned sample_voice=missing_slot;
              auto seq=cursor_++;
-             if(input_fill_==0){building_.first=seq;building_.voice=requested_voice;building_.epoch=epoch_;building_.selection=selection_;}
              const float dry=std::isfinite(input[i])?input[i]:0.0f;
              const float delayed=dry_delay_[seq%delay_];
              dry_delay_[seq%delay_]=dry;
-             building_.samples[input_fill_++]=dry;
-             if(input_fill_==host_hop){
-              if(!in_.push(building_))counts.input_overrun.fetch_add(1,std::memory_order_relaxed);else wake();input_fill_=0;
-             }
              output[i]=0;
              if(seq-session_start_<delay_){if(requested_voice!=bypass_slot)block_missing=true;continue;}
              auto wanted=seq-delay_;
@@ -469,7 +476,10 @@ jobs:
              }else{
               if(!emitted){
                output[i]=0.f;block_missing=true;
-               counts.underrun_samples.fetch_add(1,std::memory_order_relaxed);
+               // Before the new selection's first scheduled sample, silence
+               // is the expected transition, not a missed inference result.
+               // Every missing sample at or after that boundary remains a fault.
+               if(wanted>=selection_first_)counts.underrun_samples.fetch_add(1,std::memory_order_relaxed);
               }
               output[i]=fallback_join_.run(output[i],sample_voice);
              }
@@ -732,6 +742,18 @@ jobs:
            assert(!expired.submit(late_frame));
            for(float sample:out512)assert(sample==0);
            assert(expired.audible.load()==missing_slot);
+           // A selection transition is not a deadline failure. Once the
+           // selected frame is due, however, missing samples must be counted.
+           AudioBridge transition(host_delay(512));
+           for(int k=0;k<4;++k){transition.callback(dry512.data(),out512.data(),512);InputFrame f;while(transition.take(f)){}}
+           transition.selected.store(1);
+           transition.callback(dry512.data(),out512.data(),512);
+           assert(transition.counts.underrun_samples==0);
+           assert(transition.audible.load()==missing_slot);
+           for(float v:out512)assert(v==0.f);
+           transition.callback(dry512.data(),out512.data(),512);
+           assert(transition.counts.underrun_samples>0);
+           assert(transition.audible.load()==missing_slot);
            std::cout<<"WET_ROUTE_AND_EXPIRED_FRAME_PASS\n";
            std::cout<<"SOLA_ALIGNMENT offset="<<sola.offset<<" expected=17; COMPUTE_DEADLINE_MS="<<compute_deadline_ms<<"\n";
            std::cout<<"RT_INFRA_PASS (identity scheduling, selection, resampling, SOLA alignment only; no neural or device latency measured)\n";
@@ -1869,13 +1891,14 @@ jobs:
              previous=id;previous_selection=input.selection;
              for(float v:out.samples)require(std::isfinite(v),"invalid output");
              auto elapsed=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-work_start).count());
-             bool late=bridge.published_cursor.load(std::memory_order_acquire)>out.first+bridge.delay();
-             if(id<4)bridge.metrics[id].record(elapsed,late||elapsed>uint64_t(1000000*(bridge.delay()-voicebank::host_hop)/voicebank::host_rate),changed);
-             if(late){if(id<4)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);}
-             else if(!bridge.submit(out)&&input.selection==bridge.published_selection.load(std::memory_order_acquire)){
-              // The callback may start after the pre-submit check. Do not
-              // report a rejected frame as successful delivery.
-              if(id<4)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
+             // Use the actual submission outcome, including a callback
+             // racing the worker. A deliberately retired selection is not a
+             // failed inference for the newly selected character.
+             const bool delivered=bridge.submit(out);
+             const bool current=input.selection==bridge.published_selection.load(std::memory_order_acquire);
+             if(id<4&&current){
+              bridge.metrics[id].record(elapsed,!delivered,changed);
+              if(!delivered)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
              }
              // Completed inference advances the history even when delivery is late.
             }catch(const std::exception& e){
