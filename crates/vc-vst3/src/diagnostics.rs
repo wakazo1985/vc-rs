@@ -97,7 +97,8 @@ pub(crate) struct SignalMetrics {
 impl SignalMetrics {
     // No allocation, locks, I/O, or captured audio in the host callback.
     pub(crate) fn observe(&self, channels: &[&mut [f32]]) {
-        let (mut sum, mut peak, mut count, mut clipped, mut bad) = (0.0f64, 0.0f32, 0u64, 0u64, 0u64);
+        let (mut sum, mut peak, mut count, mut clipped, mut bad) =
+            (0.0f64, 0.0f32, 0u64, 0u64, 0u64);
         for channel in channels {
             for &x in channel.iter() {
                 if !x.is_finite() {
@@ -111,8 +112,10 @@ impl SignalMetrics {
             }
         }
         let rms = (sum / count.max(1) as f64).sqrt() as f32;
-        self.rms_bits.store(u64::from(rms.to_bits()), Ordering::Relaxed);
-        self.peak_bits.store(u64::from(peak.to_bits()), Ordering::Relaxed);
+        self.rms_bits
+            .store(u64::from(rms.to_bits()), Ordering::Relaxed);
+        self.peak_bits
+            .store(u64::from(peak.to_bits()), Ordering::Relaxed);
         self.clipped.fetch_add(clipped, Ordering::Relaxed);
         self.nonfinite.fetch_add(bad, Ordering::Relaxed);
         self.blocks.fetch_add(1, Ordering::Relaxed);
@@ -141,7 +144,14 @@ pub(crate) struct DryAudit {
 #[cfg(feature = "native-voicebank")]
 impl Default for DryAudit {
     fn default() -> Self {
-        Self { history: [[0.; 992]; 2], expected: [[0.; 512]; 2], cursor: 0, delay: 0, previous_dry: false, valid: false }
+        Self {
+            history: [[0.; 992]; 2],
+            expected: [[0.; 512]; 2],
+            cursor: 0,
+            delay: 0,
+            previous_dry: false,
+            valid: false,
+        }
     }
 }
 #[cfg(feature = "native-voicebank")]
@@ -151,15 +161,29 @@ impl DryAudit {
             *self = Self::default();
             self.delay = delay;
         }
-        self.valid = delay <= 992 && !channels.is_empty() && channels.len() <= 2 && channels.iter().all(|c| c.len() <= 512 && c.len() == channels[0].len());
-        if !self.valid { self.previous_dry = false; return; }
+        self.valid = delay <= 992
+            && !channels.is_empty()
+            && channels.len() <= 2
+            && channels
+                .iter()
+                .all(|c| c.len() <= 512 && c.len() == channels[0].len());
+        if !self.valid {
+            self.previous_dry = false;
+            return;
+        }
         for i in 0..channels[0].len() {
             for (ch, buffer) in channels.iter().enumerate() {
                 let x = buffer[i];
-                self.expected[ch][i] = if delay == 0 { x } else { self.history[ch][self.cursor] };
+                self.expected[ch][i] = if delay == 0 {
+                    x
+                } else {
+                    self.history[ch][self.cursor]
+                };
                 self.history[ch][self.cursor] = x;
             }
-            if delay != 0 { self.cursor = (self.cursor + 1) % delay; }
+            if delay != 0 {
+                self.cursor = (self.cursor + 1) % delay;
+            }
         }
     }
     pub(crate) fn compare(&mut self, channels: &[&mut [f32]], dry: bool, diag: &Diagnostics) {
@@ -327,7 +351,13 @@ impl Diagnostics {
             result.err().map(|e| format!("{e:#}"));
     }
     pub(crate) fn recent_text(&self) -> String {
-        self.recent.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect::<Vec<_>>().join("\n")
+        self.recent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     }
     pub(crate) fn counters(&self) -> String {
         format!("chunks={} input_dropped={} output_missing={} output_dropped={} processing_ms={:.2} input_rms={:.6} output_rms={:.6}",

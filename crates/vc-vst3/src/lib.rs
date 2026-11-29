@@ -156,9 +156,15 @@ impl VcRvcPlugin {
 
 #[cfg(feature = "native-voicebank")]
 fn mono_mic(channels: &mut [&mut [f32]]) {
-    let [left, right] = channels else { return; };
+    let [left, right] = channels else {
+        return;
+    };
     for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-        let x = if l.to_bits() == r.to_bits() { *l } else { *l * 0.5 + *r * 0.5 };
+        let x = if l.to_bits() == r.to_bits() {
+            *l
+        } else {
+            *l * 0.5 + *r * 0.5
+        };
         *l = x;
         *r = x;
     }
@@ -257,7 +263,9 @@ impl Plugin for VcRvcPlugin {
         #[cfg(feature = "native-voicebank")]
         if self.runtime.is_none() {
             self.params.reset_startup_voice();
-            self.params.diagnostics.event("STARTUP_VOICE", "Original; echo off");
+            self.params
+                .diagnostics
+                .event("STARTUP_VOICE", "Original; echo off");
         }
         self.params.diagnostics.event(
             "INITIALIZE",
@@ -295,11 +303,19 @@ impl Plugin for VcRvcPlugin {
             match http_control::HttpControl::start(self.params.clone(), self.reload_waker.clone()) {
                 Ok(control) => {
                     self.http_control = Some(control);
-                    self.params.diagnostics.http_status.store(1, Ordering::Release);
+                    self.params
+                        .diagnostics
+                        .http_status
+                        .store(1, Ordering::Release);
                 }
                 Err(error) => {
-                    self.params.diagnostics.http_status.store(2, Ordering::Release);
-                    self.params.diagnostics.event("HTTP_ERROR", &format!("127.0.0.1:18765: {error}"));
+                    self.params
+                        .diagnostics
+                        .http_status
+                        .store(2, Ordering::Release);
+                    self.params
+                        .diagnostics
+                        .event("HTTP_ERROR", &format!("127.0.0.1:18765: {error}"));
                 }
             }
         }
@@ -309,10 +325,15 @@ impl Plugin for VcRvcPlugin {
             .host_sample_rate
             .store(sample_rate as u64, Ordering::Relaxed);
         let max_block = buffer_config.max_buffer_size as usize;
-        self.params.diagnostics.host_max_block.store(max_block as u64, Ordering::Relaxed);
+        self.params
+            .diagnostics
+            .host_max_block
+            .store(max_block as u64, Ordering::Relaxed);
         self.echo = Some(echo::HoldEcho::new(sample_rate));
         #[cfg(feature = "native-voicebank")]
-        { self.dry_audit = diagnostics::DryAudit::default(); }
+        {
+            self.dry_audit = diagnostics::DryAudit::default();
+        }
         self.was_original = self.params.selected_voice() == 0;
         #[cfg(feature = "native-voicebank")]
         {
@@ -371,13 +392,19 @@ impl Plugin for VcRvcPlugin {
         #[cfg(feature = "native-voicebank")]
         let callback_start = std::time::Instant::now();
         #[cfg(feature = "native-voicebank")]
-        let audit_delay = self.runtime.as_ref().map_or(0, PluginRuntime::current_latency) as usize;
+        let audit_delay = self
+            .runtime
+            .as_ref()
+            .map_or(0, PluginRuntime::current_latency) as usize;
 
         if !cfg!(test) {
             self.params.audio_seen.store(true, Ordering::Release);
         }
         if cfg!(feature = "native-voicebank") {
-            self.params.diagnostics.input_signal.observe(buffer.as_slice());
+            self.params
+                .diagnostics
+                .input_signal
+                .observe(buffer.as_slice());
         }
         #[cfg(feature = "native-voicebank")]
         {
@@ -421,6 +448,9 @@ impl Plugin for VcRvcPlugin {
             // Keep consuming and enqueueing audio during a loaded-to-loaded
             // switch. The worker owns the chunk boundary; flushing here loses
             // microphone input and forces a gap on every selection.
+            #[cfg(feature = "native-voicebank")]
+            runtime.process_selected(buffer.as_slice(), requested);
+            #[cfg(not(feature = "native-voicebank"))]
             runtime.process_block(buffer.as_slice());
             runtime.current_latency()
         } else {
@@ -437,17 +467,22 @@ impl Plugin for VcRvcPlugin {
             context.set_latency_samples(latency);
             self.last_host_latency = Some(latency);
         }
-        let echo_held = self.params.echo_held.load(Ordering::Acquire) || self.params.echo_hotkey.load(Ordering::Acquire);
+        let echo_held = self.params.echo_held.load(Ordering::Acquire)
+            || self.params.echo_hotkey.load(Ordering::Acquire);
         if let Some(echo) = self.echo.as_mut() {
             echo.process(buffer.as_slice(), echo_held);
         }
         if cfg!(feature = "native-voicebank") {
-            self.params.diagnostics.output_signal.observe(buffer.as_slice());
+            self.params
+                .diagnostics
+                .output_signal
+                .observe(buffer.as_slice());
         }
         #[cfg(feature = "native-voicebank")]
         {
             let d = &self.params.diagnostics;
-            self.dry_audit.compare(buffer.as_slice(), original && !echo_held, d);
+            self.dry_audit
+                .compare(buffer.as_slice(), original && !echo_held, d);
             let elapsed = callback_start.elapsed().as_micros() as u64;
             d.callback_max_us.fetch_max(elapsed, Ordering::Relaxed);
             let rate = d.host_sample_rate.load(Ordering::Relaxed);
@@ -468,7 +503,9 @@ impl Plugin for VcRvcPlugin {
 
     fn reset(&mut self) {
         #[cfg(feature = "native-voicebank")]
-        { self.dry_audit = diagnostics::DryAudit::default(); }
+        {
+            self.dry_audit = diagnostics::DryAudit::default();
+        }
         if let Some(echo) = self.echo.as_mut() {
             echo.clear();
         }
@@ -483,7 +520,10 @@ impl Plugin for VcRvcPlugin {
             self.http_control = None;
             self.hotkeys = None;
         }
-        self.params.diagnostics.http_status.store(0, Ordering::Release);
+        self.params
+            .diagnostics
+            .http_status
+            .store(0, Ordering::Release);
         self.params.audio_seen.store(false, Ordering::Release);
         self.params.loaded_voice_mask.store(0, Ordering::Release);
         self.params.active_voice.store(0, Ordering::Release);

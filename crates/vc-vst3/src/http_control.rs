@@ -264,7 +264,11 @@ fn save_voice_profile(
         decode_profile(body, slot, &settings).map_err(|e| ("400 Bad Request", e.to_string()))?;
     let mut next = settings.clone();
     next.voice_profiles[slot] = profile.clone();
-    next.startup_voice = params.selected_voice();
+    next.startup_voice = if cfg!(feature = "native-voicebank") {
+        0
+    } else {
+        params.selected_voice()
+    };
     if !cfg!(test) {
         crate::diagnostics::save_profile(&next).map_err(|e| {
             params.diagnostics.set_profile_error(Some(e.to_string()));
@@ -423,7 +427,12 @@ fn handle(
         return match path.as_str() {
             "/" | "/control.html" => reply(stream, "200 OK", "text/html", HTML),
             "/api/state" => reply(stream, "200 OK", "application/json", &state(params)),
-            "/api/diagnostics/log" => reply(stream, "200 OK", "text/plain", &params.diagnostics.recent_text()),
+            "/api/diagnostics/log" => reply(
+                stream,
+                "200 OK",
+                "text/plain",
+                &params.diagnostics.recent_text(),
+            ),
             "/api/keys" => reply(stream, "200 OK", "application/json", &keys()),
             "/api/profiles" => reply(stream, "200 OK", "application/json", &profiles(params)),
             _ => reply(stream, "404 Not Found", "text/plain", "Not found"),
@@ -433,7 +442,9 @@ fn handle(
         return reply(stream, "405 Method Not Allowed", "text/plain", "Use POST");
     }
     if path == "/api/diagnostics/retry" && cfg!(feature = "native-voicebank") {
-        params.profile_reload_requested.store(true, Ordering::Release);
+        params
+            .profile_reload_requested
+            .store(true, Ordering::Release);
         waker.wake();
         return reply(stream, "202 Accepted", "application/json", &state(params));
     }
@@ -617,7 +628,10 @@ mod tests {
         assert_eq!(s["ready_mask"], 0);
         assert_eq!(s["shortcut_events"], 2);
         assert_eq!(s["last_shortcut"], 2);
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&profiles(&p)).unwrap()["read_only"], true);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&profiles(&p)).unwrap()["read_only"],
+            true
+        );
     }
     #[test]
     fn all_voice_routes() {

@@ -145,7 +145,9 @@ impl VcRvcParams {
     }
     pub(crate) fn set_selected_voice(&self, voice: i32) {
         let voice = voice.clamp(0, 4);
-        if self.selected_voice.swap(voice, Ordering::AcqRel) != voice {
+        if self.selected_voice.swap(voice, Ordering::AcqRel) != voice
+            && !cfg!(feature = "native-voicebank")
+        {
             self.save_requested.store(true, Ordering::Release);
         }
     }
@@ -162,7 +164,11 @@ impl VcRvcParams {
             return;
         }
         let mut config = self.settings.read().unwrap().clone();
-        config.startup_voice = if cfg!(feature = "native-voicebank") { 0 } else { self.selected_voice.load(Ordering::Acquire) };
+        config.startup_voice = if cfg!(feature = "native-voicebank") {
+            0
+        } else {
+            self.selected_voice.load(Ordering::Acquire)
+        };
         match crate::diagnostics::save_profile(&config) {
             Ok(()) => {
                 self.diagnostics.set_profile_error(None);
@@ -180,15 +186,25 @@ impl VcRvcParams {
 
 impl Default for VcRvcParams {
     fn default() -> Self {
-        let initial_voice = if cfg!(feature = "native-voicebank") { 0 } else { 1 };
+        let initial_voice = if cfg!(feature = "native-voicebank") {
+            0
+        } else {
+            1
+        };
         let selected_voice = Arc::new(AtomicI32::new(initial_voice));
         let selection_callback = selected_voice.clone();
         Self {
-            voice_slot: IntParam::new("Voice slot", initial_voice, IntRange::Linear { min: 0, max: 4 })
-                .with_callback(Arc::new(move |value| {
-                    // Native voice selection is explicit via GUI/HTTP/hotkeys, not a restored host parameter.
-                    if !cfg!(feature = "native-voicebank") { selection_callback.store(value, Ordering::Release); }
-                })),
+            voice_slot: IntParam::new(
+                "Voice slot",
+                initial_voice,
+                IntRange::Linear { min: 0, max: 4 },
+            )
+            .with_callback(Arc::new(move |value| {
+                // Native voice selection is explicit via GUI/HTTP/hotkeys, not a restored host parameter.
+                if !cfg!(feature = "native-voicebank") {
+                    selection_callback.store(value, Ordering::Release);
+                }
+            })),
             selected_voice,
             held_voice: AtomicI32::new(-1),
             echo_hotkey: AtomicBool::new(false),

@@ -195,20 +195,30 @@ fn draw_contents(ui: &mut egui::Ui, setter: &ParamSetter, state: &mut EditorStat
                     .arg("http://127.0.0.1:18765/control.html")
                     .spawn()
                 {
-                    state.params.diagnostics.event("HTTP_ERROR", &error.to_string());
+                    state
+                        .params
+                        .diagnostics
+                        .event("HTTP_ERROR", &error.to_string());
                 }
             }
             if ui.button("Copy URL").clicked() {
-                ui.ctx().copy_text("http://127.0.0.1:18765/control.html".into());
+                ui.ctx()
+                    .copy_text("http://127.0.0.1:18765/control.html".into());
             }
         });
         ui.label(format!(
             "Key requests: {} / Models ready: {}/4 / Audio callback: {}",
             state.params.shortcut_events.load(Ordering::Relaxed),
-            state.params.loaded_voice_mask.load(Ordering::Acquire).count_ones(),
+            state
+                .params
+                .loaded_voice_mask
+                .load(Ordering::Acquire)
+                .count_ones(),
             state.params.audio_seen.load(Ordering::Acquire)
         ));
-        ui.small("Open after Wave Link activates VoiceBank. If unavailable, check the diagnostic log.");
+        ui.small(
+            "Open after Wave Link activates VoiceBank. If unavailable, check the diagnostic log.",
+        );
         ui.heading("Original checkpoints (fixed)");
         ui.small("Keep original filenames in models/toddler, girl, male, robot. Shared inference checkpoints belong in engine/hubert_base, engine/applio_contentvec, engine/predictors.");
         if let Some(dir) = crate::diagnostics::local_dir() {

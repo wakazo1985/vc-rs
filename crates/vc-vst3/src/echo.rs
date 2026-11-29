@@ -1,6 +1,10 @@
 //! Held echo, allocated only at plugin initialization. Release invalidates all
 //! previous delay contents without scanning or allocating on the audio thread.
-const ECHO_MS: u64 = if cfg!(feature = "native-voicebank") { 220 } else { 180 };
+const ECHO_MS: u64 = if cfg!(feature = "native-voicebank") {
+    220
+} else {
+    180
+};
 pub(crate) struct HoldEcho {
     delay: Vec<[f32; 2]>,
     position: usize,

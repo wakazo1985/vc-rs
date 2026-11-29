@@ -96,6 +96,7 @@ struct KeyTracker {
     config: Option<HotkeyConfig>,
     previous: [bool; 6],
     held: Option<i32>,
+    echo_armed: bool,
 }
 impl KeyTracker {
     fn update(
@@ -115,15 +116,19 @@ impl KeyTracker {
             // Config updates and startup never manufacture a voice-selection press.
             self.config = Some(config);
             self.previous = current;
+            self.echo_armed = !current[5];
             let release = self.held.take().map(|_| 0);
             return Events {
                 voice: release,
                 echo: false,
             };
         }
+        if !current[5] {
+            self.echo_armed = true;
+        }
         let mut result = Events {
             voice: None,
-            echo: current[5],
+            echo: self.echo_armed && current[5],
         };
         if cfg!(feature = "native-voicebank") {
             // The last newly pressed character wins; releasing it returns to a
@@ -200,8 +205,12 @@ mod worker {
                 .name("voicebank-shortcuts".into())
                 .spawn(move || {
                     let mut tracker = KeyTracker::default();
-                    worker_params.shortcut_running.store(true, Ordering::Release);
-                    worker_params.diagnostics.event("SHORTCUT_START", "Windows shortcut worker started");
+                    worker_params
+                        .shortcut_running
+                        .store(true, Ordering::Release);
+                    worker_params
+                        .diagnostics
+                        .event("SHORTCUT_START", "Windows shortcut worker started");
                     while !flag.load(Ordering::Acquire) {
                         // A transient settings lock is not a reason to lose a held key.
                         if let Ok(settings) = worker_params.settings.try_read() {
@@ -210,7 +219,9 @@ mod worker {
                             let events = tracker.update(config, modifiers(), down);
                             if let Some(voice) = events.voice {
                                 worker_params.last_shortcut.store(voice, Ordering::Release);
-                                worker_params.shortcut_events.fetch_add(1, Ordering::Relaxed);
+                                worker_params
+                                    .shortcut_events
+                                    .fetch_add(1, Ordering::Relaxed);
                                 if cfg!(feature = "native-voicebank") {
                                     worker_params.set_hotkey_voice(voice);
                                 } else {
@@ -219,15 +230,22 @@ mod worker {
                                 waker.wake();
                                 worker_params.diagnostics.event(
                                     "SHORTCUT",
-                                    &format!("Voice slot {voice}; ready={}", worker_params.voice_loaded(voice)),
+                                    &format!(
+                                        "Voice slot {voice}; ready={}",
+                                        worker_params.voice_loaded(voice)
+                                    ),
                                 );
                             }
                             let previous = worker_params
                                 .echo_hotkey
                                 .swap(events.echo, Ordering::AcqRel);
                             if previous != events.echo {
-                                worker_params.last_shortcut.store(if events.echo { 5 } else { 6 }, Ordering::Release);
-                                worker_params.shortcut_events.fetch_add(1, Ordering::Relaxed);
+                                worker_params
+                                    .last_shortcut
+                                    .store(if events.echo { 5 } else { 6 }, Ordering::Release);
+                                worker_params
+                                    .shortcut_events
+                                    .fetch_add(1, Ordering::Relaxed);
                                 worker_params.diagnostics.event(
                                     "SHORTCUT",
                                     if events.echo {
@@ -238,9 +256,17 @@ mod worker {
                                 );
                             }
                         }
-                        thread::park_timeout(Duration::from_millis(if cfg!(feature = "native-voicebank") { 2 } else { 10 }));
+                        thread::park_timeout(Duration::from_millis(
+                            if cfg!(feature = "native-voicebank") {
+                                2
+                            } else {
+                                10
+                            },
+                        ));
                     }
-                    worker_params.shortcut_running.store(false, Ordering::Release);
+                    worker_params
+                        .shortcut_running
+                        .store(false, Ordering::Release);
                     worker_params.echo_hotkey.store(false, Ordering::Release);
                     if cfg!(feature = "native-voicebank") {
                         worker_params.clear_hotkey_voice();
@@ -318,6 +344,16 @@ mod tests {
         assert!(s.update(c, 0, |k| k == 0x7b).echo);
         assert!(!s.update(c, 0, |_| false).echo);
         assert!(!s.update(c, 1, |k| k == 0x7b).echo);
+    }
+    #[test]
+    fn startup_held_echo_requires_release() {
+        let c = HotkeyConfig::default();
+        let mut s = KeyTracker::default();
+        let key = c.bindings[5].key;
+        assert!(!s.update(c, 0, |k| k == key).echo);
+        assert!(!s.update(c, 0, |k| k == key).echo);
+        assert!(!s.update(c, 0, |_| false).echo);
+        assert!(s.update(c, 0, |k| k == key).echo);
     }
     #[test]
     fn remap_disable_duplicate_and_startup() {

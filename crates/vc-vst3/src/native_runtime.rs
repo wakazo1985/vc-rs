@@ -47,12 +47,14 @@ type Reset = unsafe extern "C" fn(*mut c_void);
 type Process = unsafe extern "C" fn(*mut c_void, *const f32, *mut f32, usize);
 type Counters = unsafe extern "C" fn(*mut c_void, *mut u64, usize) -> bool;
 type Delay = unsafe extern "C" fn(u32) -> u32;
+type Active = unsafe extern "C" fn(*mut c_void) -> u32;
 type Metrics = unsafe extern "C" fn(*mut c_void, u32, *mut u64, usize) -> bool;
 struct Core {
     _dll: libloading::Library,
     engine: *mut c_void,
     destroy: Destroy,
     select: Select,
+    active: Active,
     reset: Reset,
     process: Process,
     counters: Counters,
@@ -79,6 +81,7 @@ impl Core {
             let create = *library.get::<Create>(b"voicebank_create_for_host_report\0")?;
             let destroy = *library.get::<Destroy>(b"voicebank_destroy\0")?;
             let select = *library.get::<Select>(b"voicebank_select\0")?;
+            let active = *library.get::<Active>(b"voicebank_get_active_voice\0")?;
             let reset = *library.get::<Reset>(b"voicebank_reset\0")?;
             let process = *library.get::<Process>(b"voicebank_process\0")?;
             let counters = *library.get::<Counters>(b"voicebank_get_counters\0")?;
@@ -86,7 +89,8 @@ impl Core {
                 .get::<Metrics>(b"voicebank_get_voice_metrics\0")
                 .ok()
                 .map(|x| *x);
-            let delay = (*library.get::<Delay>(b"voicebank_scheduled_delay_for_host\0")?)(max_block as u32);
+            let delay =
+                (*library.get::<Delay>(b"voicebank_scheduled_delay_for_host\0")?)(max_block as u32);
             anyhow::ensure!(
                 delay == transport_delay(max_block) as u32,
                 "Unexpected native queue delay: {delay}"
@@ -94,8 +98,12 @@ impl Core {
             let mut err = [0 as c_char; 16384];
             let engine = create(path.as_ptr(), max_block as u32, err.as_mut_ptr(), err.len());
             let report = CStr::from_ptr(err.as_ptr()).to_string_lossy().into_owned();
-            let verified = report.lines().filter(|line| line.starts_with("ASSET_OK ")).count();
-            diag.verified_assets.store(verified as u64, Ordering::Release);
+            let verified = report
+                .lines()
+                .filter(|line| line.starts_with("ASSET_OK "))
+                .count();
+            diag.verified_assets
+                .store(verified as u64, Ordering::Release);
             *diag.asset_report.lock().unwrap_or_else(|e| e.into_inner()) = report.clone();
             anyhow::ensure!(!engine.is_null(), "Native model load: {}", report);
             Ok(Self {
@@ -103,6 +111,7 @@ impl Core {
                 engine,
                 destroy,
                 select,
+                active,
                 reset,
                 process,
                 counters,
@@ -162,47 +171,47 @@ impl DryDelay {
     }
 }
 // Remove a boundary discontinuity only when the output route changes.
- // Steady original samples are not filtered, amplified or mixed with RVC.
- const JOIN_SAMPLES: usize = 96;
- #[derive(Default)]
- struct OutputJoin {
-     initialized: bool,
-     converted: bool,
-     last: [f32; 2],
-     offset: [f32; 2],
-     remaining: usize,
- }
- impl OutputJoin {
-     fn apply(&mut self, channels: &mut [&mut [f32]], converted: bool) {
-         let n = channels.iter().map(|c| c.len()).min().unwrap_or(0);
-         if n == 0 {
-             return;
-         }
-         if self.initialized && self.converted != converted {
-             for (ch, buffer) in channels.iter().take(2).enumerate() {
-                 let delta = self.last[ch] - buffer[0];
-                 self.offset[ch] = if delta.is_finite() { delta } else { 0.0 };
-             }
-             self.remaining = JOIN_SAMPLES;
-         }
-         self.converted = converted;
-         self.initialized = true;
-         let count = self.remaining.min(n);
-         if count > 0 {
-             for (ch, buffer) in channels.iter_mut().take(2).enumerate() {
-                 for (i, sample) in buffer[..count].iter_mut().enumerate() {
-                     let weight = (self.remaining - 1 - i) as f32 / (JOIN_SAMPLES - 1) as f32;
-                     *sample += self.offset[ch] * weight;
-                 }
-             }
-             self.remaining -= count;
-         }
-         for (ch, buffer) in channels.iter().take(2).enumerate() {
-             self.last[ch] = buffer[n - 1];
-         }
-     }
- }
- struct Shared {
+// Steady original samples are not filtered, amplified or mixed with RVC.
+const JOIN_SAMPLES: usize = 96;
+#[derive(Default)]
+struct OutputJoin {
+    initialized: bool,
+    converted: bool,
+    last: [f32; 2],
+    offset: [f32; 2],
+    remaining: usize,
+}
+impl OutputJoin {
+    fn apply(&mut self, channels: &mut [&mut [f32]], converted: bool) {
+        let n = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        if self.initialized && self.converted != converted {
+            for (ch, buffer) in channels.iter().take(2).enumerate() {
+                let delta = self.last[ch] - buffer[0];
+                self.offset[ch] = if delta.is_finite() { delta } else { 0.0 };
+            }
+            self.remaining = JOIN_SAMPLES;
+        }
+        self.converted = converted;
+        self.initialized = true;
+        let count = self.remaining.min(n);
+        if count > 0 {
+            for (ch, buffer) in channels.iter_mut().take(2).enumerate() {
+                for (i, sample) in buffer[..count].iter_mut().enumerate() {
+                    let weight = (self.remaining - 1 - i) as f32 / (JOIN_SAMPLES - 1) as f32;
+                    *sample += self.offset[ch] * weight;
+                }
+            }
+            self.remaining -= count;
+        }
+        for (ch, buffer) in channels.iter().take(2).enumerate() {
+            self.last[ch] = buffer[n - 1];
+        }
+    }
+}
+struct Shared {
     core: AtomicPtr<Core>,
     stop: AtomicBool,
     delay: AtomicU32,
@@ -213,7 +222,6 @@ pub struct PluginRuntime {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
     params: Arc<VcRvcParams>,
-    mono: Vec<f32>,
     output: Vec<f32>,
     rate: u32,
     mode: ProcessMode,
@@ -239,7 +247,11 @@ impl PluginRuntime {
     ) -> Self {
         let supported =
             rate == 48000 && mode != ProcessMode::Offline && transport_delay(max_block) != 0;
-        let latency = if supported { transport_delay(max_block) as u32 } else { 0 };
+        let latency = if supported {
+            transport_delay(max_block) as u32
+        } else {
+            0
+        };
         let shared = Arc::new(Shared {
             core: AtomicPtr::new(std::ptr::null_mut()),
             stop: AtomicBool::new(false),
@@ -257,6 +269,7 @@ impl PluginRuntime {
             let mut owner:Option<Box<Core>>=None;
             let mut attempt=supported && !cfg!(test);
             let mut previous=[0u64;6];
+            let mut previous_requested=0;
             let mut last_metrics=[[0u64;5];4];let mut reported=[0u64;4];let mut report_at=std::time::Instant::now();let mut signal_at=std::time::Instant::now();
             if !supported{let reason=format!("Original only: requires 48 kHz realtime and host max block <=512; current rate={rate}, block={max_block}");*thread_status.lock().unwrap()=PluginStatus::new(reason.clone());*p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());*p.model_message.lock().unwrap()=reason.clone();p.diagnostics.event("UNSUPPORTED_HOST",&reason);}
             while !s.stop.load(Ordering::Acquire){
@@ -318,7 +331,8 @@ impl PluginRuntime {
                         let faults=v[4].saturating_sub(previous[4]);
                         let missing=v[2].saturating_sub(previous[2]);
                         let overrun=v[0].saturating_sub(previous[0])+v[1].saturating_sub(previous[1]);
-                        if (faults>=2||missing>=480||overrun>0)&&p.active_voice.load(Ordering::Acquire)!=0&&!s.faulted.swap(true,Ordering::AcqRel){
+                        let requested=p.selected_voice();
+                        if (faults>=2||missing>=480||overrun>0)&&requested!=0&&requested==previous_requested&&!s.faulted.swap(true,Ordering::AcqRel){
                             let reason=format!("Native deadlines missed: worker={faults}, missing_samples={missing}, overrun={overrun}; delayed original fallback");
                             p.loaded_voice_mask.store(0,Ordering::Release);
                             *p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());
@@ -326,7 +340,7 @@ impl PluginRuntime {
                             *p.model_message.lock().unwrap()="Original only: realtime fault".into();
                             p.diagnostics.event("NATIVE_FALLBACK",&reason);
                         }
-                        previous=v;
+                        previous=v;previous_requested=requested;
                     }
                 }
                 if let Some(c)=owner.as_ref(){if let Some(metrics)=c.metrics{
@@ -360,7 +374,6 @@ impl PluginRuntime {
             shared,
             worker,
             params,
-            mono: vec![0.; max_block],
             output: vec![0.; max_block],
             rate,
             mode,
@@ -372,11 +385,12 @@ impl PluginRuntime {
         }
     }
     pub fn reconfigure(&mut self, rate: u32, max_block: usize, mode: ProcessMode) -> bool {
-        if rate != self.rate || mode != self.mode || transport_delay(max_block) != transport_delay(self.mono.len())
+        if rate != self.rate
+            || mode != self.mode
+            || transport_delay(max_block) != transport_delay(self.output.len())
         {
             return false;
         }
-        self.mono.resize(max_block, 0.);
         self.output.resize(max_block, 0.);
         self.reset();
         true
@@ -409,53 +423,57 @@ impl PluginRuntime {
         self.output_join = OutputJoin::default();
     }
     pub fn prime_original(&mut self, channels: &mut [&mut [f32]]) {
-        self.feed(channels, 4, false);
+        self.process_selected(channels, 0);
+    }
+    // One selection snapshot per callback; input is already dual mono.
+    // Keep the independent reference delay fed on every block, even if the
+    // native engine is not ready. Only replace it with successfully fetched audio.
+    pub fn process_selected(&mut self, channels: &mut [&mut [f32]], requested: i32) {
+        let slot = if (1..=4).contains(&requested)
+            && self.converter_ready()
+            && self.params.voice_loaded(requested)
+        {
+            (requested - 1) as u32
+        } else {
+            4
+        };
+        let fed = self.feed(channels, slot);
         if self.supported {
             self.dry.apply(channels, true);
         }
-        self.output_join.apply(channels, false);
-    }
-    pub fn process_block(&mut self, channels: &mut [&mut [f32]]) {
-        let slot = self.params.selected_voice();
-        if !self.converter_ready() || channels.iter().any(|c| c.len() > self.mono.len()) {
-            self.prime_original(channels);
-            return;
+        let converted = slot < 4 && fed;
+        if converted {
+            for ch in channels.iter_mut() {
+                ch.copy_from_slice(&self.output[..ch.len()]);
+            }
+        } else {
+            self.params.active_voice.store(0, Ordering::Release);
         }
-        if self.supported {
-            self.dry.apply(channels, false);
-        }
-        self.feed(
-            channels,
-            if (1..=4).contains(&slot) {
-                (slot - 1) as u32
-            } else {
-                4
-            },
-            true,
-        );
-        self.output_join.apply(channels, true);
+        self.output_join.apply(channels, converted);
     }
-    fn feed(&mut self, channels: &mut [&mut [f32]], slot: u32, write: bool) {
+    fn feed(&mut self, channels: &[&mut [f32]], slot: u32) -> bool {
         let ptr = self.shared.core.load(Ordering::Acquire);
-        if ptr.is_null() || channels.is_empty() || self.mono.is_empty() {
-            self.params.active_voice.store(0, Ordering::Release);
-            return;
+        let Some(first) = channels.first() else {
+            return false;
+        };
+        let n = first.len();
+        if ptr.is_null() || n == 0 {
+            return false;
         }
-        if channels.iter().any(|c| c.len() > self.mono.len()) {
-            self.params.active_voice.store(0, Ordering::Release);
+        // A malformed host block must use the delayed dry reference, not an
+        // undelayed or partially overwritten buffer.
+        if n > self.output.len() || channels.iter().any(|ch| ch.len() != n) {
             unsafe {
                 let c = &*ptr;
                 (c.reset)(c.engine);
             }
             self.last_slot = u32::MAX;
-            return;
+            return false;
         }
-        // Pointer lifetime is controlled by host deactivation; worker never
-        // replaces an initialized engine. All callback calls are nonblocking.
         let c = unsafe { &*ptr };
         if slot != self.last_slot {
             if !unsafe { (c.select)(c.engine, slot) } {
-                return;
+                return false;
             }
             self.last_slot = slot;
             self.params
@@ -463,28 +481,15 @@ impl PluginRuntime {
                 .switch_count
                 .fetch_add(1, Ordering::Relaxed);
         }
+        unsafe {
+            (c.process)(c.engine, first.as_ptr(), self.output.as_mut_ptr(), n);
+        }
+        let audible = unsafe { (c.active)(c.engine) };
         self.params.active_voice.store(
-            if slot == 4 { 0 } else { slot as i32 + 1 },
+            if audible < 4 { audible as i32 + 1 } else { 0 },
             Ordering::Release,
         );
-        let n = channels.iter().map(|c| c.len()).min().unwrap_or(0);
-        let mut offset = 0;
-        while offset < n {
-            let len = (n - offset).min(self.mono.len());
-            for i in 0..len {
-                self.mono[i] =
-                    channels.iter().map(|ch| ch[offset + i]).sum::<f32>() / channels.len() as f32;
-            }
-            unsafe {
-                (c.process)(c.engine, self.mono.as_ptr(), self.output.as_mut_ptr(), len);
-            }
-            if write {
-                for ch in channels.iter_mut() {
-                    ch[offset..offset + len].copy_from_slice(&self.output[..len]);
-                }
-            }
-            offset += len;
-        }
+        true
     }
 }
 #[cfg(test)]
@@ -492,18 +497,20 @@ mod tests {
     use super::*;
     #[test]
     fn original_is_bit_exact_after_delay_and_join_is_transition_only() {
-        let input: Vec<f32> = (0..4096).map(|i| ((i as f32) * 0.123).sin() * 0.4).collect();
+        let input: Vec<f32> = (0..4096)
+            .map(|i| ((i as f32) * 0.123).sin() * 0.4)
+            .collect();
         let mut left = input.clone();
         let mut right: Vec<f32> = input.iter().map(|x| -*x).collect();
         let mut d = DryDelay::new(992);
         let mut j = OutputJoin::default();
         for i in (0..4096).step_by(512) {
-            let mut channels = [&mut left[i..i+512], &mut right[i..i+512]];
+            let mut channels = [&mut left[i..i + 512], &mut right[i..i + 512]];
             d.apply(&mut channels, true);
             j.apply(&mut channels, false);
         }
-        assert_eq!(&left[992..], &input[..4096-992]);
-        for (a,b) in right[992..].iter().zip(&input[..4096-992]) {
+        assert_eq!(&left[992..], &input[..4096 - 992]);
+        for (a, b) in right[992..].iter().zip(&input[..4096 - 992]) {
             assert_eq!(*a, -*b);
         }
         let mut j = OutputJoin::default();

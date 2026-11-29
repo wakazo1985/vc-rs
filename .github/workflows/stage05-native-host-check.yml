@@ -10,6 +10,9 @@ jobs:
   host:
     runs-on: windows-2022
     timeout-minutes: 35
+    concurrency:
+      group: voicebank-host-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
