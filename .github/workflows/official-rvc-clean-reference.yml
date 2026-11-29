@@ -28,6 +28,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           git config --global core.longpaths true
+          git config --global core.autocrlf false
           git clone --no-checkout https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC
           if ($LASTEXITCODE) { throw 'clone failed' }
           git -C RVC checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
