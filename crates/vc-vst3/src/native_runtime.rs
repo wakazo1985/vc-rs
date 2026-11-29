@@ -186,7 +186,7 @@ struct OutputJoin {
     initialized: bool,
     converted: bool,
     last: [f32; 2],
-    offset: [f32; 2],
+    start: [f32; 2],
     remaining: usize,
 }
 impl OutputJoin {
@@ -196,9 +196,12 @@ impl OutputJoin {
             return;
         }
         if self.initialized && self.converted != converted {
-            for (ch, buffer) in channels.iter().take(2).enumerate() {
-                let delta = self.last[ch] - buffer[0];
-                self.offset[ch] = if delta.is_finite() { delta } else { 0.0 };
+            for (ch, _) in channels.iter().take(2).enumerate() {
+                self.start[ch] = if self.last[ch].is_finite() {
+                    self.last[ch]
+                } else {
+                    0.0
+                };
             }
             self.remaining = JOIN_SAMPLES;
         }
@@ -209,7 +212,7 @@ impl OutputJoin {
             for (ch, buffer) in channels.iter_mut().take(2).enumerate() {
                 for (i, sample) in buffer[..count].iter_mut().enumerate() {
                     let weight = (self.remaining - 1 - i) as f32 / (JOIN_SAMPLES - 1) as f32;
-                    *sample += self.offset[ch] * weight;
+                    *sample = self.start[ch] * weight + *sample * (1.0 - weight);
                 }
             }
             self.remaining -= count;
@@ -340,10 +343,12 @@ impl PluginRuntime {
                         p.diagnostics.worker_failures.store(v[4],Ordering::Relaxed);
                         p.diagnostics.discontinuities.store(v[5],Ordering::Relaxed);
                         p.diagnostics.output_missing.store(v[2],Ordering::Relaxed);
-                        // A deadline miss is not a model loading failure. The
-                        // native bridge emits delayed original for missing frames.
-                        // Keep the slot available; log real inference exceptions
-                        // separately and attribute them to the actual worker slot.
+                        // Keep selected slot; missing audio is silence, not dry.
+                        if v[2]>previous[2]||v[3]>previous[3]||v[4]>previous[4]||v[0]>previous[0]||v[1]>previous[1]{
+                            let message=format!("Audio output fault: missing_samples={} late_samples={} worker_failures={} input_dropped={} output_dropped={}",v[2],v[3],v[4],v[0],v[1]);
+                            *thread_status.lock().unwrap()=PluginStatus{summary:"Audio conversion incomplete".into(),detail:Some(message)};
+                            *p.model_message.lock().unwrap()="Audio conversion incomplete; see diagnostics".into();
+                        }
                         previous=v;
                     }
                 }
@@ -463,15 +468,22 @@ impl PluginRuntime {
         if self.supported {
             self.dry.apply(channels, true);
         }
-        let converted = slot < 4 && fed;
-        if converted {
-            for ch in channels.iter_mut() {
-                ch.copy_from_slice(&self.output[..ch.len()]);
+        let character_requested = (1..=4).contains(&requested);
+        if character_requested {
+            if slot < 4 && fed {
+                for ch in channels.iter_mut() {
+                    ch.copy_from_slice(&self.output[..ch.len()]);
+                }
+            } else {
+                for ch in channels.iter_mut() {
+                    ch.fill(0.0);
+                }
+                self.params.active_voice.store(-1, Ordering::Release);
             }
         } else {
             self.params.active_voice.store(0, Ordering::Release);
         }
-        self.output_join.apply(channels, converted);
+        self.output_join.apply(channels, character_requested);
     }
     fn feed(&mut self, channels: &[&mut [f32]], slot: u32) -> bool {
         let ptr = self.shared.core.load(Ordering::Acquire);
@@ -516,7 +528,13 @@ impl PluginRuntime {
         }
         let audible = unsafe { (c.active)(c.engine) };
         self.params.active_voice.store(
-            if audible < 4 { audible as i32 + 1 } else { 0 },
+            if audible < 4 {
+                audible as i32 + 1
+            } else if audible == 4 {
+                0
+            } else {
+                -1
+            },
             Ordering::Release,
         );
         true

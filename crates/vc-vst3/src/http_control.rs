@@ -152,6 +152,23 @@ fn state(params: &VcRvcParams) -> String {
     let rate = diag.host_sample_rate.load(Ordering::Relaxed);
     let chunks = diag.chunks.load(Ordering::Relaxed);
     let switches = diag.switch_count.load(Ordering::Acquire);
+    let mut error = diag
+        .runtime_error
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if cfg!(feature = "native-voicebank") && error.is_none() {
+        let missing = diag.output_missing.load(Ordering::Relaxed);
+        let late = diag.late_samples.load(Ordering::Relaxed);
+        let failures = diag.worker_failures.load(Ordering::Relaxed);
+        let dropped_in = diag.input_dropped.load(Ordering::Relaxed);
+        let dropped_out = diag.output_dropped.load(Ordering::Relaxed);
+        if missing != 0 || late != 0 || failures != 0 || dropped_in != 0 || dropped_out != 0 {
+            error = Some(format!(
+                "Audio output fault (cumulative): missing={missing}, late={late}, failures={failures}, input_dropped={dropped_in}, output_dropped={dropped_out}"
+            ));
+        }
+    }
     serde_json::json!({
         "selected":params.selected_voice(),
         "active":params.active_voice.load(Ordering::Acquire),
@@ -189,7 +206,7 @@ fn state(params: &VcRvcParams) -> String {
             "input_dropped":diag.input_dropped.load(Ordering::Relaxed),
             "output_missing":diag.output_missing.load(Ordering::Relaxed),
             "output_dropped":diag.output_dropped.load(Ordering::Relaxed),
-            "error":diag.runtime_error.lock().unwrap_or_else(|e|e.into_inner()).clone(),
+            "error":error,
             "profile_error":diag.profile_error(),
             "log_error":diag.error(),
             "log_path":diag.path()

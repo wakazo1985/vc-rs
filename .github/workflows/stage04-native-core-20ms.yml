@@ -332,7 +332,7 @@ jobs:
           constexpr size_t maximum_delay=992;
           constexpr size_t host_delay(size_t block) noexcept{return block==0||block>512?0:block<=256?736:992;}
           constexpr double compute_deadline_ms=1000.0*(internal_delay-host_hop)/host_rate;
-          constexpr unsigned bypass_slot=4;
+          constexpr unsigned bypass_slot=4,missing_slot=5;
           constexpr size_t sola_overlap=96,sola_search=48,sola_window=host_hop+sola_overlap+sola_search;
           constexpr float pi=3.14159265358979323846f;
           static_assert(std::atomic<uint64_t>::is_always_lock_free);
@@ -358,13 +358,13 @@ jobs:
           };
           struct Counters {std::atomic<uint64_t> input_overrun{0},output_overrun{0},underrun_samples{0},late_samples{0},worker_failures{0},discontinuities{0};};
           class FallbackJoin {
-           bool valid_=false;unsigned previous_=bypass_slot;float last_=0,offset_=0;unsigned remaining_=0;
+           bool valid_=false;unsigned previous_=bypass_slot;float last_=0,start_=0;unsigned remaining_=0;
            public:
-           void reset() noexcept{valid_=false;previous_=bypass_slot;last_=offset_=0;remaining_=0;}
+           void reset() noexcept{valid_=false;previous_=bypass_slot;last_=start_=0;remaining_=0;}
            float run(float value,unsigned voice) noexcept{
             constexpr unsigned fade=48;
-            if(valid_&&voice!=previous_){offset_=last_-value;remaining_=fade;}
-            if(remaining_){value+=offset_*float(remaining_-1)/float(fade-1);--remaining_;}
+            if(valid_&&voice!=previous_){start_=last_;remaining_=fade;}
+            if(remaining_){const float w=float(remaining_-1)/float(fade-1);value=start_*w+value*(1.f-w);--remaining_;}
             last_=value;valid_=true;previous_=voice;return value;
            }
           };
@@ -427,9 +427,9 @@ jobs:
              published_selection.store(selection_,std::memory_order_release);
              if(input_fill_){building_.voice=requested_voice;building_.selection=selection_;}
             }
-            unsigned last_audible=bypass_slot;
+            bool block_missing=false;
             for(size_t i=0;i<n;++i){
-             last_audible=bypass_slot;
+             unsigned sample_voice=missing_slot;
              auto seq=cursor_++;
              if(input_fill_==0){building_.first=seq;building_.voice=requested_voice;building_.epoch=epoch_;building_.selection=selection_;}
              const float dry=std::isfinite(input[i])?input[i]:0.0f;
@@ -441,7 +441,7 @@ jobs:
               if(!in_.push(building_))counts.input_overrun.fetch_add(1,std::memory_order_relaxed);else wake();input_fill_=0;
              }
              output[i]=0;
-             if(seq-session_start_<delay_)continue;
+             if(seq-session_start_<delay_){if(requested_voice!=bypass_slot)block_missing=true;continue;}
              auto wanted=seq-delay_;
              bool emitted=false;
              while(true){
@@ -457,14 +457,21 @@ jobs:
                // belonging to an earlier selection. Both cause rapid dry/wet
                // toggling and make the active-voice indicator misleading.
                if(pending_.voice!=requested_voice){pending_at_=host_hop;continue;}
-               output[i]=pending_.samples[pending_at_++];last_audible=pending_.voice;emitted=true;break;
+               output[i]=pending_.samples[pending_at_++];sample_voice=pending_.voice;emitted=true;break;
               }
               break;
              }
-             if(!emitted){output[i]=delayed;if(requested_voice!=bypass_slot)counts.underrun_samples.fetch_add(1,std::memory_order_relaxed);}
-             output[i]=fallback_join_.run(output[i],last_audible);
+             if(requested_voice==bypass_slot){
+              output[i]=delayed;fallback_join_.reset();
+             }else{
+              if(!emitted){
+               output[i]=0.f;block_missing=true;
+               counts.underrun_samples.fetch_add(1,std::memory_order_relaxed);
+              }
+              output[i]=fallback_join_.run(output[i],sample_voice);
+             }
             }
-            audible.store(last_audible,std::memory_order_release);
+            audible.store(block_missing?missing_slot:requested_voice,std::memory_order_release);
             published_cursor.store(cursor_,std::memory_order_release);
            }
            bool take(InputFrame& frame) noexcept{while(in_.pop(frame)){if(frame.epoch==requested_epoch_.load(std::memory_order_acquire))return true;}return false;}
@@ -604,8 +611,8 @@ jobs:
            assert(q.counts.underrun_samples==0&&q.counts.late_samples==0);
            AudioBridge slow;slow.selected.store(0);for(size_t i=0;i<4800;i+=240){slow.callback(data.data()+i,out.data()+i,240);InputFrame in;while(slow.take(in)){if(in.first==0)continue;OutputFrame o;o.first=in.first;o.samples=in.samples;o.voice=in.voice;o.selection=in.selection;slow.submit(o);}}
            std::cout<<"MISSED_BLOCK underrun="<<slow.counts.underrun_samples<<" expected=480\n";assert(slow.counts.underrun_samples==480);
-           for(size_t i=internal_delay;i<internal_delay+host_hop;++i)assert(out[i]==data[i-internal_delay]);
-           std::cout<<"MISSED_BLOCK_DRY_FALLBACK_PASS\n";
+           for(size_t i=internal_delay;i<internal_delay+host_hop;++i)assert(out[i]==0);
+           std::cout<<"MISSED_BLOCK_NO_DRY_LEAK_PASS\n";
            Decimator3 d;std::array<float,480> x;std::array<float,160> y;double pass=0,stop=0;for(int freq:{1000,12000}){d.reset();double sum=0;for(int block=0;block<20;++block){for(int i=0;i<480;++i)x[i]=std::sin(2*pi*freq*(block*480+i)/48000);d.run(x,y);if(block>0)for(auto v:y)sum+=v*v;}double rms=std::sqrt(sum/(19*160));if(freq==1000)pass=rms;else stop=rms;}
            std::cout<<"DECIMATOR pass_rms="<<pass<<" stop_rms="<<stop<<"\n";assert(pass>.68&&pass<.73&&stop<.002);
            TailResampler r;std::array<float,1200> w;std::array<float,480> v;for(size_t i=0;i<w.size();++i)w[i]=std::sin(2*pi*1000*i/40000);assert(r.run(w.data(),w.size(),40000,v));double err=0;for(size_t i=0;i<v.size();++i){double ref=std::sin(2*pi*1000*(784+i*5./6)/40000);err+=(v[i]-ref)*(v[i]-ref);}err=std::sqrt(err/v.size());std::cout<<"RESAMPLE_40_TO_48 rms_error="<<err<<"\n";assert(err<.002);
@@ -1742,6 +1749,12 @@ jobs:
           }
           // Integration point for the host's worker thread. The callback uses only
           // AudioBridge; this method must never run on the audio thread.
+          // Numerical-silence guard: RMS <= -100 dBFS and peak <= -80 dBFS.
+          bool quiet_input(const std::array<float,voicebank::host_hop>& samples) noexcept{
+           double sum=0;float peak=0;
+           for(float v:samples){sum+=double(v)*v;peak=std::max(peak,std::abs(v));}
+           return peak<=1e-4f&&sum<=double(samples.size())*1e-10;
+          }
           struct NativeAudioWorker {
            voicebank::AudioBridge& bridge;
            std::array<std::unique_ptr<GpuVoice>,4>& voices;
@@ -1767,12 +1780,12 @@ jobs:
             auto work_start=Clock::now();
             unsigned id=input.voice;
             if(input.selection!=bridge.published_selection.load(std::memory_order_acquire)){pitch_reset=true;return true;}
-            if(bridge.published_cursor.load(std::memory_order_acquire)>=input.first+bridge.delay()){
+            if(bridge.published_cursor.load(std::memory_order_acquire)>input.first+bridge.delay()){
              if(id<4){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);bridge.metrics[id].record(0,true,false);}
              pitch_reset=true;sola.reset();envelope.reset();
              return true;
             }
-            if(id<4&&!voices[id])id=voicebank::bypass_slot;
+            if(id<4&&!voices[id]){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);record_error(id,"Requested voice unavailable");pitch_reset=true;return true;}
             if(id>voicebank::bypass_slot){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
             const char* stage="dispatch";
             try{
@@ -1781,9 +1794,8 @@ jobs:
              bool changed=previous!=id||previous_selection!=input.selection;
              if(changed){envelope.reset();sola.reset();pitch_reset=true;}
              if(id==voicebank::bypass_slot){out.samples=input.samples;pitch_reset=true;}
-             else if(std::all_of(window.begin(),window.end(),[](float v){return std::abs(v)<=1e-6f;})){
-              // A completely quiet 320ms input history must not excite the
-              // stochastic RVC generator. Do not gate normal speech or dry audio.
+             else if(quiet_input(input.samples)){
+              // Gate only near-zero input before stochastic synthesis.
               out.samples.fill(0);pitch_reset=true;sola.reset();envelope.reset();
              }else {
               stage="GPU inference";
@@ -1800,10 +1812,11 @@ jobs:
              previous=id;previous_selection=input.selection;
              for(float v:out.samples)require(std::isfinite(v),"invalid output");
              auto elapsed=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-work_start).count());
-             bool late=bridge.published_cursor.load(std::memory_order_acquire)>=out.first+bridge.delay();
+             bool late=bridge.published_cursor.load(std::memory_order_acquire)>out.first+bridge.delay();
              if(id<4)bridge.metrics[id].record(elapsed,late||elapsed>uint64_t(1000000*(bridge.delay()-voicebank::host_hop)/voicebank::host_rate),changed);
-             if(late){if(id<4)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);pitch_reset=true;sola.reset();envelope.reset();}
+             if(late){if(id<4)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);}
              else bridge.submit(out);
+             // Completed inference advances the history even when delivery is late.
             }catch(const std::exception& e){
              bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
              pitch_reset=true;sola.reset();envelope.reset();

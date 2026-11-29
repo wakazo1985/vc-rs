@@ -412,12 +412,11 @@ impl Plugin for VcRvcPlugin {
             self.dry_audit.capture(buffer.as_slice(), audit_delay);
         }
         let requested = self.params.selected_voice();
-        let fallback = self.runtime.as_ref().is_some_and(|r| {
-            (!r.converter_ready() || !self.params.voice_loaded(requested))
-                && (r.realtime() || cfg!(feature = "native-voicebank"))
-        });
-        // A missing or failed model must never mute the microphone indefinitely.
-        // The HTTP screen reports fallback separately from the requested voice.
+        let fallback = !cfg!(feature = "native-voicebank")
+            && self.runtime.as_ref().is_some_and(|r| {
+                (!r.converter_ready() || !self.params.voice_loaded(requested)) && r.realtime()
+            });
+        // Native character requests must never implicitly route original audio.
         let original = requested == 0 || fallback;
         if original != self.was_original {
             #[cfg(not(feature = "native-voicebank"))]
