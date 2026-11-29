@@ -116,7 +116,7 @@ VoiceBank 使用方法
 2. VoiceBank.vst3/models の toddler / girl / male / robot に各原本.pthと.indexを配置。common/hubert_base、common/applio_contentvec、common/predictors に共通モデルを配置します。名前変更・変換不要。
 3. Wave Link 3を起動し、マイクの音声エフェクトにVoiceBank (Native RVC)を追加します。
 4. VST3の設定画面で読み込み済みを確認。未準備なら Load / verify original models を実行。
-5. Open_HTML_Settings.url を開くか、VST3の Open HTML control を押す。control.html は未接続時の案内用です。
+5. Open_HTML_Settings.url を開くか、VST3の Open HTML control を押す。control.html を直接開いた場合も、上部の「VoiceBankを操作する」から同じ設定画面に接続できます。操作・キー設定、音声設定、HTTP連携、診断は別タブです。
 6. 初期キーはF5原音、F6幼児、F7少女、F8男性低音、F9ロボット、F12エコー。キャラクターとエコーは押している間のみ有効。保存済みのキー設定がある場合はそちらが優先されます。HTMLで変更・保存できます。
 7. HTMLのキー検知回数・読み込み済み数・音声処理状態・エラーを確認してください。検知が増えてもモデル未読み込みなら原音になります。
 8. 現版の変換条件は48kHz、リアルタイム、最大ホストブロック256サンプル以下です。条件外では原音になります。Wave Linkの実機動作は未検証です。
