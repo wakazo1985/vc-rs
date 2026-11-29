@@ -79,6 +79,9 @@ pub struct VcRvcParams {
     pub voice_slot: IntParam,
     pub echo_held: AtomicBool,
     pub echo_hotkey: AtomicBool,
+    pub shortcut_events: std::sync::atomic::AtomicU64,
+    pub shortcut_running: AtomicBool,
+    pub last_shortcut: AtomicI32,
     pub diagnostics: Arc<crate::diagnostics::Diagnostics>,
     pub save_requested: AtomicBool,
     pub profile_reload_requested: AtomicBool,
@@ -113,12 +116,20 @@ pub struct VcRvcParams {
 }
 
 impl VcRvcParams {
+    #[cfg(feature = "native-voicebank")]
+    pub(crate) fn reset_startup_voice(&self) {
+        self.selected_voice.store(0, Ordering::Release);
+        self.echo_held.store(false, Ordering::Release);
+        self.echo_hotkey.store(false, Ordering::Release);
+    }
     pub(crate) fn selected_voice(&self) -> i32 {
         self.selected_voice.load(Ordering::Acquire)
     }
     pub(crate) fn set_selected_voice(&self, voice: i32) {
         let voice = voice.clamp(0, 4);
-        if self.selected_voice.swap(voice, Ordering::AcqRel) != voice {
+        if self.selected_voice.swap(voice, Ordering::AcqRel) != voice
+            && !cfg!(feature = "native-voicebank")
+        {
             self.save_requested.store(true, Ordering::Release);
         }
     }
@@ -135,7 +146,11 @@ impl VcRvcParams {
             return;
         }
         let mut config = self.settings.read().unwrap().clone();
-        config.startup_voice = self.selected_voice();
+        config.startup_voice = if cfg!(feature = "native-voicebank") {
+            0
+        } else {
+            self.selected_voice.load(Ordering::Acquire)
+        };
         match crate::diagnostics::save_profile(&config) {
             Ok(()) => {
                 self.diagnostics.set_profile_error(None);
@@ -153,15 +168,30 @@ impl VcRvcParams {
 
 impl Default for VcRvcParams {
     fn default() -> Self {
-        let selected_voice = Arc::new(AtomicI32::new(1));
+        let initial_voice = if cfg!(feature = "native-voicebank") {
+            0
+        } else {
+            1
+        };
+        let selected_voice = Arc::new(AtomicI32::new(initial_voice));
         let selection_callback = selected_voice.clone();
         Self {
-            voice_slot: IntParam::new("Voice slot", 1, IntRange::Linear { min: 0, max: 4 })
-                .with_callback(Arc::new(move |value| {
-                    selection_callback.store(value, Ordering::Release)
-                })),
+            voice_slot: IntParam::new(
+                "Voice slot",
+                initial_voice,
+                IntRange::Linear { min: 0, max: 4 },
+            )
+            .with_callback(Arc::new(move |value| {
+                // Native voice selection is explicit via GUI/HTTP/hotkeys, not a restored host parameter.
+                if !cfg!(feature = "native-voicebank") {
+                    selection_callback.store(value, Ordering::Release);
+                }
+            })),
             selected_voice,
             echo_hotkey: AtomicBool::new(false),
+            shortcut_events: std::sync::atomic::AtomicU64::new(0),
+            shortcut_running: AtomicBool::new(false),
+            last_shortcut: AtomicI32::new(-1),
             diagnostics: Arc::new(crate::diagnostics::Diagnostics::default()),
             save_requested: AtomicBool::new(false),
             profile_reload_requested: AtomicBool::new(false),

@@ -185,6 +185,63 @@ fn draw_contents(ui: &mut egui::Ui, setter: &ParamSetter, state: &mut EditorStat
     ui.small("Echo applies only while held. Select a loaded voice after Load / Reload.");
     draw_hotkeys(ui, state);
     draw_diagnostics(ui, setter, state);
+    if cfg!(feature = "native-voicebank") {
+        ui.heading("HTML control");
+        ui.label("http://127.0.0.1:18765/control.html");
+        ui.horizontal(|ui| {
+            if ui.button("Open HTML control").clicked() {
+                #[cfg(windows)]
+                if let Err(error) = std::process::Command::new("explorer.exe")
+                    .arg("http://127.0.0.1:18765/control.html")
+                    .spawn()
+                {
+                    state
+                        .params
+                        .diagnostics
+                        .event("HTTP_ERROR", &error.to_string());
+                }
+            }
+            if ui.button("Copy URL").clicked() {
+                ui.ctx()
+                    .copy_text("http://127.0.0.1:18765/control.html".into());
+            }
+        });
+        ui.label(format!(
+            "Key requests: {} / Models ready: {}/4 / Audio callback: {}",
+            state.params.shortcut_events.load(Ordering::Relaxed),
+            state
+                .params
+                .loaded_voice_mask
+                .load(Ordering::Acquire)
+                .count_ones(),
+            state.params.audio_seen.load(Ordering::Acquire)
+        ));
+        ui.small(
+            "Open after Wave Link activates VoiceBank. If unavailable, check the diagnostic log.",
+        );
+        ui.heading("Original checkpoints (fixed)");
+        ui.small("Keep original filenames in models/toddler, girl, male, robot. Shared inference checkpoints belong in engine/hubert_base, engine/applio_contentvec, engine/predictors.");
+        if let Some(dir) = crate::diagnostics::local_dir() {
+            ui.label(dir.join("models").display().to_string());
+            ui.label(dir.join("engine").display().to_string());
+        }
+        ui.label("F6 Maxwell Young: +20 / index 0.75 / protect 0.50");
+        ui.label("F7 D: +15 / index 1.00 / protect 0.33 / RMS 0.25");
+        ui.label("F8 Russell Archey: -12 / index 0.00 / protect 0.33");
+        ui.label("F9 Joyca High: -16 / index 0.00 / protect 0.33");
+        ui.small("48 kHz realtime only. Original and hold echo remain available if loading fails.");
+        if ui
+            .add_enabled(
+                !state.loading.load(Ordering::Acquire),
+                egui::Button::new("Load / verify original models"),
+            )
+            .clicked()
+        {
+            state.reload.store(true, Ordering::Release);
+            state.reload_waker.wake();
+        }
+        return;
+    }
     ui.heading("Live controls");
     ui.small("Changes apply immediately and can be automated in your DAW.");
     egui::Grid::new("params").num_columns(2).show(ui, |ui| {
@@ -266,7 +323,7 @@ fn draw_hotkeys(ui: &mut egui::Ui, state: &EditorState) {
                 });
             });
         }
-        if ui.button("Reset F5 - F10").clicked() {
+        if ui.button("Reset default shortcuts").clicked() {
             config = Default::default();
         }
         if config != original {
@@ -342,6 +399,18 @@ fn draw_diagnostics(ui: &mut egui::Ui, setter: &ParamSetter, state: &EditorState
             }
         });
         ui.monospace(state.params.diagnostics.counters());
+        if cfg!(feature = "native-voicebank") {
+            let d = &state.params.diagnostics;
+            ui.label(format!("HTTP status: {} (0=stopped, 1=listening, 2=failed)", d.http_status.load(Ordering::Acquire)));
+            ui.label(format!("Verified originals: {}/11", d.verified_assets.load(Ordering::Acquire)));
+            ui.label(format!("Host: {} Hz / max block {}", d.host_sample_rate.load(Ordering::Relaxed), d.host_max_block.load(Ordering::Relaxed)));
+            if ui.button("Copy recent diagnostics").clicked() {
+                ui.ctx().copy_text(d.recent_text());
+            }
+            if let Some(error) = d.runtime_error.lock().unwrap().as_ref() {
+                ui.colored_label(egui::Color32::RED, error);
+            }
+        }
         ui.small("Output missing includes startup, resets and underruns; it is not a count of audible errors.");
         if let Some(error) = state.params.diagnostics.error() {
             ui.colored_label(egui::Color32::RED, format!("Log write failed: {error}"));

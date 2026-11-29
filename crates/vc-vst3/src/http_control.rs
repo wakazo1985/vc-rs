@@ -152,23 +152,61 @@ fn state(params: &VcRvcParams) -> String {
     let rate = diag.host_sample_rate.load(Ordering::Relaxed);
     let chunks = diag.chunks.load(Ordering::Relaxed);
     let switches = diag.switch_count.load(Ordering::Acquire);
+    let mut error = diag
+        .runtime_error
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if cfg!(feature = "native-voicebank") && error.is_none() {
+        let missing = diag.output_missing.load(Ordering::Relaxed);
+        let late = diag.late_samples.load(Ordering::Relaxed);
+        let failures = diag.worker_failures.load(Ordering::Relaxed);
+        let dropped_in = diag.input_dropped.load(Ordering::Relaxed);
+        let dropped_out = diag.output_dropped.load(Ordering::Relaxed);
+        if missing != 0 || late != 0 || failures != 0 || dropped_in != 0 || dropped_out != 0 {
+            error = Some(format!(
+                "Audio output fault (cumulative): missing={missing}, late={late}, failures={failures}, input_dropped={dropped_in}, output_dropped={dropped_out}"
+            ));
+        }
+    }
     serde_json::json!({
         "selected":params.selected_voice(),
         "active":params.active_voice.load(Ordering::Acquire),
         "ready_mask":params.loaded_voice_mask.load(Ordering::Acquire),
         "status":params.model_message.lock().unwrap_or_else(|e|e.into_inner()).clone(),
+        "shortcut_running":params.shortcut_running.load(Ordering::Acquire),
+        "shortcut_events":params.shortcut_events.load(Ordering::Relaxed),
+        "last_shortcut":params.last_shortcut.load(Ordering::Acquire),
+        "audio_seen":params.audio_seen.load(Ordering::Acquire),
+        "echo_active":params.echo_hotkey.load(Ordering::Acquire),
         "enabled":settings.hotkeys.enabled,
         "bindings":settings.hotkeys.bindings.iter().map(|b|[b.key as u32,b.modifiers as u32]).collect::<Vec<_>>(),
         "diagnostics":{
             "host_latency_samples":diag.host_latency_samples.load(Ordering::Relaxed),
             "host_sample_rate":rate,
+            "host_max_block":diag.host_max_block.load(Ordering::Relaxed),
+            "dry_checked":diag.dry_checked.load(Ordering::Relaxed),
+            "dry_mismatch":diag.dry_mismatch.load(Ordering::Relaxed),
+            "callback_max_us":diag.callback_max_us.load(Ordering::Relaxed),
+            "callback_over_budget":diag.callback_over_budget.load(Ordering::Relaxed),
+            "http_status":diag.http_status.load(Ordering::Acquire),
+            "verified_assets":diag.verified_assets.load(Ordering::Acquire),
+            "asset_report":diag.asset_report.lock().unwrap_or_else(|e|e.into_inner()).clone(),
+            "asset_root":if cfg!(feature = "native-voicebank") {crate::diagnostics::local_dir().map(|p|p.display().to_string())} else {None},
+            "worker_failures":diag.worker_failures.load(Ordering::Relaxed),
+            "discontinuities":diag.discontinuities.load(Ordering::Relaxed),
+            "late_samples":diag.late_samples.load(Ordering::Relaxed),
+            "output_overruns":diag.output_overruns.load(Ordering::Relaxed),
+            "voice_metrics":diag.voice_metrics.iter().map(|v|v.each_ref().map(|x|x.load(Ordering::Relaxed))).collect::<Vec<_>>(),
+            "input_signal":diag.input_signal.snapshot(),
+            "output_signal":diag.output_signal.snapshot(),
             "processing_ms":(chunks>0).then(||diag.last_processing_us.load(Ordering::Relaxed) as f64/1000.0),
             "switch_enqueue_ms":(switches>0).then(||diag.last_switch_us.load(Ordering::Relaxed) as f64/1000.0),
             "chunks":chunks,
             "input_dropped":diag.input_dropped.load(Ordering::Relaxed),
             "output_missing":diag.output_missing.load(Ordering::Relaxed),
             "output_dropped":diag.output_dropped.load(Ordering::Relaxed),
-            "error":diag.runtime_error.lock().unwrap_or_else(|e|e.into_inner()).clone(),
+            "error":error,
             "profile_error":diag.profile_error(),
             "log_error":diag.error(),
             "log_path":diag.path()
@@ -186,6 +224,17 @@ fn profile_slot(path: &str) -> Option<usize> {
 }
 fn profiles(params: &VcRvcParams) -> String {
     let settings = params.settings.read().unwrap_or_else(|e| e.into_inner());
+    if cfg!(feature = "native-voicebank") {
+        let mut effective = settings.voice_profiles.clone();
+        for (i, p) in effective.iter_mut().enumerate() {
+            p.pitch_shift = [20.0, 15.0, -12.0, -16.0][i];
+            p.index_rate = [0.75, 1.0, 0.0, 0.0][i];
+            p.protect = [0.50, 0.33, 0.33, 0.33][i];
+            p.rms_mix_rate = [1.0, 0.25, 1.0, 1.0][i];
+        }
+        return serde_json::json!({"saved":effective,"defaults":effective,"read_only":true})
+            .to_string();
+    }
     serde_json::json!({"saved":settings.voice_profiles,"defaults":std::array::from_fn::<_,4,_>(crate::config::VoiceProfile::initial)}).to_string()
 }
 fn decode_profile(
@@ -218,6 +267,13 @@ fn save_voice_profile(
     slot: usize,
     body: &str,
 ) -> Result<(), (&'static str, String)> {
+    if cfg!(feature = "native-voicebank") {
+        return Err((
+            "409 Conflict",
+            "Original checkpoint presets are fixed; shortcut and voice APIs remain available."
+                .into(),
+        ));
+    }
     // Validate and persist before publishing changes to the live settings.
     // Only this slot is modified; shortcuts, model paths and other slots stay intact.
     let mut settings = params.settings.write().unwrap_or_else(|e| e.into_inner());
@@ -225,7 +281,11 @@ fn save_voice_profile(
         decode_profile(body, slot, &settings).map_err(|e| ("400 Bad Request", e.to_string()))?;
     let mut next = settings.clone();
     next.voice_profiles[slot] = profile.clone();
-    next.startup_voice = params.selected_voice();
+    next.startup_voice = if cfg!(feature = "native-voicebank") {
+        0
+    } else {
+        params.selected_voice()
+    };
     if !cfg!(test) {
         crate::diagnostics::save_profile(&next).map_err(|e| {
             params.diagnostics.set_profile_error(Some(e.to_string()));
@@ -384,6 +444,12 @@ fn handle(
         return match path.as_str() {
             "/" | "/control.html" => reply(stream, "200 OK", "text/html", HTML),
             "/api/state" => reply(stream, "200 OK", "application/json", &state(params)),
+            "/api/diagnostics/log" => reply(
+                stream,
+                "200 OK",
+                "text/plain",
+                &params.diagnostics.recent_text(),
+            ),
             "/api/keys" => reply(stream, "200 OK", "application/json", &keys()),
             "/api/profiles" => reply(stream, "200 OK", "application/json", &profiles(params)),
             _ => reply(stream, "404 Not Found", "text/plain", "Not found"),
@@ -391,6 +457,13 @@ fn handle(
     }
     if method != "POST" {
         return reply(stream, "405 Method Not Allowed", "text/plain", "Use POST");
+    }
+    if path == "/api/diagnostics/retry" && cfg!(feature = "native-voicebank") {
+        params
+            .profile_reload_requested
+            .store(true, Ordering::Release);
+        waker.wake();
+        return reply(stream, "202 Accepted", "application/json", &state(params));
     }
     if let Some(slot) = voice(&path) {
         params.set_selected_voice(slot);
@@ -528,6 +601,7 @@ mod tests {
         ));
     }
     #[test]
+    #[cfg(not(feature = "native-voicebank"))]
     fn profile_api_changes_only_one_slot_and_rejects_invalid_payloads() {
         let p = VcRvcParams::default();
         let w = ReloadWaker::default();
@@ -560,6 +634,23 @@ mod tests {
         );
     }
     #[test]
+    #[cfg(feature = "native-voicebank")]
+    fn native_shortcut_diagnostics_and_fixed_profiles() {
+        let p = VcRvcParams::default();
+        p.shortcut_events.store(2, Ordering::Relaxed);
+        p.last_shortcut.store(2, Ordering::Release);
+        p.set_selected_voice(2);
+        let s: serde_json::Value = serde_json::from_str(&state(&p)).unwrap();
+        assert_eq!(s["selected"], 2);
+        assert_eq!(s["ready_mask"], 0);
+        assert_eq!(s["shortcut_events"], 2);
+        assert_eq!(s["last_shortcut"], 2);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&profiles(&p)).unwrap()["read_only"],
+            true
+        );
+    }
+    #[test]
     fn all_voice_routes() {
         for (i, name) in ["original", "toddler", "girl", "male", "robot"]
             .iter()
@@ -572,7 +663,7 @@ mod tests {
     #[test]
     fn shortcuts_validate_duplicates_and_ranges() {
         let c = decode_shortcuts("1;118:0;119:0;120:0;121:0;122:0;123:0").unwrap();
-        assert_eq!(c, HotkeyConfig::default());
+        assert_eq!(c.bindings.map(|b| b.key), [118, 119, 120, 121, 122, 123]);
         assert!(decode_shortcuts("1;118:0;118:0;120:0;121:0;122:0;123:0").is_err());
         assert!(decode_shortcuts("1;118:16;119:0;120:0;121:0;122:0;123:0").is_err());
     }

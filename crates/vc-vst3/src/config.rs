@@ -249,7 +249,11 @@ impl Default for PluginConfig {
             voice_slots: std::array::from_fn(|_| VoiceSlot::default()),
             voice_profiles: std::array::from_fn(VoiceProfile::initial),
             hotkeys: Default::default(),
-            startup_voice: 1,
+            startup_voice: if cfg!(feature = "native-voicebank") {
+                0
+            } else {
+                1
+            },
             detailed_diagnostics: false,
             embedder: PathBuf::new(),
             f0_model: PathBuf::new(),
