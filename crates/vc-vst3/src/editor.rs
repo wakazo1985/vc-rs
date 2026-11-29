@@ -388,6 +388,18 @@ fn draw_diagnostics(ui: &mut egui::Ui, setter: &ParamSetter, state: &EditorState
             }
         });
         ui.monospace(state.params.diagnostics.counters());
+        if cfg!(feature = "native-voicebank") {
+            let d = &state.params.diagnostics;
+            ui.label(format!("HTTP status: {} (0=stopped, 1=listening, 2=failed)", d.http_status.load(Ordering::Acquire)));
+            ui.label(format!("Verified originals: {}/11", d.verified_assets.load(Ordering::Acquire)));
+            ui.label(format!("Host: {} Hz / max block {}", d.host_sample_rate.load(Ordering::Relaxed), d.host_max_block.load(Ordering::Relaxed)));
+            if ui.button("Copy recent diagnostics").clicked() {
+                ui.ctx().copy_text(d.recent_text());
+            }
+            if let Some(error) = d.runtime_error.lock().unwrap().as_ref() {
+                ui.colored_label(egui::Color32::RED, error);
+            }
+        }
         ui.small("Output missing includes startup, resets and underruns; it is not a count of audible errors.");
         if let Some(error) = state.params.diagnostics.error() {
             ui.colored_label(egui::Color32::RED, format!("Log write failed: {error}"));

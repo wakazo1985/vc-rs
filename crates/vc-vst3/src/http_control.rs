@@ -167,6 +167,16 @@ fn state(params: &VcRvcParams) -> String {
         "diagnostics":{
             "host_latency_samples":diag.host_latency_samples.load(Ordering::Relaxed),
             "host_sample_rate":rate,
+            "host_max_block":diag.host_max_block.load(Ordering::Relaxed),
+            "http_status":diag.http_status.load(Ordering::Acquire),
+            "verified_assets":diag.verified_assets.load(Ordering::Acquire),
+            "worker_failures":diag.worker_failures.load(Ordering::Relaxed),
+            "discontinuities":diag.discontinuities.load(Ordering::Relaxed),
+            "late_samples":diag.late_samples.load(Ordering::Relaxed),
+            "output_overruns":diag.output_overruns.load(Ordering::Relaxed),
+            "voice_metrics":diag.voice_metrics.iter().map(|v|v.each_ref().map(|x|x.load(Ordering::Relaxed))).collect::<Vec<_>>(),
+            "input_signal":diag.input_signal.snapshot(),
+            "output_signal":diag.output_signal.snapshot(),
             "processing_ms":(chunks>0).then(||diag.last_processing_us.load(Ordering::Relaxed) as f64/1000.0),
             "switch_enqueue_ms":(switches>0).then(||diag.last_switch_us.load(Ordering::Relaxed) as f64/1000.0),
             "chunks":chunks,
@@ -407,6 +417,7 @@ fn handle(
         return match path.as_str() {
             "/" | "/control.html" => reply(stream, "200 OK", "text/html", HTML),
             "/api/state" => reply(stream, "200 OK", "application/json", &state(params)),
+            "/api/diagnostics/log" => reply(stream, "200 OK", "text/plain", &params.diagnostics.recent_text()),
             "/api/keys" => reply(stream, "200 OK", "application/json", &keys()),
             "/api/profiles" => reply(stream, "200 OK", "application/json", &profiles(params)),
             _ => reply(stream, "404 Not Found", "text/plain", "Not found"),
@@ -414,6 +425,11 @@ fn handle(
     }
     if method != "POST" {
         return reply(stream, "405 Method Not Allowed", "text/plain", "Use POST");
+    }
+    if path == "/api/diagnostics/retry" && cfg!(feature = "native-voicebank") {
+        params.profile_reload_requested.store(true, Ordering::Release);
+        waker.wake();
+        return reply(stream, "202 Accepted", "application/json", &state(params));
     }
     if let Some(slot) = voice(&path) {
         params.set_selected_voice(slot);

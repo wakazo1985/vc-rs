@@ -249,11 +249,14 @@ impl Plugin for VcRvcPlugin {
             && self.http_control.is_none()
         {
             match http_control::HttpControl::start(self.params.clone(), self.reload_waker.clone()) {
-                Ok(control) => self.http_control = Some(control),
-                Err(error) => self
-                    .params
-                    .diagnostics
-                    .event("HTTP_ERROR", &format!("127.0.0.1:18765: {error}")),
+                Ok(control) => {
+                    self.http_control = Some(control);
+                    self.params.diagnostics.http_status.store(1, Ordering::Release);
+                }
+                Err(error) => {
+                    self.params.diagnostics.http_status.store(2, Ordering::Release);
+                    self.params.diagnostics.event("HTTP_ERROR", &format!("127.0.0.1:18765: {error}"));
+                }
             }
         }
         let sample_rate = buffer_config.sample_rate.round() as u32;
@@ -262,6 +265,7 @@ impl Plugin for VcRvcPlugin {
             .host_sample_rate
             .store(sample_rate as u64, Ordering::Relaxed);
         let max_block = buffer_config.max_buffer_size as usize;
+        self.params.diagnostics.host_max_block.store(max_block as u64, Ordering::Relaxed);
         self.echo = Some(echo::HoldEcho::new(sample_rate));
         self.was_original = self.params.selected_voice() == 0;
         #[cfg(feature = "native-voicebank")]
@@ -320,6 +324,9 @@ impl Plugin for VcRvcPlugin {
     ) -> ProcessStatus {
         if !cfg!(test) {
             self.params.audio_seen.store(true, Ordering::Release);
+        }
+        if cfg!(feature = "native-voicebank") {
+            self.params.diagnostics.input_signal.observe(buffer.as_slice());
         }
         let requested = self.params.selected_voice();
         let fallback = self.runtime.as_ref().is_some_and(|r| {
@@ -381,6 +388,9 @@ impl Plugin for VcRvcPlugin {
                     || self.params.echo_hotkey.load(Ordering::Acquire),
             );
         }
+        if cfg!(feature = "native-voicebank") {
+            self.params.diagnostics.output_signal.observe(buffer.as_slice());
+        }
         if original {
             ProcessStatus::Normal
         } else {
@@ -406,6 +416,7 @@ impl Plugin for VcRvcPlugin {
             self.http_control = None;
             self.hotkeys = None;
         }
+        self.params.diagnostics.http_status.store(0, Ordering::Release);
         self.params.audio_seen.store(false, Ordering::Release);
         self.params.loaded_voice_mask.store(0, Ordering::Release);
         self.params.active_voice.store(0, Ordering::Release);

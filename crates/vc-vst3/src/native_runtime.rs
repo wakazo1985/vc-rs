@@ -200,13 +200,14 @@ impl PluginRuntime {
         let s = shared.clone();
         let p = params.clone();
         p.loaded_voice_mask.store(0, Ordering::Release);
+        p.diagnostics.verified_assets.store(0, Ordering::Release);
         let thread_status = status.clone();
         let thread_loading = loading.clone();
         let worker=thread::Builder::new().name("voicebank-native-control".into()).spawn(move||{
             let mut owner:Option<Box<Core>>=None;
             let mut attempt=supported && !cfg!(test);
             let mut previous=[0u64;6];
-            let mut last_metrics=[[0u64;5];4];let mut reported=[0u64;4];let mut report_at=std::time::Instant::now();
+            let mut last_metrics=[[0u64;5];4];let mut reported=[0u64;4];let mut report_at=std::time::Instant::now();let mut signal_at=std::time::Instant::now();
             if !supported{let reason=format!("Original only: requires 48 kHz realtime and host max block <=256; current rate={rate}, block={max_block}");*thread_status.lock().unwrap()=PluginStatus::new(reason.clone());*p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());*p.model_message.lock().unwrap()=reason.clone();p.diagnostics.event("UNSUPPORTED_HOST",&reason);}
             while !s.stop.load(Ordering::Acquire){
                 let requested=reload.swap(false,Ordering::AcqRel)|p.profile_reload_requested.swap(false,Ordering::AcqRel);
@@ -222,6 +223,7 @@ impl PluginRuntime {
                                 s.delay.store(c.delay,Ordering::Release);
                                 s.core.store(&mut *c,Ordering::Release);
                                 owner=Some(c);
+                                p.diagnostics.verified_assets.store(11,Ordering::Release);
                                 p.loaded_voice_mask.store(0b11110,Ordering::Release);
                                 *s.applied.lock().unwrap()=Some(p.settings.read().unwrap().clone());
                                 *p.diagnostics.runtime_error.lock().unwrap()=None;
@@ -257,6 +259,10 @@ impl PluginRuntime {
                     if unsafe{(c.counters)(c.engine,v.as_mut_ptr(),v.len())}{
                         p.diagnostics.input_dropped.store(v[0],Ordering::Relaxed);
                         p.diagnostics.output_dropped.store(v[1],Ordering::Relaxed);
+                        p.diagnostics.output_overruns.store(v[1],Ordering::Relaxed);
+                        p.diagnostics.late_samples.store(v[3],Ordering::Relaxed);
+                        p.diagnostics.worker_failures.store(v[4],Ordering::Relaxed);
+                        p.diagnostics.discontinuities.store(v[5],Ordering::Relaxed);
                         p.diagnostics.output_missing.store(v[2],Ordering::Relaxed);
                         let faults=v[4].saturating_sub(previous[4]);
                         let missing=v[2].saturating_sub(previous[2]);
@@ -277,12 +283,14 @@ impl PluginRuntime {
                         p.diagnostics.chunks.fetch_add(v[0].saturating_sub(last_metrics[slot][0]),Ordering::Relaxed);
                         p.diagnostics.last_processing_us.store(v[1],Ordering::Relaxed);
                         p.diagnostics.last_switch_us.store(v[4],Ordering::Relaxed);
+                        for (dst,value) in p.diagnostics.voice_metrics[slot].iter().zip(v){dst.store(value,Ordering::Relaxed);}
                         last_metrics[slot]=v;
                     }}
                     if report_at.elapsed()>=Duration::from_secs(1){for slot in 0..4{let v=last_metrics[slot];if v[0]!=reported[slot]{
                         p.diagnostics.event("NATIVE_VOICE_METRICS",&format!("F{} frames={} last_us={} max_us={} deadline_misses={} switch_compute_us={}",slot+6,v[0],v[1],v[2],v[3],v[4]));reported[slot]=v[0];
                     }}report_at=std::time::Instant::now();}
                 }}
+                if signal_at.elapsed()>=Duration::from_secs(1){p.diagnostics.event("SIGNAL_METRICS",&format!("input={} output={} late={} worker_failures={} discontinuities={}",p.diagnostics.input_signal.snapshot(),p.diagnostics.output_signal.snapshot(),p.diagnostics.late_samples.load(Ordering::Relaxed),p.diagnostics.worker_failures.load(Ordering::Relaxed),p.diagnostics.discontinuities.load(Ordering::Relaxed)));signal_at=std::time::Instant::now();}
                 p.flush_profile();
                 thread::park_timeout(Duration::from_millis(50));
             }
