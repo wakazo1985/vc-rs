@@ -1822,15 +1822,16 @@ jobs:
              voicebank::OutputFrame out{};out.first=input.first;out.epoch=input.epoch;out.selection=input.selection;out.voice=id;
              bool changed=previous!=id||previous_selection!=input.selection;
              if(changed){pitch_reset=true;quiet_previous=false;}
-             if(pitch_reset){envelope.reset();sola.reset();}
              if(quiet_input(input.samples)){
-              // Quiet input has an explicit, valid zero output. No excitation
-              // noise and no recurrent reset on consecutive quiet frames.
+              // Reset overlap once when entering silence (or after a gap),
+              // never carry old synthesized audio into the next utterance.
+              if(!quiet_previous||pitch_reset){envelope.reset();sola.reset();}
               out.samples.fill(0);
               quiet_previous=true;
               pitch_reset=false;
              }else {
               if(quiet_previous){pitch_reset=true;quiet_previous=false;}
+              if(pitch_reset){envelope.reset();sola.reset();}
               stage="GPU inference";
               auto& audio=voices[id]->run_window(window.data(),pitch_reset);
               pitch_reset=false;
