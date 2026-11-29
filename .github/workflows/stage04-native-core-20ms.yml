@@ -1277,6 +1277,32 @@ jobs:
            partial.rmvpe.clear();require(!partial.usable(0),"missing RMVPE must block all affected voices");
            std::cout<<"MODEL_LAYOUT_PASS original_names folder_isolation hash_rejection aggregate_errors"<<std::endl;
           }
+          // FAISS returns -1 for an unfilled neighbor, not a corrupt index.
+          // Normalize only real neighbors; keep original features if none.
+          void mix_neighbors(const float* x,float* out,float rate,const float* d,const faiss::idx_t* ids,faiss::idx_t count,const float* vectors){
+           std::array<double,8> w{};
+           double nearest=std::numeric_limits<double>::infinity();int zeros=0;
+           for(int k=0;k<8;++k){
+            if(ids[k]==-1)continue;
+            require(ids[k]>=0&&ids[k]<count,"retrieval ID out of range: "+std::to_string(ids[k]));
+            require(std::isfinite(d[k])&&d[k]>=0,"retrieval distance invalid: "+std::to_string(d[k]));
+            nearest=std::min(nearest,double(d[k]));zeros+=d[k]==0;
+           }
+           double total=0;
+           for(int k=0;k<8;++k){
+            if(ids[k]==-1)continue;
+            double ratio=zeros?0.:nearest/double(d[k]);
+            w[k]=zeros?(d[k]==0?1.:0.):ratio*ratio;total+=w[k];
+           }
+           if(total==0){std::copy_n(x,768,out);return;}
+           std::array<double,768> sum{};
+           for(int k=0;k<8;++k)if(w[k]>0){
+            const float* v=vectors+size_t(ids[k])*768;
+            const double weight=w[k]/total;
+            for(int j=0;j<768;++j)sum[j]+=weight*v[j];
+           }
+           for(int j=0;j<768;++j)out[j]=float(sum[j])*rate+x[j]*(1-rate);
+          }
           struct Model {
            c10::IValue checkpoint;
            std::unique_ptr<faiss::Index> index;
@@ -1328,14 +1354,7 @@ jobs:
             require(!index_vectors.empty(),"index vectors not preloaded");
             std::array<float,8> d{};std::array<faiss::idx_t,8> ids{};
             index->search(1,x,8,d.data(),ids.data());
-            int zeros=0;
-            for(int i=0;i<8;++i){require(ids[i]>=0 && ids[i]<index->ntotal && std::isfinite(d[i]) && d[i]>=0,"invalid index distance");if(d[i]==0)++zeros;}
-            double total=0;std::array<double,8> w{};
-            for(int i=0;i<8;++i){w[i]=zeros?(d[i]==0?1.0:0.0):1.0/(double(d[i])*d[i]);total+=w[i];}
-            for(int j=0;j<768;++j){
-             double sum=0;for(int i=0;i<8;++i)sum+=(w[i]/total)*index_vectors[size_t(ids[i])*768+j];
-             out[j]=float(sum)*rate+x[j]*(1-rate);
-            }
+            mix_neighbors(x,out,rate,d.data(),ids.data(),index->ntotal,index_vectors.data());
            }
            void protect_upsampled(const float* original,const float* retrieved,const float* pitchf,size_t frames,float* out)const{
             for(size_t t=0;t<frames;++t){
@@ -1359,13 +1378,7 @@ jobs:
             m.index->search(n,x,8,distances.data(),ids.data());
             for(int64_t t=0;t<n;++t){
              auto d=distances.data()+t*8;auto ix=ids.data()+t*8;
-             std::array<double,8> w{};int zeros=0;double total=0;
-             for(int k=0;k<8;++k){require(ix[k]>=0&&ix[k]<m.index->ntotal&&std::isfinite(d[k])&&d[k]>=0,"invalid retrieval neighbor");zeros+=(d[k]==0);}
-             for(int k=0;k<8;++k){w[k]=zeros?(d[k]==0?1.:0.):1./(double(d[k])*d[k]);total+=w[k];}
-             for(int j=0;j<768;++j){
-              double sum=0;for(int k=0;k<8;++k)sum+=w[k]/total*m.index_vectors[size_t(ix[k])*768+j];
-              out[t*768+j]=float(sum)*m.preset->index+x[t*768+j]*(1-m.preset->index);
-             }
+             mix_neighbors(x+t*768,out+t*768,m.preset->index,d,ix,m.index->ntotal,m.index_vectors.data());
             }
            }
           };
@@ -1416,14 +1429,16 @@ jobs:
             auto distances=std::get<0>(nearest),positions=std::get<1>(nearest);
             auto best=ids.gather(1,positions);
             auto matches=vectors.index_select(0,best.clamp_min(0).flatten()).reshape({nc,8,768});
-            auto zero=distances.eq(0);
-            // Rescaling by the minimum distance is mathematically identical to
-            // normalized inverse-square weights and avoids tiny-distance overflow.
-            auto scaled=(distances.slice(1,0,1).clamp_min(1e-30)/distances.clamp_min(1e-30)).square();
+            auto valid=best.ge(0).logical_and(at::isfinite(distances)).logical_and(distances.ge(0));
+            auto zero=valid.logical_and(distances.eq(0));
+            auto safe=at::where(valid,distances.clamp_min(1e-30),at::ones_like(distances));
+            auto minimum=std::get<0>(at::where(valid,safe,at::full_like(safe,std::numeric_limits<float>::infinity())).min(1,true));
+            minimum=at::where(at::isfinite(minimum),minimum,at::ones_like(minimum));
+            auto scaled=at::where(valid,(minimum/safe).square(),at::zeros_like(safe));
             auto w=at::where(zero.any(1,true),zero.to(at::kFloat),scaled);
             auto sum=w.sum(1,true);
-            auto y=(matches*(w/sum).unsqueeze(-1)).sum(1);
-            return (q*(1-rate)+y*rate).unsqueeze(0);
+            auto y=(matches*(w/sum.clamp_min(1e-30)).unsqueeze(-1)).sum(1);
+            return at::where(sum.gt(0),q*(1-rate)+y*rate,q).unsqueeze(0);
            }
           };
           at::Tensor retrieve_features(const Model& m,const at::Tensor& h){
