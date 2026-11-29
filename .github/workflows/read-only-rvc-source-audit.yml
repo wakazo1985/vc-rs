@@ -94,5 +94,6 @@ jobs:
         with:
           name: rvc-fixed-source-audit
           path: audit
+          include-hidden-files: true
           compression-level: 6
           retention-days: 3
