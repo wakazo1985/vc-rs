@@ -23,6 +23,10 @@ jobs:
         run: cargo test --locked -p vc-vst3 --no-default-features --features native-voicebank --lib http_control::tests
       - name: Test native signal diagnostics
         run: cargo test --locked -p vc-vst3 --no-default-features --features native-voicebank --lib diagnostics::tests
+      - name: Test startup original and dual mono
+        run: cargo test --locked -p vc-vst3 --no-default-features --features native-voicebank --lib native_mic_tests
+      - name: Test held echo duration
+        run: cargo test --locked -p vc-vst3 --no-default-features --features native-voicebank --lib echo::tests
       - name: Build VST3 host
         run: cargo build --release -p vc-vst3 --no-default-features --features native-voicebank
       - uses: actions/upload-artifact@v4

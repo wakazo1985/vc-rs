@@ -112,7 +112,7 @@ URL=http://127.0.0.1:18765/control.html
 @'
 VoiceBank 使用方法
 1. ZIPを展開し、VoiceBank.vst3のフォルダ全体を C:\Program Files\Common Files\VST3 に配置します。既存版はバックアップしてください。
-2. VoiceBank.vst3/models の toddler / girl / male / robot に各原本.pthと.indexを配置。共通モデルは VoiceBank.vst3/engine の hubert_base、applio_contentvec、predictors に配置します。旧 models/common は使用しません。各 engine フォルダの案内に原本の固定リビジョンURLとSHA-256を記載しています。名前変更・変換不要。
+2. VoiceBank.vst3/models の toddler / girl / male / robot に各原本.pthと.indexを配置。共通モデルは VoiceBank.vst3/engine の hubert_base、applio_contentvec、predictors に配置します。旧 models/common は使用しません。旧版から移行する場合はキャラクター4フォルダの原本を models へ、旧 models/common の3フォルダの原本を engine の対応フォルダへコピーします。元ファイルは検証成功まで削除しないでください。各 engine フォルダの案内に原本の固定リビジョンURLとSHA-256を記載しています。名前変更・変換不要。
 3. Wave Link 3を起動し、マイクの音声エフェクトにVoiceBank (Native RVC)を追加します。
 4. VST3の設定画面で読み込み済みを確認。未準備なら Load / verify original models を実行。
 5. Open_HTML_Settings.url を開くか、VST3の Open HTML control を押す。control.html を直接開いた場合も、上部の「VoiceBankを操作する」から同じ設定画面に接続できます。操作・キー設定、音声設定、HTTP連携、診断は別タブです。
@@ -120,7 +120,7 @@ VoiceBank 使用方法
 7. HTMLのキー検知回数・読み込み済み数・音声処理状態・エラーを確認してください。検知が増えてもモデル未読み込みなら原音になります。
 8. 現版の変換条件は48kHz、リアルタイム、最大ホストブロック512サンプル以下です。512の場合は内部伝送992サンプル（20.67ms）で、総遅延20ms目標は未達です。条件外では原音になります。Wave Linkの実機動作は未検証です。
 9. たぬえさ3のHTTP POST URLはHTMLのHTTP連携欄に表示されます。
-10. 診断はVST3で自動実行。HTMLの診断欄でキー・モデル・GPU・波形異常・ホスト条件を確認し、診断データを保存できます。EXE・CMDはWave Linkを起動しない場合の補助診断専用です。通常使用では起動不要です。
+10. 診断はVST3で自動実行。HTMLの診断欄でキー・モデル・GPU・波形異常・ホスト条件を確認し、診断データを保存できます。原本11件の照合結果はGPU読み込みとは別に表示されます。EXE・CMDはWave Linkを起動しない場合の補助診断専用です。通常使用では起動不要です。
 '@ | Set-Content (Join-Path $Output '使い方.txt') -Encoding utf8
 # SHA256 manifest for delivered binaries, not a substitute for the model manifest.
 Get-ChildItem $Output -File -Recurse | Where-Object {$_.Name -ne 'package-sha256.json'} | ForEach-Object {

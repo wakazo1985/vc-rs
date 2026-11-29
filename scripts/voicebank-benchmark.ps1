@@ -2,6 +2,7 @@ param([string]$InputWav)
 $ErrorActionPreference = 'Stop'
 # Run from the installed bundle tools folder, after model conversion.
 $bundle = Split-Path -Parent $PSScriptRoot
+if (Test-Path (Join-Path $bundle 'engine/hubert_base')) { throw 'Legacy TensorRT/ONNX benchmark is not compatible with Native RVC. Use Diagnostics/VoiceBank_Diagnostic.exe in the native ZIP.' }
 $bin = Join-Path $bundle 'Contents/x86_64-win'
 $exe = Join-Path $bin 'vc-rs.exe'
 $metrics = Join-Path $bin 'voicebank_wav_metrics.exe'

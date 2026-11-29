@@ -61,7 +61,7 @@ struct Core {
 }
 impl Core {
     #[cfg(windows)]
-    fn load(max_block: usize) -> anyhow::Result<Self> {
+    fn load(max_block: usize, diag: &crate::diagnostics::Diagnostics) -> anyhow::Result<Self> {
         let root = crate::diagnostics::local_dir()
             .ok_or_else(|| anyhow::anyhow!("VST3 bundle path missing"))?;
         anyhow::ensure!(root.is_dir(), "VST3 bundle missing: {}", root.display());
@@ -76,7 +76,7 @@ impl Core {
             let library: libloading::Library =
                 libloading::os::windows::Library::load_with_flags(&dll, 0x00000100 | 0x00001000)?
                     .into();
-            let create = *library.get::<Create>(b"voicebank_create_for_host\0")?;
+            let create = *library.get::<Create>(b"voicebank_create_for_host_report\0")?;
             let destroy = *library.get::<Destroy>(b"voicebank_destroy\0")?;
             let select = *library.get::<Select>(b"voicebank_select\0")?;
             let reset = *library.get::<Reset>(b"voicebank_reset\0")?;
@@ -93,11 +93,11 @@ impl Core {
             );
             let mut err = [0 as c_char; 16384];
             let engine = create(path.as_ptr(), max_block as u32, err.as_mut_ptr(), err.len());
-            anyhow::ensure!(
-                !engine.is_null(),
-                "Native model load: {}",
-                CStr::from_ptr(err.as_ptr()).to_string_lossy()
-            );
+            let report = CStr::from_ptr(err.as_ptr()).to_string_lossy().into_owned();
+            let verified = report.lines().filter(|line| line.starts_with("ASSET_OK ")).count();
+            diag.verified_assets.store(verified as u64, Ordering::Release);
+            *diag.asset_report.lock().unwrap_or_else(|e| e.into_inner()) = report.clone();
+            anyhow::ensure!(!engine.is_null(), "Native model load: {}", report);
             Ok(Self {
                 _dll: library,
                 engine,
@@ -112,7 +112,7 @@ impl Core {
         }
     }
     #[cfg(not(windows))]
-    fn load(_max_block: usize) -> anyhow::Result<Self> {
+    fn load(_max_block: usize, _diag: &crate::diagnostics::Diagnostics) -> anyhow::Result<Self> {
         anyhow::bail!("Native GPU host requires Windows")
     }
 }
@@ -267,13 +267,14 @@ impl PluginRuntime {
                         thread_loading.store(true,Ordering::Release);
                         *thread_status.lock().unwrap()=PluginStatus::new("Loading four original checkpoints");
                         *p.model_message.lock().unwrap()="Loading four original checkpoints".into();
-                        match Core::load(max_block){
+                        p.diagnostics.verified_assets.store(0,Ordering::Release);
+                        p.diagnostics.asset_report.lock().unwrap().clear();
+                        match Core::load(max_block,&p.diagnostics){
                             Ok(c)=>{
                                 let mut c=Box::new(c);
                                 s.delay.store(c.delay,Ordering::Release);
                                 s.core.store(&mut *c,Ordering::Release);
                                 owner=Some(c);
-                                p.diagnostics.verified_assets.store(11,Ordering::Release);
                                 p.loaded_voice_mask.store(0b11110,Ordering::Release);
                                 *s.applied.lock().unwrap()=Some(p.settings.read().unwrap().clone());
                                 *p.diagnostics.runtime_error.lock().unwrap()=None;

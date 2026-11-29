@@ -174,6 +174,8 @@ fn state(params: &VcRvcParams) -> String {
             "callback_over_budget":diag.callback_over_budget.load(Ordering::Relaxed),
             "http_status":diag.http_status.load(Ordering::Acquire),
             "verified_assets":diag.verified_assets.load(Ordering::Acquire),
+            "asset_report":diag.asset_report.lock().unwrap_or_else(|e|e.into_inner()).clone(),
+            "asset_root":if cfg!(feature = "native-voicebank") {crate::diagnostics::local_dir().map(|p|p.display().to_string())} else {None},
             "worker_failures":diag.worker_failures.load(Ordering::Relaxed),
             "discontinuities":diag.discontinuities.load(Ordering::Relaxed),
             "late_samples":diag.late_samples.load(Ordering::Relaxed),

@@ -86,7 +86,9 @@ int wmain(int argc,wchar_t** argv){
    auto base=fs::absolute(argv[0]).parent_path().parent_path()/L"VoiceBank.vst3";
    API a(base/L"Contents/x86_64-win/voicebank_core.dll");
    auto path=base.u8string();std::array<char,16384> err{};
-   if(!a.verify(path.c_str(),err.data(),err.size()))throw std::runtime_error(err.data());
+   const bool ok=a.verify(path.c_str(),err.data(),err.size());
+   std::cout<<err.data()<<std::endl;
+   if(!ok) return 2;
    std::cout<<"ALL_11_ORIGINAL_MODELS_PASS; no GPU inference exercised\n";return 0;
   }
   if(argc==4&&std::wstring(argv[1])==L"--smoke"){

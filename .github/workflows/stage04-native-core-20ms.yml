@@ -1217,20 +1217,25 @@ jobs:
             if(entry.is_regular_file()&&entry.path().extension()==extension)candidates.push_back(entry.path());
            }
            std::sort(candidates.begin(),candidates.end());
+           std::string observed;
            for(const auto& candidate:candidates){
-            if(file_sha256(candidate.u8string())==expected)return candidate.u8string();
+            try{
+             auto hash=file_sha256(candidate.u8string());
+             if(hash==expected)return candidate.u8string();
+             observed+="; found "+candidate.filename().u8string()+" SHA-256 "+hash;
+            }catch(const std::exception& e){observed+="; unreadable "+candidate.filename().u8string()+": "+e.what();}
            }
-           throw std::runtime_error((candidates.empty()?"Missing original "+extension.u8string()+" file":"Original SHA-256 mismatch")+" for "+name+" in "+dir.u8string()+"; expected "+expected);
+           throw std::runtime_error((candidates.empty()?"Missing original "+extension.u8string()+" file":"Original SHA-256 mismatch")+" for "+name+" in "+dir.u8string()+"; expected "+expected+observed);
           }
           struct OriginalPaths {
            std::array<std::string,4> pth,index;
            std::string hubert,applio,rmvpe;
           };
-          OriginalPaths verify_original_layout(const std::filesystem::path& root){
+          OriginalPaths verify_original_layout(const std::filesystem::path& root,std::string* report=nullptr){
            OriginalPaths p;std::string errors;
            auto check=[&](std::string& path,const std::string& name,const char* hash){
-            try{path=checked_asset(root,name,hash,true);std::cout<<"ORIGINAL_MODEL_OK "<<name<<" "<<path<<std::endl;}
-            catch(const std::exception& e){errors+=std::string(e.what())+"\n";}
+            try{path=checked_asset(root,name,hash,true);std::cout<<"ORIGINAL_MODEL_OK "<<name<<" "<<path<<std::endl;if(report)*report+="ASSET_OK "+name+" "+path+"\n";}
+            catch(const std::exception& e){errors+=std::string(e.what())+"\n";if(report)*report+="ASSET_ERROR "+name+" "+e.what()+"\n";}
            };
            for(size_t n=0;n<4;++n){check(p.pth[n],std::string(presets[n].name)+".pth",presets[n].pth_sha);check(p.index[n],std::string(presets[n].name)+".index",presets[n].index_sha);}
            check(p.hubert,"hubert.bin","cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5");
@@ -1258,7 +1263,9 @@ jobs:
            reject("applio_contentvec.bin",sha.c_str());
            fs::copy_file(f,root/"engine/applio_contentvec/pytorch_model.bin");
            require(checked_asset(root,"applio_contentvec.bin",sha.c_str(),true)!=(h.u8string()),"shared model folder isolation");
-           try{verify_original_layout(root);throw std::logic_error("invalid layout accepted");}catch(const std::runtime_error& e){require(std::string(e.what()).find("F9.index")!=std::string::npos,"missing aggregate diagnostics");}
+           std::string report;
+           try{verify_original_layout(root,&report);throw std::logic_error("invalid layout accepted");}catch(const std::runtime_error& e){require(std::string(e.what()).find("F9.index")!=std::string::npos,"missing aggregate diagnostics");}
+           require(std::count(report.begin(),report.end(),'\n')==11,"all asset results must be reported");
            std::cout<<"MODEL_LAYOUT_PASS original_names folder_isolation hash_rejection aggregate_errors"<<std::endl;
           }
           struct Model {
@@ -1727,8 +1734,8 @@ jobs:
            std::unique_ptr<NativeAudioWorker> worker;
            std::atomic<bool> running{false};
            std::thread thread;
-           explicit VoicebankEngine(const std::filesystem::path& root,size_t delay=voicebank::maximum_delay):bridge(delay){
-            auto paths=verify_original_layout(root);
+           explicit VoicebankEngine(const std::filesystem::path& root,size_t delay=voicebank::maximum_delay,std::string* report=nullptr):bridge(delay){
+            auto paths=verify_original_layout(root,report);
             at::NoGradGuard guard;c10::cuda::CUDAGuard dg(dev);
             for(size_t i=0;i<4;++i)models[i]=std::make_unique<Model>(presets[i],root,false,paths.pth[i],paths.index[i]);
             hubert=std::make_unique<NativeHubert>(paths.hubert);
@@ -1765,9 +1772,13 @@ jobs:
           #else
           #define VB_EXPORT extern "C" __attribute__((visibility("default")))
           #endif
+          void copy_asset_report(char* out,size_t cap,const std::string& report) noexcept{
+           if(out&&cap){std::strncpy(out,report.c_str(),cap-1);out[cap-1]=0;}
+          }
           VB_EXPORT bool voicebank_verify_models(const char* path,char* err,size_t cap) noexcept {
-           try{require(path!=nullptr,"Model root missing");verify_original_layout(std::filesystem::u8path(path));return true;}
-           catch(const std::exception& e){if(err&&cap){std::strncpy(err,e.what(),cap-1);err[cap-1]=0;}return false;}
+           std::string report;
+           try{require(path!=nullptr,"Bundle root missing");verify_original_layout(std::filesystem::u8path(path),&report);copy_asset_report(err,cap,report);return true;}
+           catch(const std::exception& e){copy_asset_report(err,cap,report+"VERIFY_ERROR "+e.what());return false;}
           }
           VB_EXPORT void* voicebank_create(const char* path,char* err,size_t cap) noexcept {
            try{return path?new VoicebankEngine(std::filesystem::u8path(path)):nullptr;}
@@ -1776,6 +1787,11 @@ jobs:
           VB_EXPORT void* voicebank_create_for_host(const char* path,unsigned max_block,char* err,size_t cap) noexcept {
            try{auto delay=voicebank::host_delay(max_block);require(path&&delay,"Unsupported host block size");return new VoicebankEngine(std::filesystem::u8path(path),delay);}
            catch(const std::exception& e){if(err&&cap){std::strncpy(err,e.what(),cap-1);err[cap-1]=0;}return nullptr;}
+          }
+          VB_EXPORT void* voicebank_create_for_host_report(const char* path,unsigned max_block,char* out,size_t cap) noexcept {
+           std::string report;
+           try{auto delay=voicebank::host_delay(max_block);require(path&&delay,"Unsupported host block size");auto* engine=new VoicebankEngine(std::filesystem::u8path(path),delay,&report);copy_asset_report(out,cap,report);return engine;}
+           catch(const std::exception& e){copy_asset_report(out,cap,report+"LOAD_ERROR "+e.what());return nullptr;}
           }
           VB_EXPORT unsigned voicebank_scheduled_delay_for_host(unsigned max_block) noexcept{return unsigned(voicebank::host_delay(max_block));}
           VB_EXPORT void voicebank_destroy(void* p) noexcept{delete static_cast<VoicebankEngine*>(p);}

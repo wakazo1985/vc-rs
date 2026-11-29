@@ -6,7 +6,7 @@ on:
     paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml']
   push:
     branches: [stage01-python-verification]
-    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml']
+    paths: ['.github/workflows/stage04-windows-cuda.yml', '.github/workflows/stage04-native-core-20ms.yml', 'crates/vc-vst3/**', 'tools/voicebank_native/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -171,7 +171,7 @@ jobs:
           if (!$dump) { throw "dumpbin missing" }
           $exports = & $dump.FullName /exports win-result/voicebank_core.dll | Out-String
           $exports | Set-Content win-result/exports.txt
-          foreach ($symbol in @('voicebank_create','voicebank_create_for_host','voicebank_scheduled_delay_for_host','voicebank_destroy','voicebank_select','voicebank_bypass','voicebank_reset','voicebank_process','voicebank_get_counters','voicebank_scheduled_delay_samples','voicebank_verify_models','voicebank_get_voice_metrics')) {
+          foreach ($symbol in @('voicebank_create','voicebank_create_for_host','voicebank_create_for_host_report','voicebank_scheduled_delay_for_host','voicebank_destroy','voicebank_select','voicebank_bypass','voicebank_reset','voicebank_process','voicebank_get_counters','voicebank_scheduled_delay_samples','voicebank_verify_models','voicebank_get_voice_metrics')) {
             if ($exports -notmatch "\b$symbol\b") { throw "Missing export $symbol" }
           }
           $deps = & $dump.FullName /dependents win-result/voicebank_core.dll | Out-String

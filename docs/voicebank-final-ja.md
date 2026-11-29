@@ -1,6 +1,8 @@
 RVC VoiceBank TensorRT — 使い方
 ================================
 
+注意：以下は旧TensorRT／ONNX版専用の資料です。現行のVoiceBank (Native RVC) はPTH/INDEX原本を models/{toddler,girl,male,robot}、共通原本を engine/{hubert_base,applio_contentvec,predictors} に配置します。旧版のONNX変換手順・models/common は使用しないでください。現行ZIP付属の「使い方.txt」とHTML診断を参照してください。
+
 【1. 最初に】
 ZIPは1回だけ解凍します。「すべて展開」を選び、展開先にあるこの説明書を開いてください。
 Windows 64ビット版、Wave Link 3、対応するNVIDIA GPUと最新のNVIDIAドライバーが必要です。Windows App SDK、CUDA Toolkitの別途インストールは不要です。
