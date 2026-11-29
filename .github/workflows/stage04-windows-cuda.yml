@@ -239,5 +239,5 @@ jobs:
         with:
           name: VoiceBank-Windows-Integrated-Candidate
           path: integrated/
-          compression-level: 6
+          compression-level: 0
           if-no-files-found: error
