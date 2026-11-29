@@ -415,8 +415,10 @@ impl PluginRuntime {
             && self.params.voice_loaded(requested)
         {
             (requested - 1) as u32
-        } else {
+        } else if requested == 0 {
             4
+        } else {
+            5 // explicit unavailable/muted route, never original
         };
         let audible = self.feed(channels, slot);
         if self.supported {
@@ -429,7 +431,7 @@ impl PluginRuntime {
                     ch.copy_from_slice(&self.output[..ch.len()]);
                 }
                 self.params.active_voice.store(
-                    if active == slot { requested } else { -1 },
+                    if active < 4 { active as i32 + 1 } else { -1 },
                     Ordering::Release,
                 );
             } else {
@@ -465,10 +467,10 @@ impl PluginRuntime {
                 // Do not skip a callback and desynchronize the native and
                 // original timelines when a selection is rejected.
                 unsafe {
-                    (c.select)(c.engine, 4);
+                    (c.select)(c.engine, 5);
                     (c.process)(c.engine, first.as_ptr(), self.output.as_mut_ptr(), n);
                 }
-                self.last_slot = 4;
+                self.last_slot = 5;
                 return None;
             }
             self.last_slot = slot;

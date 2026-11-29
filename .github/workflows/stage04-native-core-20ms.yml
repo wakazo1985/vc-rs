@@ -387,6 +387,7 @@ jobs:
            size_t input_fill_=0,pending_at_=host_hop;
            uint64_t cursor_=0,session_start_=0,epoch_=0,selection_=0,selection_first_=0;
            unsigned last_requested_voice_=bypass_slot;
+           uint64_t wet_floor_=0;
            const size_t delay_;
            std::array<float,maximum_delay> dry_delay_{};
            std::atomic<uint64_t> requested_epoch_{0};
@@ -415,7 +416,7 @@ jobs:
            }
            std::array<VoiceMetrics,4> metrics;
            Counters counts;
-           std::atomic<uint64_t> published_cursor{0},published_selection{0};
+           std::atomic<uint64_t> published_cursor{0},published_selection{0},published_wet_floor{0};
            std::atomic<unsigned> selected{bypass_slot},audible{bypass_slot};
            void request_reset()noexcept{requested_epoch_.fetch_add(1,std::memory_order_release);wake();}
            void callback(const float* input,float* output,size_t n) noexcept {
@@ -423,10 +424,17 @@ jobs:
             if(requested!=epoch_){epoch_=requested;session_start_=selection_first_=cursor_;input_fill_=0;pending_at_=host_hop;dry_delay_.fill(0);fallback_join_.reset();}
             const unsigned requested_voice=selected.load(std::memory_order_acquire);
             if(requested_voice!=last_requested_voice_){
+             const unsigned last_requested_voice_before=last_requested_voice_;
              last_requested_voice_=requested_voice;++selection_;
              selection_first_=cursor_-input_fill_;
-             // A new selection must not inherit the last sample of a different voice.
-             fallback_join_.reset();
+             // Wet-to-wet transitions retain already scheduled converted frames.
+             // Explicit original or unavailable routes are hard barriers: never
+             // carry their samples or any earlier generation into a character.
+             if(requested_voice>=bypass_slot||last_requested_voice_before>=bypass_slot){
+              wet_floor_=selection_;
+              published_wet_floor.store(wet_floor_,std::memory_order_release);
+              fallback_join_.reset();
+             }
              published_selection.store(selection_,std::memory_order_release);
              if(input_fill_){building_.voice=requested_voice;building_.selection=selection_;}
             }
@@ -443,6 +451,7 @@ jobs:
              }
             }
             bool block_missing=false;
+            unsigned rendered_voice=missing_slot;
             for(size_t i=0;i<n;++i){
              unsigned sample_voice=missing_slot;
              auto seq=cursor_++;
@@ -453,26 +462,28 @@ jobs:
              if(seq-session_start_<delay_){if(requested_voice!=bypass_slot)block_missing=true;continue;}
              auto wanted=seq-delay_;
              bool emitted=false;
-             while(requested_voice!=bypass_slot){
+             while(requested_voice<bypass_slot){
               if(pending_at_==host_hop){if(!out_.pop(pending_))break;pending_at_=0;}
-              if(pending_.epoch!=epoch_||pending_.selection!=selection_){pending_at_=host_hop;continue;}
+              if(pending_.epoch!=epoch_||pending_.selection<wet_floor_||pending_.selection>selection_||pending_.voice>=bypass_slot||(pending_.selection!=selection_&&pending_.first>=selection_first_)){pending_at_=host_hop;continue;}
               uint64_t available=pending_.first+pending_at_;
               if(available<wanted){
                auto skip=host_hop-pending_at_;
                pending_at_=host_hop;counts.late_samples.fetch_add(skip,std::memory_order_relaxed);continue;
               }
               if(available==wanted){
-               // Never play a suffix of an already missed chunk, or audio
-               // belonging to an earlier selection. Both cause rapid dry/wet
-               // toggling and make the active-voice indicator misleading.
-               if(pending_.voice!=requested_voice){pending_at_=host_hop;continue;}
-               output[i]=pending_.samples[pending_at_++];sample_voice=pending_.voice;emitted=true;break;
+               // A prior wet frame remains valid at its original timestamp.
+               // Once the new generation is due, only that generation may play.
+               if(pending_.selection==selection_&&pending_.voice!=requested_voice){pending_at_=host_hop;continue;}
+               output[i]=pending_.samples[pending_at_++];sample_voice=pending_.voice;rendered_voice=sample_voice;emitted=true;break;
               }
               break;
              }
              if(requested_voice==bypass_slot){
               if(i==0){pending_at_=host_hop;while(out_.pop(pending_)){}fallback_join_.reset();}
               output[i]=delayed;
+             }else if(requested_voice==missing_slot){
+              if(i==0){pending_at_=host_hop;while(out_.pop(pending_)){}fallback_join_.reset();}
+              output[i]=0.f;block_missing=true;
              }else{
               if(!emitted){
                output[i]=0.f;block_missing=true;
@@ -484,12 +495,14 @@ jobs:
               output[i]=fallback_join_.run(output[i],sample_voice);
              }
             }
-            audible.store(block_missing?missing_slot:requested_voice,std::memory_order_release);
+            audible.store(requested_voice==bypass_slot?bypass_slot:(block_missing?missing_slot:rendered_voice),std::memory_order_release);
             published_cursor.store(cursor_,std::memory_order_release);
            }
            bool take(InputFrame& frame) noexcept{while(in_.pop(frame)){if(frame.epoch==requested_epoch_.load(std::memory_order_acquire))return true;}return false;}
            bool submit(const OutputFrame& frame) noexcept {
-            if(frame.epoch!=requested_epoch_.load(std::memory_order_acquire)||frame.selection!=published_selection.load(std::memory_order_acquire))return false;
+            if(frame.epoch!=requested_epoch_.load(std::memory_order_acquire))return false;
+            const auto current=published_selection.load(std::memory_order_acquire);
+            if(frame.selection>current||frame.selection<published_wet_floor.load(std::memory_order_acquire)||(frame.voice>=bypass_slot&&frame.selection!=current))return false;
             if(frame.voice!=bypass_slot&&published_cursor.load(std::memory_order_acquire)>frame.first+delay_)return false;
             if(!out_.push(frame)){counts.output_overrun.fetch_add(1,std::memory_order_relaxed);return false;}return true;
            }
@@ -731,6 +744,26 @@ jobs:
              }
             }
            }
+           // With zero-cost mock inference, wet-to-wet switching must keep
+           // the scheduled old voice until the new frame, without a dry or mute gap.
+           AudioBridge handoff(host_delay(512));
+           handoff.selected.store(0);
+           for(int block=0;block<10;++block){
+            if(block==4)handoff.selected.store(1);
+            handoff.callback(mic2.data(),played2.data(),512);
+            if(block>=2)for(float v:played2)assert(v>=.5f-1e-6f&&v<=.6f+1e-6f);
+            if(block>=7)assert(handoff.audible.load()==1);
+            InputFrame in;while(handoff.take(in)){
+             OutputFrame frame{};frame.first=in.first;frame.epoch=in.epoch;frame.selection=in.selection;frame.voice=in.voice;frame.samples.fill(.5f+.1f*in.voice);
+             assert(handoff.submit(frame));
+            }
+           }
+           assert(handoff.counts.underrun_samples==0);
+           handoff.selected.store(missing_slot);
+           handoff.callback(mic2.data(),played2.data(),512);
+           for(float v:played2)assert(v==0.f);
+           assert(handoff.audible.load()==missing_slot);
+           std::cout<<"WET_HANDOFF_AND_UNAVAILABLE_ROUTE_PASS\n";
            // A selected character must not accept a result for a callback
            // which has already consumed its first scheduled sample.
            AudioBridge expired(host_delay(512));expired.selected.store(0);
@@ -1845,9 +1878,9 @@ jobs:
             auto& window=history.append(input);
             auto work_start=Clock::now();
             unsigned id=input.voice;
-            if(input.selection!=bridge.published_selection.load(std::memory_order_acquire)){pitch_reset=true;return true;}
-            if(id==voicebank::bypass_slot){
-             // History remains warm; original output comes only from the callback.
+            if(input.selection<bridge.published_wet_floor.load(std::memory_order_acquire)){pitch_reset=true;return true;}
+            if(id>=voicebank::bypass_slot){
+             // History remains warm; original/muted output comes only from the callback.
              if(previous!=id){pitch_reset=true;sola.reset();envelope.reset();}
              previous=id;previous_selection=input.selection;quiet_previous=false;
              return true;
@@ -1895,7 +1928,7 @@ jobs:
              // racing the worker. A deliberately retired selection is not a
              // failed inference for the newly selected character.
              const bool delivered=bridge.submit(out);
-             const bool current=input.selection==bridge.published_selection.load(std::memory_order_acquire);
+             const bool current=input.selection>=bridge.published_wet_floor.load(std::memory_order_acquire);
              if(id<4&&current){
               bridge.metrics[id].record(elapsed,!delivered,changed);
               if(!delivered)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
@@ -2024,7 +2057,7 @@ jobs:
           VB_EXPORT unsigned voicebank_scheduled_delay_for_host(unsigned max_block) noexcept{return unsigned(voicebank::host_delay(max_block));}
           VB_EXPORT void voicebank_destroy(void* p) noexcept{delete static_cast<VoicebankEngine*>(p);}
           VB_EXPORT bool voicebank_select(void* p,unsigned slot) noexcept{
-           if(!p||slot>voicebank::bypass_slot)return false;
+           if(!p||slot>voicebank::missing_slot)return false;
            auto* e=static_cast<VoicebankEngine*>(p);
            if(slot<4&&!(e->ready_mask&(1u<<(slot+1))))return false;
            e->bridge.selected.store(slot,std::memory_order_release);return true;
