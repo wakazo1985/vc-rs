@@ -188,6 +188,33 @@ jobs:
           if ($LASTEXITCODE) { throw "Diagnostic configure failed" }
           cmake --build diag-build --config Release --parallel 2
           if ($LASTEXITCODE) { throw "Diagnostic compile failed" }
+      - name: Acquire and verify three original shared inference checkpoints
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install "huggingface_hub>=0.30,<2"
+          if ($LASTEXITCODE) { throw "Hugging Face build-time client install failed" }
+          @'
+          import hashlib, pathlib, shutil
+          from huggingface_hub import hf_hub_download
+          assets = (
+              ("lj1995/VoiceConversionWebUI", "1be9d36", "hubert_base/pytorch_model.bin", "hubert_base/pytorch_model.bin", "cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5"),
+              ("IAHispano/Applio", "af1e177", "Resources/embedders/contentvec/pytorch_model.bin", "applio_contentvec/pytorch_model.bin", "d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e"),
+              ("lj1995/VoiceConversionWebUI", "0d7ebae", "rmvpe.pt", "predictors/rmvpe.pt", "6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193"),
+          )
+          for repo, rev, name, dest, expected in assets:
+              source = pathlib.Path(hf_hub_download(repo, name, revision=rev))
+              with source.open("rb") as f:
+                  actual = hashlib.file_digest(f, "sha256").hexdigest()
+              if actual != expected:
+                  raise RuntimeError(f"{name}: expected {expected}, got {actual}")
+              target = pathlib.Path("shared-checkpoints") / dest
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(source, target)
+              print("SHARED_ASSET_OK", dest, actual, target.stat().st_size, flush=True)
+          '@ | Set-Content -Encoding utf8 acquire_shared.py
+          python acquire_shared.py
+          if ($LASTEXITCODE) { throw "Shared inference checkpoint acquisition or hash verification failed" }
       - name: Assemble one matching-commit bundle and check dependencies
         shell: pwsh
         run: |
@@ -195,7 +222,7 @@ jobs:
           $vswhere = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)') + '/Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $dump = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          & tools/voicebank_native/package.ps1 -NativeBuild build -HostDll target/release/vc_vst3.dll -TorchRoot libtorch -DiagnosticExe diag-build/Release/VoiceBank_Diagnostic.exe -Dumpbin $dump.FullName -Output integrated
+          & tools/voicebank_native/package.ps1 -NativeBuild build -HostDll target/release/vc_vst3.dll -TorchRoot libtorch -DiagnosticExe diag-build/Release/VoiceBank_Diagnostic.exe -Dumpbin $dump.FullName -Output integrated -SharedCheckpointRoot shared-checkpoints
           Copy-Item native/presets.inc integrated/Diagnostics/original-preset-manifest.inc
           foreach($dir in @('models/toddler','models/girl','models/male','models/robot','engine/hubert_base','engine/applio_contentvec','engine/predictors')){if(!(Test-Path "integrated/VoiceBank.vst3/$dir/PLACE_ORIGINAL_FILES_HERE.txt")){throw "Missing packaged asset folder $dir"}}
           if(Test-Path 'integrated/VoiceBank.vst3/models/common'){throw 'Common inference assets must not be in models'}
@@ -208,55 +235,9 @@ jobs:
             & integrated/Diagnostics/VoiceBank_Diagnostic.exe --smoke "$bin/voicebank_core.dll" "$bin/VoiceBank.vst3"
             if ($LASTEXITCODE) { throw "DLL load smoke test failed" }
           } else { 'GPU driver absent on hosted runner; DLL load test requires GPU machine.' | Set-Content integrated/Diagnostics/loader-status.txt }
-      - name: Assemble small update from this exact build
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $root = (Resolve-Path integrated).Path
-          $update = Join-Path (Get-Location) 'update'
-          New-Item -ItemType Directory -Force $update | Out-Null
-          $manifest = Get-Content integrated/package-sha256.json -Raw | ConvertFrom-Json
-          $deps = @()
-          foreach ($entry in $manifest) {
-            $rel = $entry.Path.Replace('\','/')
-            if ($rel.StartsWith('VoiceBank.vst3/Contents/x86_64-win/') -and ($rel.Split('/')[-1] -notin @('VoiceBank.vst3','voicebank_core.dll'))) {
-              $deps += $entry
-              continue
-            }
-            $dest = Join-Path $update $rel
-            New-Item -ItemType Directory -Force (Split-Path $dest -Parent) | Out-Null
-            Copy-Item -LiteralPath (Join-Path $root $rel) -Destination $dest
-            if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ine $entry.SHA256) { throw "Update hash mismatch: $rel" }
-          }
-          ConvertTo-Json -InputObject @($deps) -Depth 4 | Set-Content (Join-Path $update 'required-existing-dependencies.json') -Encoding utf8
-          Copy-Item integrated/package-sha256.json (Join-Path $update 'full-package-sha256.json')
-          @'
-          Existing native VoiceBank installation only.
-          Quit Wave Link before replacing the two matched binaries.
-          Keep existing models, engine checkpoints, logs, settings and dependency DLLs.
-          Check required-existing-dependencies.json against the installed bundle.
-          If any dependency is missing or different, use the complete integrated ZIP.
-          Copy VoiceBank.vst3 folder contents over the existing bundle without deleting existing files.
-          Do not use this update with the retired ONNX/TensorRT version.
-          '@ | Set-Content (Join-Path $update 'UPDATE_README.txt') -Encoding utf8
-          foreach ($p in @('VoiceBank.vst3/Contents/x86_64-win/VoiceBank.vst3','VoiceBank.vst3/Contents/x86_64-win/voicebank_core.dll','Diagnostics/VoiceBank_Diagnostic.exe','source-commit.txt')) {
-            if (!(Test-Path (Join-Path $update $p))) { throw "Missing update file: $p" }
-          }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: VoiceBank-Windows-Update-Only
-          path: update/
-          compression-level: 6
-          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: VoiceBank-Windows-Integrated-Candidate
           path: integrated/
-          compression-level: 0
+          compression-level: 6
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: VoiceBank-Stage04-Windows-CUDA-Compile
-          path: win-result/
-          if-no-files-found: warn

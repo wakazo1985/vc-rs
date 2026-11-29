@@ -4,7 +4,8 @@ param(
  [Parameter(Mandatory=$true)][string]$TorchRoot,
  [Parameter(Mandatory=$true)][string]$DiagnosticExe,
  [Parameter(Mandatory=$true)][string]$Dumpbin,
- [Parameter(Mandatory=$true)][string]$Output
+ [Parameter(Mandatory=$true)][string]$Output,
+ [Parameter(Mandatory=$true)][string]$SharedCheckpointRoot
 )
 $ErrorActionPreference='Stop'
 $bundle=Join-Path $Output 'VoiceBank.vst3'
@@ -67,7 +68,7 @@ git rev-parse HEAD | Set-Content (Join-Path $Output 'source-commit.txt')
 @'
 Windows 11 x64 / Wave Link 3: pre-verification bundle.
 Contains native host and original-checkpoint inference DLL, dependencies and optional diagnostics.
-Original model files are not distributed in this CI artifact. They must be supplied from the already-held originals and checked against the pinned SHA-256 manifest at runtime.
+The three original shared inference checkpoints are bundled and SHA-256 verified. Only the four character PTH/INDEX pairs must be supplied from the already-held originals. No conversion.
 Do not install over an existing plugin before passing the GPU and audio quality acceptance tests.
 No Python runtime or ONNX models are used.
 To verify all original files without starting Wave Link, run Diagnostics/Verify_Models.cmd.
@@ -82,6 +83,20 @@ $placement=[ordered]@{
  'engine/applio_contentvec'='Original Applio pytorch_model.bin: https://huggingface.co/IAHispano/Applio/resolve/af1e177/Resources/embedders/contentvec/pytorch_model.bin ; SHA-256 d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e'
  'engine/predictors'='Original rmvpe.pt: https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/0d7ebae/rmvpe.pt ; SHA-256 6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193'
 }
+$sharedHashes=[ordered]@{
+ 'hubert_base/pytorch_model.bin'='cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5'
+ 'applio_contentvec/pytorch_model.bin'='d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e'
+ 'predictors/rmvpe.pt'='6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193'
+}
+foreach($entry in $sharedHashes.GetEnumerator()){
+ $src=Join-Path $SharedCheckpointRoot $entry.Key
+ $dest=Join-Path $engine $entry.Key
+ if(!(Test-Path -LiteralPath $src -PathType Leaf)){throw "Required shared checkpoint missing: $src"}
+ New-Item -ItemType Directory -Force (Split-Path $dest -Parent) | Out-Null
+ Copy-Item -LiteralPath $src -Destination $dest
+ if((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ine $entry.Value){throw "Packaged checkpoint hash mismatch: $dest"}
+ Write-Host "PACKAGED_SHARED_ASSET_OK $($entry.Key) $($entry.Value)"
+}
 foreach($entry in $placement.GetEnumerator()){
  $dir=Join-Path $bundle $entry.Key
  New-Item -ItemType Directory -Force $dir | Out-Null
@@ -95,7 +110,7 @@ toddler: F6 Maxwell
 girl: F7 D
 male: F8 Russell Archey
 robot: F9 Joyca High
-Shared inference checkpoints are separate, in ../engine. See that directory's placement guides.
+Shared inference checkpoints are already bundled separately in ../engine. No additional downloads are required.
 '@ | Set-Content (Join-Path $models 'original-files.txt') -Encoding utf8
 @'
 @echo off
@@ -112,7 +127,7 @@ URL=http://127.0.0.1:18765/control.html
 @'
 VoiceBank 使用方法
 1. ZIPを展開し、VoiceBank.vst3のフォルダ全体を C:\Program Files\Common Files\VST3 に配置します。既存版はバックアップしてください。
-2. VoiceBank.vst3/models の toddler / girl / male / robot に各原本.pthと.indexを配置。共通モデルは VoiceBank.vst3/engine の hubert_base、applio_contentvec、predictors に配置します。旧 models/common は使用しません。旧版から移行する場合はキャラクター4フォルダの原本を models へ、旧 models/common の3フォルダの原本を engine の対応フォルダへコピーします。元ファイルは検証成功まで削除しないでください。各 engine フォルダの案内に原本の固定リビジョンURLとSHA-256を記載しています。名前変更・変換不要。
+2. VoiceBank.vst3/models の toddler / girl / male / robot に各原本.pthと.indexを配置。共通推論モデル3ファイルは VoiceBank.vst3/engine に同梱済みです。追加取得不要。旧版からはキャラクター4フォルダの原本だけコピーしてください。engine は旧版で上書きしないでください。名前変更・変換不要。
 3. Wave Link 3を起動し、マイクの音声エフェクトにVoiceBank (Native RVC)を追加します。
 4. VST3の設定画面で読み込み済みを確認。未準備なら Load / verify original models を実行。
 5. Open_HTML_Settings.url を開くか、VST3の Open HTML control を押す。control.html を直接開いた場合も、上部の「VoiceBankを操作する」から同じ設定画面に接続できます。操作・キー設定、音声設定、HTTP連携、診断は別タブです。
@@ -122,7 +137,7 @@ VoiceBank 使用方法
 9. たぬえさ3のHTTP POST URLはHTMLのHTTP連携欄に表示されます。
 10. 診断はVST3で自動実行。HTMLの診断欄でキー・モデル・GPU・波形異常・ホスト条件を確認し、診断データを保存できます。原本11件の照合結果とGPU試験推論は別に表示されます。正常なキャラクターは他の原本の不一致があっても利用可能です。原本交換後はWave Linkを再起動してください。EXE・CMDはWave Linkを起動しない場合の補助診断専用です。通常使用では起動不要です。
 '@ | Set-Content (Join-Path $Output '使い方.txt') -Encoding utf8
-# SHA256 manifest for delivered binaries, not a substitute for the model manifest.
+# SHA256 manifest for delivered files including all three verified shared checkpoints.
 Get-ChildItem $Output -File -Recurse | Where-Object {$_.Name -ne 'package-sha256.json'} | ForEach-Object {
  $rel=$_.FullName.Substring((Resolve-Path $Output).Path.Length+1)
  [pscustomobject]@{Path=$rel;SHA256=(Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant();Bytes=$_.Length}
