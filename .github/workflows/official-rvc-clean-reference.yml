@@ -1,18 +1,32 @@
-name: Clean official RVC VST3 reference
+name: Official RVC VoiceBank integration candidate
 on:
   push:
     branches: [rebuild/official-rvc-clean-20261130]
 permissions:
   contents: read
+  actions: read
 jobs:
-  reference:
+  candidate:
     runs-on: windows-2022
     timeout-minutes: 35
     steps:
-      - name: Fetch unchanged official source and pinned SDKs
+      - uses: actions/checkout@v4
+        with:
+          path: integration
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoiceBank-Stage03-Frozen
+          path: frozen
+          github-token: ${{ github.token }}
+          run-id: '46134456010'
+      - name: Get exact official RVC source and SDKs
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference='Stop'
           git config --global core.longpaths true
           git clone --no-checkout https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC
           if ($LASTEXITCODE) { throw 'clone failed' }
@@ -20,33 +34,28 @@ jobs:
           if ($LASTEXITCODE) { throw 'checkout failed' }
           git -C RVC submodule update --init --recursive
           if ($LASTEXITCODE) { throw 'submodule checkout failed' }
-          $actual=(git -C RVC rev-parse HEAD).Trim()
-          if ($actual -ne '81eed5e8f68b6bed1789f682fe78cdd324495afc') { throw 'source mismatch' }
-          git -C RVC status --porcelain
-          git -C RVC submodule status --recursive
-      - name: Build unmodified official VST
-        shell: pwsh
-        working-directory: RVC/RVCRealtimeVST
-        run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1
-          if ($LASTEXITCODE) { throw 'official build failed' }
-      - name: Validate unmodified VST without Python or models
+          python integration/tools/official-rebuild/apply_bank.py RVC frozen/VoiceBank_03_Presets.json
+          if ($LASTEXITCODE) { throw 'integration verification failed' }
+          git -C RVC diff --stat
+      - name: Build and validate VST3 format
         shell: pwsh
         working-directory: RVC/RVCRealtimeVST
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1 -SkipWorker
-          if ($LASTEXITCODE) { throw 'official host validation failed' }
-      - name: Hash reference VST3
+          if ($LASTEXITCODE) { throw 'host validation failed' }
+      - name: Assemble integration candidate only
         shell: pwsh
         run: |
-          $bundle='RVC/RVCRealtimeVST/dist/RVCRealtime.vst3'
-          if (-not (Test-Path $bundle)) { throw 'missing VST3 bundle' }
-          New-Item -ItemType Directory -Force reference | Out-Null
-          Copy-Item -Recurse $bundle reference
-          Get-ChildItem reference -Recurse -File | Get-FileHash -Algorithm SHA256 | ConvertTo-Json | Set-Content reference/sha256.json -Encoding utf8
-          @('REFERENCE ONLY - not a VoiceBank product or a runnable replacement.','Source: official RVC 81eed5e8f68b6bed1789f682fe78cdd324495afc.','No inference code changed.','Official runtime requires Python; do not use as a no-Python product.','No model files or Python runtime bundled.','F5/F6/F7/F8/F9/F12 integration not yet implemented.') | Set-Content reference/STATUS.txt -Encoding utf8
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force candidate | Out-Null
+          Copy-Item -Recurse RVC/RVCRealtimeVST/dist/RVCRealtime.vst3 candidate/VoiceBankOfficialRVC.vst3
+          Copy-Item frozen/VoiceBank_03_Presets.json candidate/VoiceBankOfficialRVC.vst3/Contents/Resources/worker
+          Copy-Item RVC/RVCRealtimeVST/LICENSE.txt candidate
+          Copy-Item RVC/RVCRealtimeVST/THIRD_PARTY_NOTICES.md candidate
+          @('INTEGRATION CANDIDATE - NOT FINAL.','Requires local official RVC runtime and Python with CUDA 12.8, and original local models.','Select the runtime root and Python executable, then any original model in models/toddler, girl, male or robot.','All four model files and indices are verified from frozen SHA-256; F6 requires original Applio ContentVec with config.json.','F5 original; F6 toddler; F7 girl; F8 male; F9 robot; F12 hold echo.','Model path changes require engine restart. No model or Python runtime included.','Official RVC inference is unchanged. F6 Applio-specific preprocessing and Protect not implemented in official realtime path; audio parity not established.','GPU / Wave Link real-time audio and switching are untested. HTTP control and adjustable shortcut bindings not implemented.','Original official default 130ms block, 260ms host latency; not a low latency release.') | Set-Content candidate/STATUS.txt -Encoding utf8
+          Get-ChildItem candidate -File -Recurse | Get-FileHash -Algorithm SHA256 | ConvertTo-Json | Set-Content candidate/SHA256.json -Encoding utf8
       - uses: actions/upload-artifact@v4
         with:
-          name: official-rvc-vst3-reference-NOT-PRODUCT
-          path: reference
+          name: official-rvc-voicebank-integration-candidate
+          path: candidate
           retention-days: 7
