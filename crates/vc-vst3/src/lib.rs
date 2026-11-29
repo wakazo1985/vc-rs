@@ -456,6 +456,8 @@ impl Plugin for VcRvcPlugin {
             for channel in buffer.as_slice() {
                 channel.fill(0.0);
             }
+            #[cfg(feature = "native-voicebank")]
+            self.params.active_voice.store(-1, Ordering::Release);
             0
         };
         self.params

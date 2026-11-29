@@ -424,6 +424,8 @@ jobs:
             const unsigned requested_voice=selected.load(std::memory_order_acquire);
             if(requested_voice!=last_requested_voice_){
              last_requested_voice_=requested_voice;++selection_;
+             // A new selection must not inherit the last sample of a different voice.
+             fallback_join_.reset();
              published_selection.store(selection_,std::memory_order_release);
              if(input_fill_){building_.voice=requested_voice;building_.selection=selection_;}
             }
@@ -697,6 +699,27 @@ jobs:
              }
             }
             assert(wet.counts.underrun_samples==0&&wet.audible.load()==slot);
+           }
+           // Exercise actual route changes, not just a fresh instance per voice.
+           // Dry and each character have disjoint values; old queued results
+           // and the transition state must not leak into the new route.
+           AudioBridge switched(host_delay(512));
+           std::array<float,512> mic2{},played2{};mic2.fill(-.25f);
+           for(unsigned voice:{bypass_slot,0u,1u,2u,3u,3u,bypass_slot,0u}){
+            switched.selected.store(voice);
+            const float value=.5f+.1f*voice;
+            for(int block=0;block<8;++block){
+             switched.callback(mic2.data(),played2.data(),played2.size());
+             for(float v:played2){
+              if(voice==bypass_slot){assert(v==0.f||v==-.25f);}
+              else {assert(v>=0.f&&v<=value+1e-6f);if(block>=3)assert(std::abs(v-value)<1e-6f);}
+             }
+             InputFrame in;while(switched.take(in)){
+              if(in.voice==bypass_slot)continue;
+              OutputFrame frame{};frame.first=in.first;frame.epoch=in.epoch;frame.selection=in.selection;frame.voice=in.voice;frame.samples.fill(value);
+              assert(switched.submit(frame));
+             }
+            }
            }
            // A selected character must not accept a result for a callback
            // which has already consumed its first scheduled sample.

@@ -178,50 +178,6 @@ impl DryDelay {
         }
     }
 }
-// Remove a boundary discontinuity only when the output route changes.
-// Steady original samples are not filtered, amplified or mixed with RVC.
-const JOIN_SAMPLES: usize = 96;
-#[derive(Default)]
-struct OutputJoin {
-    initialized: bool,
-    converted: bool,
-    last: [f32; 2],
-    start: [f32; 2],
-    remaining: usize,
-}
-impl OutputJoin {
-    fn apply(&mut self, channels: &mut [&mut [f32]], converted: bool) {
-        let n = channels.iter().map(|c| c.len()).min().unwrap_or(0);
-        if n == 0 {
-            return;
-        }
-        if self.initialized && self.converted != converted {
-            for (ch, _) in channels.iter().take(2).enumerate() {
-                self.start[ch] = if self.last[ch].is_finite() {
-                    self.last[ch]
-                } else {
-                    0.0
-                };
-            }
-            self.remaining = JOIN_SAMPLES;
-        }
-        self.converted = converted;
-        self.initialized = true;
-        let count = self.remaining.min(n);
-        if count > 0 {
-            for (ch, buffer) in channels.iter_mut().take(2).enumerate() {
-                for (i, sample) in buffer[..count].iter_mut().enumerate() {
-                    let weight = (self.remaining - 1 - i) as f32 / (JOIN_SAMPLES - 1) as f32;
-                    *sample = self.start[ch] * weight + *sample * (1.0 - weight);
-                }
-            }
-            self.remaining -= count;
-        }
-        for (ch, buffer) in channels.iter().take(2).enumerate() {
-            self.last[ch] = buffer[n - 1];
-        }
-    }
-}
 struct Shared {
     core: AtomicPtr<Core>,
     stop: AtomicBool,
@@ -238,7 +194,6 @@ pub struct PluginRuntime {
     mode: ProcessMode,
     last_slot: u32,
     dry: DryDelay,
-    output_join: OutputJoin,
     supported: bool,
     pub latency_samples: u32,
 }
@@ -346,6 +301,7 @@ impl PluginRuntime {
                         // Keep selected slot; missing audio is silence, not dry.
                         if v[2]>previous[2]||v[3]>previous[3]||v[4]>previous[4]||v[0]>previous[0]||v[1]>previous[1]{
                             let message=format!("Audio output fault: missing_samples={} late_samples={} worker_failures={} input_dropped={} output_dropped={}",v[2],v[3],v[4],v[0],v[1]);
+                            p.diagnostics.event("NATIVE_OUTPUT_FAULT",&message);
                             *thread_status.lock().unwrap()=PluginStatus{summary:"Audio conversion incomplete".into(),detail:Some(message)};
                             *p.model_message.lock().unwrap()="Audio conversion incomplete; see diagnostics".into();
                         }
@@ -406,7 +362,6 @@ impl PluginRuntime {
             mode,
             last_slot: 4,
             dry: DryDelay::new(latency as usize),
-            output_join: OutputJoin::default(),
             supported,
             latency_samples: latency,
         }
@@ -447,14 +402,13 @@ impl PluginRuntime {
         }
         self.last_slot = u32::MAX;
         self.dry.reset();
-        self.output_join = OutputJoin::default();
     }
     pub fn prime_original(&mut self, channels: &mut [&mut [f32]]) {
         self.process_selected(channels, 0);
     }
     // One selection snapshot per callback; input is already dual mono.
-    // Keep the independent reference delay fed on every block, even if the
-    // native engine is not ready. Only replace it with successfully fetched audio.
+    // The independent delay is fed on every block, but only explicit original
+    // selection can output dry audio. The native bridge owns wet transitions.
     pub fn process_selected(&mut self, channels: &mut [&mut [f32]], requested: i32) {
         let slot = if (1..=4).contains(&requested)
             && self.converter_ready()
@@ -483,7 +437,6 @@ impl PluginRuntime {
         } else {
             self.params.active_voice.store(0, Ordering::Release);
         }
-        self.output_join.apply(channels, character_requested);
     }
     fn feed(&mut self, channels: &[&mut [f32]], slot: u32) -> bool {
         let ptr = self.shared.core.load(Ordering::Acquire);
@@ -494,8 +447,8 @@ impl PluginRuntime {
         if ptr.is_null() || n == 0 {
             return false;
         }
-        // A malformed host block must use the delayed dry reference, not an
-        // undelayed or partially overwritten buffer.
+        // Reject malformed host blocks. The caller emits silence for a
+        // character request, or the independent dry delay for original.
         if n > self.output.len() || channels.iter().any(|ch| ch.len() != n) {
             unsafe {
                 let c = &*ptr;
@@ -544,33 +497,21 @@ impl PluginRuntime {
 mod tests {
     use super::*;
     #[test]
-    fn original_is_bit_exact_after_delay_and_join_is_transition_only() {
+    fn original_is_bit_exact_after_delay() {
         let input: Vec<f32> = (0..4096)
             .map(|i| ((i as f32) * 0.123).sin() * 0.4)
             .collect();
         let mut left = input.clone();
         let mut right: Vec<f32> = input.iter().map(|x| -*x).collect();
         let mut d = DryDelay::new(992);
-        let mut j = OutputJoin::default();
         for i in (0..4096).step_by(512) {
             let mut channels = [&mut left[i..i + 512], &mut right[i..i + 512]];
             d.apply(&mut channels, true);
-            j.apply(&mut channels, false);
         }
         assert_eq!(&left[992..], &input[..4096 - 992]);
         for (a, b) in right[992..].iter().zip(&input[..4096 - 992]) {
             assert_eq!(*a, -*b);
         }
-        let mut j = OutputJoin::default();
-        let mut wet = [0.5; 128];
-        j.apply(&mut [&mut wet], true);
-        let mut dry = [-0.25; 128];
-        j.apply(&mut [&mut dry], false);
-        assert_eq!(dry[0], 0.5);
-        assert!(dry[95..].iter().all(|v| *v == -0.25));
-        let mut next = [0.125; 128];
-        j.apply(&mut [&mut next], false);
-        assert_eq!(next, [0.125; 128]);
     }
     #[test]
     fn wave_link_512_transport_preserves_stereo() {
