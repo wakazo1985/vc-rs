@@ -741,6 +741,7 @@ jobs:
           #include <cmath>
           #include <iostream>
           #include <memory>
+          #include <mutex>
           #include <limits>
           #include <stdexcept>
           #include <vector>
@@ -1525,6 +1526,7 @@ jobs:
            std::unique_ptr<DeviceIVF> gpu_index;
            std::unique_ptr<at::cuda::CUDAGraph> front,back,combined;
            bool indexed,cpu_indexed=false,fp16=false,eager=false;
+           std::string execution_note;
            static constexpr int64_t window=5120,hop=160,tail=3;
            void make_front(){
              auto pitch_input=input;
@@ -1622,19 +1624,43 @@ jobs:
             require(at::isfinite(output).all().item<bool>(),"GPU eager warmup invalid waveform");
             const char* mode=std::getenv("VOICEBANK_EAGER_GPU");
             eager=mode&&std::string(mode)=="1";
-            std::cout<<"GPU_EXECUTION "<<model.preset->name<<" mode="<<(eager?"eager":"cuda_graph")<<std::endl;
-            if(eager){
-             // Diagnostic path, no graph capture or graph-private allocation.
-            }else if(cpu_indexed){
-             front=std::make_unique<at::cuda::CUDAGraph>();
-             front->capture_begin();make_front();front->capture_end();stream.synchronize();
-             front->replay();retrieve_cpu();stream.synchronize();
-             back=std::make_unique<at::cuda::CUDAGraph>();
-             back->capture_begin();synth();back->capture_end();stream.synchronize();
-            }else{
-             combined=std::make_unique<at::cuda::CUDAGraph>();
-             combined->capture_begin();make_front();synth();combined->capture_end();stream.synchronize();
+            // A failed capture must be ended on its original stream. Retry
+            // eager only if the CUDA stream can actually be used afterwards.
+            auto capture=[&](std::unique_ptr<at::cuda::CUDAGraph>& graph,auto&& body){
+             graph=std::make_unique<at::cuda::CUDAGraph>();
+             graph->capture_begin();
+             try{body();}
+             catch(...){try{graph->capture_end();}catch(...){}throw;}
+             graph->capture_end();stream.synchronize();
+            };
+            if(!eager){
+             try{
+              if(cpu_indexed){
+               capture(front,[&]{make_front();});
+               front->replay();retrieve_cpu();stream.synchronize();
+               capture(back,[&]{synth();});
+               front->replay();retrieve_cpu();back->replay();
+              }else{
+               capture(combined,[&]{make_front();synth();});
+               combined->replay();
+              }
+              stream.synchronize();
+              require(at::isfinite(output).all().item<bool>(),"CUDA graph replay invalid waveform");
+             }catch(const std::exception& e){
+              execution_note=std::string("CUDA_GRAPH_REJECTED ")+e.what();
+              cudaStreamCaptureStatus capture_status=cudaStreamCaptureStatusNone;
+              require(cudaStreamIsCapturing(stream.stream(),&capture_status)==cudaSuccess&&capture_status==cudaStreamCaptureStatusNone,"CUDA graph recovery unsafe: capture still active");
+              front.reset();back.reset();combined.reset();
+              require(cudaStreamSynchronize(stream.stream())==cudaSuccess,"CUDA graph recovery failed: stream unusable");
+              eager=true;
+              pitch_cache.zero_();
+              make_front();retrieve_cpu();synth();stream.synchronize();
+              require(at::isfinite(output).all().item<bool>(),"GPU eager fallback invalid waveform");
+             }
             }
+            execution_note+=(execution_note.empty()?"":"; ");
+            execution_note+=eager?"GPU_EXECUTION eager":"GPU_EXECUTION cuda_graph";
+            std::cout<<model.preset->name<<" "<<execution_note<<std::endl;
             output_host=at::empty(output.sizes(),at::TensorOptions().dtype(at::kFloat).pinned_memory(true));
             history_host.zero_();pitch_cache.zero_();stream.synchronize();
            }
@@ -1692,6 +1718,11 @@ jobs:
            voicebank::CausalSola sola;
            std::array<float,voicebank::sola_window> candidate{},source_tail{};
            uint64_t next=0,epoch=0;bool started=false;unsigned previous=4;
+           std::mutex error_mutex;
+           std::array<std::string,4> errors;
+           std::array<uint64_t,4> error_counts{};
+           void record_error(unsigned slot,const std::string& message){if(slot>=4)return;std::lock_guard<std::mutex> lock(error_mutex);errors[slot]=message.substr(0,4096);++error_counts[slot];}
+           uint64_t read_error(unsigned slot,char* out,size_t cap){if(slot>=4)return 0;std::lock_guard<std::mutex> lock(error_mutex);if(out&&cap){std::strncpy(out,errors[slot].c_str(),cap-1);out[cap-1]=0;}return error_counts[slot];}
            NativeAudioWorker(voicebank::AudioBridge& b,std::array<std::unique_ptr<GpuVoice>,4>& v):bridge(b),voices(v){}
            bool step(){
             voicebank::InputFrame input;
@@ -1699,11 +1730,16 @@ jobs:
             if(!started||input.epoch!=epoch||input.first!=next){history.reset();envelope.reset();join.reset();sola.reset();previous=voicebank::bypass_slot;if(started&&input.epoch==epoch)bridge.counts.discontinuities.fetch_add(1,std::memory_order_relaxed);}
             started=true;epoch=input.epoch;next=input.first+voicebank::host_hop;
             auto& window=history.append(input);
-            if(bridge.published_cursor.load(std::memory_order_acquire)>input.first+bridge.delay()){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
             auto work_start=Clock::now();
             unsigned id=input.voice;
+            if(bridge.published_cursor.load(std::memory_order_acquire)>input.first+bridge.delay()){
+             bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
+             if(id<4)bridge.metrics[id].record(0,true,false);
+             return true;
+            }
             if(id<4&&!voices[id])id=voicebank::bypass_slot;
             if(id>voicebank::bypass_slot){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
+            const char* stage="dispatch";
             try{
              at::NoGradGuard guard;
              voicebank::OutputFrame out{};out.first=input.first;out.epoch=input.epoch;out.voice=id;
@@ -1711,12 +1747,16 @@ jobs:
              if(changed){envelope.reset();sola.reset();}
              if(id==voicebank::bypass_slot)out.samples=input.samples;
              else {
+              stage="GPU inference";
               auto& audio=voices[id]->run_window(window.data(),changed);
+              stage="tail resample";
               require(resampler.run(audio.data_ptr<float>(),audio.numel(),voices[id]->neural.gen.sr,candidate),"tail resample");
               history.aligned_tail(source_tail,voices[id]->neural.gen.sr==40000?20:0);
+              stage="envelope/SOLA";
               envelope.run(source_tail,candidate,voices[id]->model.preset->rms);
               sola.run(candidate,out.samples);
              }
+             stage="output validation";
              join.run(id,out.samples);previous=id;
              for(float v:out.samples)require(std::isfinite(v),"invalid output");
              auto elapsed=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-work_start).count());
@@ -1726,7 +1766,8 @@ jobs:
              else bridge.submit(out);
             }catch(const std::exception& e){
              bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
-             std::cerr<<"AUDIO_WORKER_FAIL "<<e.what()<<std::endl;
+             record_error(id,std::string(stage)+": "+e.what());
+             std::cerr<<"AUDIO_WORKER_FAIL "<<stage<<" "<<e.what()<<std::endl;
             }
             return true;
            }
@@ -1750,7 +1791,14 @@ jobs:
             auto note=[&](const std::string& line){if(report)*report+=line+"\n";std::cout<<line<<std::endl;};
             bool any=false;for(size_t i=0;i<4;++i)any|=paths.usable(i);
             require(any,"No character has all required original assets");
+            note("CUDA_INIT_BEGIN");
+            int devices=0;auto cuda_status=cudaGetDeviceCount(&devices);
+            require(cuda_status==cudaSuccess&&devices>0,std::string("CUDA device enumeration: ")+cudaGetErrorString(cuda_status));
             at::NoGradGuard guard;c10::cuda::CUDAGuard dg(dev);
+            cudaDeviceProp props{};cuda_status=cudaGetDeviceProperties(&props,0);
+            require(cuda_status==cudaSuccess,std::string("CUDA device properties: ")+cudaGetErrorString(cuda_status));
+            int runtime=0,driver=0;cudaRuntimeGetVersion(&runtime);cudaDriverGetVersion(&driver);
+            note(std::string("CUDA_DEVICE ")+props.name+" sm="+std::to_string(props.major)+"."+std::to_string(props.minor)+" runtime="+std::to_string(runtime)+" driver="+std::to_string(driver));
             auto load_front=[&](const std::string& path,const char* label)->std::unique_ptr<NativeHubert>{
              if(path.empty())return {};
              try{auto m=std::make_unique<NativeHubert>(path);for(auto& kv:m->w)kv.second=kv.second.to(dev);m->pos_weight=m->pos_weight.to(dev);require(cudaDeviceSynchronize()==cudaSuccess,"CUDA feature preload");note(std::string("ENGINE_OK ")+label);return m;}
@@ -1759,13 +1807,16 @@ jobs:
             if(paths.usable(0))applio=load_front(paths.applio,"Applio");
             if(paths.usable(1)||paths.usable(2)||paths.usable(3))hubert=load_front(paths.hubert,"HuBERT");
             require(bool(hubert)||bool(applio),"No usable feature extractor");
+            note("ENGINE_BEGIN RMVPE");
             rmvpe=std::make_unique<NativeRMVPE>(paths.rmvpe);
             for(auto& kv:rmvpe->w)kv.second=kv.second.to(dev);
             rmvpe->basis=rmvpe->basis.to(dev);rmvpe->window=rmvpe->window.to(dev);
             require(cudaDeviceSynchronize()==cudaSuccess,"RMVPE CUDA preload");
             note("ENGINE_OK RMVPE");
             // Do not let an optional precision optimisation stop valid FP32 models.
+            note("GPU_PRECISION_BEGIN");
             choose_front_precision(hubert.get(),applio.get(),*rmvpe,dev);
+            note("GPU_PRECISION_OK");
             auto stream=c10::cuda::getStreamFromPool(false,0);
             std::array<float,GpuVoice::window> probe{};
             for(size_t k=0;k<probe.size();++k){double t=double(k)/16000.;probe[k]=float(.2*std::sin(772.8318*t)+.06*std::sin(1545.6636*t));}
@@ -1775,8 +1826,11 @@ jobs:
              try{
               models[i]=std::make_unique<Model>(presets[i],root,false,paths.pth[i],paths.index[i]);
               note("VOICE_CHECKPOINT_OK "+name);
+              note("VOICE_GPU_INIT_BEGIN "+name);
               voices[i]=std::make_unique<GpuVoice>(*models[i],i==0?*applio:*hubert,*rmvpe,dev,stream);
+              note("VOICE_MODE "+name+" "+voices[i]->execution_note.substr(0,2048));
               require(voices[i]->neural.gen.sr==presets[i].sr,"model sample rate mismatch");
+              note("VOICE_GPU_PROBE_BEGIN "+name);
               auto t=Clock::now();const auto& audio=voices[i]->run_window(probe.data(),true);
               require(audio.numel()>0&&at::isfinite(audio).all().item<bool>(),"GPU probe invalid waveform");
               const double rms=audio.square().mean().sqrt().item<double>();
@@ -1836,6 +1890,9 @@ jobs:
            auto* e=static_cast<VoicebankEngine*>(p);
            if(slot<4&&!(e->ready_mask&(1u<<(slot+1))))return false;
            e->bridge.selected.store(slot,std::memory_order_release);return true;
+          }
+          VB_EXPORT uint64_t voicebank_get_worker_error(void* p,unsigned slot,char* out,size_t cap) noexcept{
+           try{return p?static_cast<VoicebankEngine*>(p)->worker->read_error(slot,out,cap):0;}catch(...){return 0;}
           }
           VB_EXPORT unsigned voicebank_get_ready_mask(void* p) noexcept{return p?static_cast<VoicebankEngine*>(p)->ready_mask:0;}
           VB_EXPORT unsigned voicebank_get_active_voice(void* p) noexcept{return p?static_cast<VoicebankEngine*>(p)->bridge.audible.load(std::memory_order_acquire):voicebank::bypass_slot;}

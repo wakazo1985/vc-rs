@@ -49,6 +49,7 @@ type Counters = unsafe extern "C" fn(*mut c_void, *mut u64, usize) -> bool;
 type Delay = unsafe extern "C" fn(u32) -> u32;
 type Active = unsafe extern "C" fn(*mut c_void) -> u32;
 type Metrics = unsafe extern "C" fn(*mut c_void, u32, *mut u64, usize) -> bool;
+type WorkerError = unsafe extern "C" fn(*mut c_void, u32, *mut c_char, usize) -> u64;
 struct Core {
     _dll: libloading::Library,
     engine: *mut c_void,
@@ -59,6 +60,7 @@ struct Core {
     process: Process,
     counters: Counters,
     metrics: Option<Metrics>,
+    worker_error: WorkerError,
     delay: u32,
     ready_mask: u32,
 }
@@ -84,6 +86,7 @@ impl Core {
             let select = *library.get::<Select>(b"voicebank_select\0")?;
             let active = *library.get::<Active>(b"voicebank_get_active_voice\0")?;
             let ready = *library.get::<Active>(b"voicebank_get_ready_mask\0")?;
+            let worker_error = *library.get::<WorkerError>(b"voicebank_get_worker_error\0")?;
             let reset = *library.get::<Reset>(b"voicebank_reset\0")?;
             let process = *library.get::<Process>(b"voicebank_process\0")?;
             let counters = *library.get::<Counters>(b"voicebank_get_counters\0")?;
@@ -119,6 +122,7 @@ impl Core {
                 process,
                 counters,
                 metrics,
+                worker_error,
                 delay,
                 ready_mask,
             })
@@ -273,7 +277,7 @@ impl PluginRuntime {
             let mut owner:Option<Box<Core>>=None;
             let mut attempt=supported && !cfg!(test);
             let mut previous=[0u64;6];
-            let mut previous_requested=0;
+            let mut previous_errors=[0u64;4];
             let mut last_metrics=[[0u64;5];4];let mut reported=[0u64;4];let mut report_at=std::time::Instant::now();let mut signal_at=std::time::Instant::now();
             if !supported{let reason=format!("Original only: requires 48 kHz realtime and host max block <=512; current rate={rate}, block={max_block}");*thread_status.lock().unwrap()=PluginStatus::new(reason.clone());*p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());*p.model_message.lock().unwrap()=reason.clone();p.diagnostics.event("UNSUPPORTED_HOST",&reason);}
             while !s.stop.load(Ordering::Acquire){
@@ -336,21 +340,29 @@ impl PluginRuntime {
                         p.diagnostics.worker_failures.store(v[4],Ordering::Relaxed);
                         p.diagnostics.discontinuities.store(v[5],Ordering::Relaxed);
                         p.diagnostics.output_missing.store(v[2],Ordering::Relaxed);
-                        let faults=v[4].saturating_sub(previous[4]);
-                        let missing=v[2].saturating_sub(previous[2]);
-                        let overrun=v[0].saturating_sub(previous[0])+v[1].saturating_sub(previous[1]);
-                        let requested=p.selected_voice();
-                        if (faults>=2||missing>=480||overrun>0)&&(1..=4).contains(&requested)&&requested==previous_requested&&p.voice_loaded(requested){
-                            let bit=1u32<<requested;
-                            s.faulted.fetch_or(bit,Ordering::AcqRel);
-                            let reason=format!("Voice slot {requested} deadlines missed: worker={faults}, missing_samples={missing}, overrun={overrun}; delayed original fallback");
-                            p.loaded_voice_mask.fetch_and(!bit,Ordering::AcqRel);
+                        // A deadline miss is not a model loading failure. The
+                        // native bridge emits delayed original for missing frames.
+                        // Keep the slot available; log real inference exceptions
+                        // separately and attribute them to the actual worker slot.
+                        previous=v;
+                    }
+                }
+                if let Some(c)=owner.as_ref(){
+                    for (slot,seen) in previous_errors.iter_mut().enumerate(){
+                        let mut err=[0 as c_char;4096];
+                        let count=unsafe{(c.worker_error)(c.engine,slot as u32,err.as_mut_ptr(),err.len())};
+                        if count>*seen{
+                            let detail=unsafe{CStr::from_ptr(err.as_ptr())}.to_string_lossy();
+                            let reason=format!("F{} GPU worker error count={count}: {detail}",slot+6);
                             *p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());
-                            *thread_status.lock().unwrap()=PluginStatus{summary:"Selected voice: realtime fault".into(),detail:Some(reason.clone())};
-                            *p.model_message.lock().unwrap()="Selected voice: realtime fault; other ready voices remain available".into();
-                            p.diagnostics.event("NATIVE_FALLBACK",&reason);
+                            p.diagnostics.event("NATIVE_WORKER_ERROR",&reason);
+                            let bit=1u32<<(slot+1);
+                            s.faulted.fetch_or(bit,Ordering::AcqRel);
+                            p.loaded_voice_mask.fetch_and(!bit,Ordering::AcqRel);
+                            *thread_status.lock().unwrap()=PluginStatus{summary:"Character inference failed".into(),detail:Some(reason)};
+                            *p.model_message.lock().unwrap()=format!("F{} inference failed; other ready voices remain available",slot+6);
+                            *seen=count;
                         }
-                        previous=v;previous_requested=requested;
                     }
                 }
                 if let Some(c)=owner.as_ref(){if let Some(metrics)=c.metrics{
