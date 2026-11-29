@@ -117,6 +117,13 @@ pub struct VcRvcParams {
 }
 
 impl VcRvcParams {
+    #[cfg(feature = "native-voicebank")]
+    pub(crate) fn reset_startup_voice(&self) {
+        self.selected_voice.store(0, Ordering::Release);
+        self.clear_hotkey_voice();
+        self.echo_held.store(false, Ordering::Release);
+        self.echo_hotkey.store(false, Ordering::Release);
+    }
     pub(crate) fn selected_voice(&self) -> i32 {
         let held = self.held_voice.load(Ordering::Acquire);
         if held > 0 {
@@ -155,7 +162,7 @@ impl VcRvcParams {
             return;
         }
         let mut config = self.settings.read().unwrap().clone();
-        config.startup_voice = self.selected_voice.load(Ordering::Acquire);
+        config.startup_voice = if cfg!(feature = "native-voicebank") { 0 } else { self.selected_voice.load(Ordering::Acquire) };
         match crate::diagnostics::save_profile(&config) {
             Ok(()) => {
                 self.diagnostics.set_profile_error(None);
@@ -173,12 +180,14 @@ impl VcRvcParams {
 
 impl Default for VcRvcParams {
     fn default() -> Self {
-        let selected_voice = Arc::new(AtomicI32::new(1));
+        let initial_voice = if cfg!(feature = "native-voicebank") { 0 } else { 1 };
+        let selected_voice = Arc::new(AtomicI32::new(initial_voice));
         let selection_callback = selected_voice.clone();
         Self {
-            voice_slot: IntParam::new("Voice slot", 1, IntRange::Linear { min: 0, max: 4 })
+            voice_slot: IntParam::new("Voice slot", initial_voice, IntRange::Linear { min: 0, max: 4 })
                 .with_callback(Arc::new(move |value| {
-                    selection_callback.store(value, Ordering::Release)
+                    // Native voice selection is explicit via GUI/HTTP/hotkeys, not a restored host parameter.
+                    if !cfg!(feature = "native-voicebank") { selection_callback.store(value, Ordering::Release); }
                 })),
             selected_voice,
             held_voice: AtomicI32::new(-1),

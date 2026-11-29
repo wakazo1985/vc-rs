@@ -154,6 +154,41 @@ impl VcRvcPlugin {
     }
 }
 
+#[cfg(feature = "native-voicebank")]
+fn mono_mic(channels: &mut [&mut [f32]]) {
+    let [left, right] = channels else { return; };
+    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+        let x = if l.to_bits() == r.to_bits() { *l } else { *l * 0.5 + *r * 0.5 };
+        *l = x;
+        *r = x;
+    }
+}
+#[cfg(all(test, feature = "native-voicebank"))]
+mod native_mic_tests {
+    use super::*;
+    #[test]
+    fn stereo_input_becomes_identical_mono() {
+        let mut l = [0.5, 0.25, -0.5];
+        let mut r = [-0.5, 0.25, 0.0];
+        mono_mic(&mut [&mut l, &mut r]);
+        assert_eq!(l, [0.0, 0.25, -0.25]);
+        assert_eq!(l, r);
+        mono_mic(&mut [&mut l]);
+        assert_eq!(l, r);
+    }
+    #[test]
+    fn startup_resets_live_voice_and_echo_even_after_saved_selection() {
+        let p = VcRvcParams::default();
+        p.set_selected_voice(3);
+        p.set_hotkey_voice(2);
+        p.echo_held.store(true, Ordering::Release);
+        p.echo_hotkey.store(true, Ordering::Release);
+        p.reset_startup_voice();
+        assert_eq!(p.selected_voice(), 0);
+        assert!(!p.echo_held.load(Ordering::Acquire));
+        assert!(!p.echo_hotkey.load(Ordering::Acquire));
+    }
+}
 impl Plugin for VcRvcPlugin {
     const NAME: &'static str = plugin_identity::NAME;
     const VENDOR: &'static str = "vc-rs";
@@ -219,6 +254,11 @@ impl Plugin for VcRvcPlugin {
         // Only untouched fresh instances consult the optional seed, once. A
         // saved project can intentionally contain empty or partial model paths.
         self.seed_settings(PluginConfig::discover);
+        #[cfg(feature = "native-voicebank")]
+        if self.runtime.is_none() {
+            self.params.reset_startup_voice();
+            self.params.diagnostics.event("STARTUP_VOICE", "Original; echo off");
+        }
         self.params.diagnostics.event(
             "INITIALIZE",
             &format!(
@@ -332,13 +372,17 @@ impl Plugin for VcRvcPlugin {
         let callback_start = std::time::Instant::now();
         #[cfg(feature = "native-voicebank")]
         let audit_delay = self.runtime.as_ref().map_or(0, PluginRuntime::current_latency) as usize;
-        #[cfg(feature = "native-voicebank")]
-        self.dry_audit.capture(buffer.as_slice(), audit_delay);
+
         if !cfg!(test) {
             self.params.audio_seen.store(true, Ordering::Release);
         }
         if cfg!(feature = "native-voicebank") {
             self.params.diagnostics.input_signal.observe(buffer.as_slice());
+        }
+        #[cfg(feature = "native-voicebank")]
+        {
+            mono_mic(buffer.as_slice());
+            self.dry_audit.capture(buffer.as_slice(), audit_delay);
         }
         let requested = self.params.selected_voice();
         let fallback = self.runtime.as_ref().is_some_and(|r| {
@@ -360,8 +404,8 @@ impl Plugin for VcRvcPlugin {
             self.was_original = original;
         }
         let latency = if original {
-            // The host buffer is already in-place: do not downmix, gate,
-            // resample, infer, or apply RVC gain to the original voice.
+            // Native microphone channels are already normalized to dual mono.
+            // Do not gate, resample, infer or apply RVC gain to original audio.
             #[cfg(feature = "native-voicebank")]
             if let Some(runtime) = self.runtime.as_mut() {
                 runtime.prime_original(buffer.as_slice());

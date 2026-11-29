@@ -1,5 +1,6 @@
 //! Held echo, allocated only at plugin initialization. Release invalidates all
 //! previous delay contents without scanning or allocating on the audio thread.
+const ECHO_MS: u64 = if cfg!(feature = "native-voicebank") { 220 } else { 180 };
 pub(crate) struct HoldEcho {
     delay: Vec<[f32; 2]>,
     position: usize,
@@ -7,7 +8,7 @@ pub(crate) struct HoldEcho {
 }
 impl HoldEcho {
     pub(crate) fn new(rate: u32) -> Self {
-        let samples = ((rate as u64 * 180) / 1000).max(1) as usize;
+        let samples = ((rate as u64 * ECHO_MS) / 1000).max(1) as usize;
         Self {
             delay: vec![[0.0; 2]; samples],
             position: 0,
@@ -54,11 +55,11 @@ mod tests {
     #[test]
     fn echo_is_held_only_and_does_not_leak_on_repress() {
         let mut e = HoldEcho::new(1000);
-        let mut audio = vec![0.0; 181];
+        let mut audio = vec![0.0; ECHO_MS as usize + 1];
         audio[0] = 1.0;
         e.process(&mut [&mut audio], true);
         assert!((audio[0] - 0.78).abs() < 1e-6);
-        assert!(audio[180] > 0.1);
+        assert!(audio[ECHO_MS as usize] > 0.1);
         let mut dry = [0.3, -0.2];
         e.process(&mut [&mut dry], false);
         assert_eq!(dry, [0.3, -0.2]);
@@ -69,11 +70,11 @@ mod tests {
     #[test]
     fn stereo_channels_remain_independent() {
         let mut e = HoldEcho::new(1000);
-        let mut l = vec![0.0; 181];
-        let mut r = vec![0.0; 181];
+        let mut l = vec![0.0; ECHO_MS as usize + 1];
+        let mut r = vec![0.0; ECHO_MS as usize + 1];
         l[0] = 1.0;
         e.process(&mut [&mut l, &mut r], true);
-        assert!(l[180] > 0.1);
+        assert!(l[ECHO_MS as usize] > 0.1);
         assert!(r.iter().all(|v| *v == 0.0));
     }
 }
