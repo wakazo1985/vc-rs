@@ -40,13 +40,13 @@ impl ReloadWaker {
         }
     }
 }
-type Create = unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> *mut c_void;
+type Create = unsafe extern "C" fn(*const c_char, u32, *mut c_char, usize) -> *mut c_void;
 type Destroy = unsafe extern "C" fn(*mut c_void);
 type Select = unsafe extern "C" fn(*mut c_void, u32) -> bool;
 type Reset = unsafe extern "C" fn(*mut c_void);
 type Process = unsafe extern "C" fn(*mut c_void, *const f32, *mut f32, usize);
 type Counters = unsafe extern "C" fn(*mut c_void, *mut u64, usize) -> bool;
-type Delay = unsafe extern "C" fn() -> u32;
+type Delay = unsafe extern "C" fn(u32) -> u32;
 type Metrics = unsafe extern "C" fn(*mut c_void, u32, *mut u64, usize) -> bool;
 struct Core {
     _dll: libloading::Library,
@@ -61,7 +61,7 @@ struct Core {
 }
 impl Core {
     #[cfg(windows)]
-    fn load() -> anyhow::Result<Self> {
+    fn load(max_block: usize) -> anyhow::Result<Self> {
         let root = crate::diagnostics::local_dir()
             .ok_or_else(|| anyhow::anyhow!("VST3 bundle path missing"))?
             .join("models");
@@ -77,7 +77,7 @@ impl Core {
             let library: libloading::Library =
                 libloading::os::windows::Library::load_with_flags(&dll, 0x00000100 | 0x00001000)?
                     .into();
-            let create = *library.get::<Create>(b"voicebank_create\0")?;
+            let create = *library.get::<Create>(b"voicebank_create_for_host\0")?;
             let destroy = *library.get::<Destroy>(b"voicebank_destroy\0")?;
             let select = *library.get::<Select>(b"voicebank_select\0")?;
             let reset = *library.get::<Reset>(b"voicebank_reset\0")?;
@@ -87,13 +87,13 @@ impl Core {
                 .get::<Metrics>(b"voicebank_get_voice_metrics\0")
                 .ok()
                 .map(|x| *x);
-            let delay = (*library.get::<Delay>(b"voicebank_scheduled_delay_samples\0")?)();
+            let delay = (*library.get::<Delay>(b"voicebank_scheduled_delay_for_host\0")?)(max_block as u32);
             anyhow::ensure!(
-                delay == TRANSPORT_DELAY as u32,
+                delay == transport_delay(max_block) as u32,
                 "Unexpected native queue delay: {delay}"
             );
             let mut err = [0 as c_char; 16384];
-            let engine = create(path.as_ptr(), err.as_mut_ptr(), err.len());
+            let engine = create(path.as_ptr(), max_block as u32, err.as_mut_ptr(), err.len());
             anyhow::ensure!(
                 !engine.is_null(),
                 "Native model load: {}",
@@ -113,7 +113,7 @@ impl Core {
         }
     }
     #[cfg(not(windows))]
-    fn load() -> anyhow::Result<Self> {
+    fn load(_max_block: usize) -> anyhow::Result<Self> {
         anyhow::bail!("Native GPU host requires Windows")
     }
 }
@@ -122,20 +122,29 @@ impl Drop for Core {
         unsafe { (self.destroy)(self.engine) }
     }
 }
-const TRANSPORT_DELAY: usize = 720;
+const MAX_TRANSPORT_DELAY: usize = 992;
+fn transport_delay(max_block: usize) -> usize {
+    match max_block {
+        1..=256 => 736,
+        257..=512 => 992,
+        _ => 0,
+    }
+}
 struct DryDelay {
-    data: [[f32; TRANSPORT_DELAY]; 2],
+    data: [[f32; MAX_TRANSPORT_DELAY]; 2],
+    delay: usize,
     cursor: usize,
 }
 impl DryDelay {
-    fn new() -> Self {
+    fn new(delay: usize) -> Self {
         Self {
-            data: [[0.; TRANSPORT_DELAY]; 2],
+            data: [[0.; MAX_TRANSPORT_DELAY]; 2],
+            delay: delay.max(1),
             cursor: 0,
         }
     }
     fn reset(&mut self) {
-        self.data = [[0.; TRANSPORT_DELAY]; 2];
+        self.data = [[0.; MAX_TRANSPORT_DELAY]; 2];
         self.cursor = 0;
     }
     fn apply(&mut self, channels: &mut [&mut [f32]], write: bool) {
@@ -149,7 +158,7 @@ impl DryDelay {
                     buffer[i] = y;
                 }
             }
-            self.cursor = (self.cursor + 1) % TRANSPORT_DELAY;
+            self.cursor = (self.cursor + 1) % self.delay;
         }
     }
 }
@@ -188,8 +197,8 @@ impl PluginRuntime {
         _applied: Option<PluginConfig>,
     ) -> Self {
         let supported =
-            rate == 48000 && mode != ProcessMode::Offline && (1..=256).contains(&max_block);
-        let latency = if supported { TRANSPORT_DELAY as u32 } else { 0 };
+            rate == 48000 && mode != ProcessMode::Offline && transport_delay(max_block) != 0;
+        let latency = if supported { transport_delay(max_block) as u32 } else { 0 };
         let shared = Arc::new(Shared {
             core: AtomicPtr::new(std::ptr::null_mut()),
             stop: AtomicBool::new(false),
@@ -208,7 +217,7 @@ impl PluginRuntime {
             let mut attempt=supported && !cfg!(test);
             let mut previous=[0u64;6];
             let mut last_metrics=[[0u64;5];4];let mut reported=[0u64;4];let mut report_at=std::time::Instant::now();let mut signal_at=std::time::Instant::now();
-            if !supported{let reason=format!("Original only: requires 48 kHz realtime and host max block <=256; current rate={rate}, block={max_block}");*thread_status.lock().unwrap()=PluginStatus::new(reason.clone());*p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());*p.model_message.lock().unwrap()=reason.clone();p.diagnostics.event("UNSUPPORTED_HOST",&reason);}
+            if !supported{let reason=format!("Original only: requires 48 kHz realtime and host max block <=512; current rate={rate}, block={max_block}");*thread_status.lock().unwrap()=PluginStatus::new(reason.clone());*p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());*p.model_message.lock().unwrap()=reason.clone();p.diagnostics.event("UNSUPPORTED_HOST",&reason);}
             while !s.stop.load(Ordering::Acquire){
                 let requested=reload.swap(false,Ordering::AcqRel)|p.profile_reload_requested.swap(false,Ordering::AcqRel);
                 if supported && (attempt||requested){
@@ -217,7 +226,7 @@ impl PluginRuntime {
                         thread_loading.store(true,Ordering::Release);
                         *thread_status.lock().unwrap()=PluginStatus::new("Loading four original checkpoints");
                         *p.model_message.lock().unwrap()="Loading four original checkpoints".into();
-                        match Core::load(){
+                        match Core::load(max_block){
                             Ok(c)=>{
                                 let mut c=Box::new(c);
                                 s.delay.store(c.delay,Ordering::Release);
@@ -314,13 +323,13 @@ impl PluginRuntime {
             rate,
             mode,
             last_slot: 4,
-            dry: DryDelay::new(),
+            dry: DryDelay::new(latency as usize),
             supported,
             latency_samples: latency,
         }
     }
     pub fn reconfigure(&mut self, rate: u32, max_block: usize, mode: ProcessMode) -> bool {
-        if rate != self.rate || mode != self.mode || (max_block <= 256) != (self.mono.len() <= 256)
+        if rate != self.rate || mode != self.mode || transport_delay(max_block) != transport_delay(self.mono.len())
         {
             return false;
         }
@@ -363,7 +372,7 @@ impl PluginRuntime {
     }
     pub fn process_block(&mut self, channels: &mut [&mut [f32]]) {
         let slot = self.params.selected_voice();
-        if !self.converter_ready() || channels.iter().any(|c| c.len() > 256) {
+        if !self.converter_ready() || channels.iter().any(|c| c.len() > self.mono.len()) {
             self.prime_original(channels);
             return;
         }
@@ -386,7 +395,7 @@ impl PluginRuntime {
             self.params.active_voice.store(0, Ordering::Release);
             return;
         }
-        if channels.iter().any(|c| c.len() > 256) {
+        if channels.iter().any(|c| c.len() > self.mono.len()) {
             self.params.active_voice.store(0, Ordering::Release);
             unsafe {
                 let c = &*ptr;
@@ -436,8 +445,24 @@ impl PluginRuntime {
 mod tests {
     use super::*;
     #[test]
+    fn wave_link_512_transport_preserves_stereo() {
+        assert_eq!(transport_delay(512), 992);
+        assert_eq!(transport_delay(256), 736);
+        assert_eq!(transport_delay(513), 0);
+        let mut delay = DryDelay::new(transport_delay(512));
+        let mut left = [0.25; 2048];
+        let mut right = [-0.5; 2048];
+        for i in (0..2048).step_by(512) {
+            delay.apply(&mut [&mut left[i..i + 512], &mut right[i..i + 512]], true);
+        }
+        assert!(left[..992].iter().all(|&x| x == 0.));
+        assert!(right[..992].iter().all(|&x| x == 0.));
+        assert!(left[992..].iter().all(|&x| x == 0.25));
+        assert!(right[992..].iter().all(|&x| x == -0.5));
+    }
+    #[test]
     fn dry_delay_preserves_stereo_across_callbacks() {
-        let mut d = DryDelay::new();
+        let mut d = DryDelay::new(720);
         let mut left = vec![0.25; 1024];
         let mut right = vec![-0.5; 1024];
         for i in (0..1024).step_by(128) {
@@ -450,7 +475,7 @@ mod tests {
     }
     #[test]
     fn dry_delay_history_is_kept_while_converting() {
-        let mut d = DryDelay::new();
+        let mut d = DryDelay::new(720);
         let mut a = [0.75; 720];
         d.apply(&mut [&mut a], false);
         assert_eq!(a, [0.75; 720]);

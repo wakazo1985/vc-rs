@@ -328,7 +328,9 @@ jobs:
           namespace voicebank {
           constexpr int host_rate=48000,feature_rate=16000;
           constexpr size_t host_hop=480,feature_hop=160,history_frames=5120;
-          constexpr size_t internal_delay=720; // 15 ms scheduled transport; excludes resampler, SOLA and host/device
+          constexpr size_t internal_delay=720; // legacy CPU reference schedule
+          constexpr size_t maximum_delay=992;
+          constexpr size_t host_delay(size_t block) noexcept{return block==0||block>512?0:block<=256?736:992;}
           constexpr double compute_deadline_ms=1000.0*(internal_delay-host_hop)/host_rate;
           constexpr unsigned bypass_slot=4;
           constexpr size_t sola_overlap=96,sola_search=48,sola_window=host_hop+sola_overlap+sola_search;
@@ -384,13 +386,16 @@ jobs:
            OutputFrame pending_{};
            size_t input_fill_=0,pending_at_=host_hop;
            uint64_t cursor_=0,session_start_=0,epoch_=0;
-           std::array<float,internal_delay> dry_delay_{};
+           const size_t delay_;
+           std::array<float,maximum_delay> dry_delay_{};
            std::atomic<uint64_t> requested_epoch_{0};
            FallbackJoin fallback_join_;
            #ifdef _WIN32
            HANDLE event_=CreateEventW(nullptr,FALSE,FALSE,nullptr);
            #endif
            public:
+           explicit AudioBridge(size_t delay=internal_delay):delay_(delay){}
+           size_t delay()const noexcept{return delay_;}
            ~AudioBridge(){
            #ifdef _WIN32
             if(event_)CloseHandle(event_);
@@ -419,13 +424,13 @@ jobs:
              auto seq=cursor_++;
              if(input_fill_==0){building_.first=seq;building_.voice=selected.load(std::memory_order_acquire);building_.epoch=epoch_;}
              const float dry=std::isfinite(input[i])?input[i]:0.0f;
-             const float delayed=dry_delay_[seq%internal_delay];
-             dry_delay_[seq%internal_delay]=dry;
+             const float delayed=dry_delay_[seq%delay_];
+             dry_delay_[seq%delay_]=dry;
              building_.samples[input_fill_++]=dry;
              if(input_fill_==host_hop){if(!in_.push(building_))counts.input_overrun.fetch_add(1,std::memory_order_relaxed);else wake();input_fill_=0;}
              output[i]=0;
-             if(seq-session_start_<internal_delay)continue;
-             auto wanted=seq-internal_delay;
+             if(seq-session_start_<delay_)continue;
+             auto wanted=seq-delay_;
              bool emitted=false;
              while(true){
               if(pending_at_==host_hop){if(!out_.pop(pending_))break;pending_at_=0;}
@@ -620,6 +625,26 @@ jobs:
             size_t same=0;for(size_t k=0;k<256;++k){auto first=k*host_hop;same+=(first+host_hop-1)/b==(first+internal_delay)/b;}
             std::cout<<"HOST_BLOCK_GEOMETRY block="<<b<<" same_callback="<<same<<"/256\n";
             if(b<=256)assert(same==0);else assert(same>0);
+           }
+           // Wave Link uses 512-sample callbacks. Model asynchronous output as
+           // available only after the input callback has returned, including
+           // variable block sizes and a nonzero reset phase.
+           for(size_t bound:{128u,256u,512u}){
+            const auto delay=host_delay(bound);assert(delay>=host_hop+bound-1);
+            for(bool variable:{false,true}){
+             AudioBridge b(delay);std::vector<float> src(48000),dst(src.size());
+             for(size_t i=0;i<src.size();++i)src[i]=float(i+1)/src.size();
+             for(size_t pos=0,k=0;pos<src.size();++k){
+              size_t n=std::min(src.size()-pos,variable?1+(k*73)%bound:bound);
+              b.callback(src.data()+pos,dst.data()+pos,n);InputFrame in;
+              while(b.take(in)){OutputFrame o{};o.first=in.first;o.epoch=in.epoch;o.samples=in.samples;assert(b.submit(o));}
+              pos+=n;
+             }
+             for(size_t i=0;i<delay;++i)assert(dst[i]==0);
+             for(size_t i=delay;i<src.size();++i)assert(dst[i]==src[i-delay]);
+             assert(b.counts.underrun_samples==0&&b.counts.late_samples==0);
+             std::cout<<"HOST_ADAPTED_IDENTITY_PASS block="<<bound<<" delay="<<delay<<" variable="<<variable<<"\n";
+            }
            }
            AudioBridge selection;std::array<float,240> dry{},played{};
            selection.selected.store(2);selection.callback(dry.data(),played.data(),240);
@@ -1655,7 +1680,7 @@ jobs:
             if(!started||input.epoch!=epoch||input.first!=next){history.reset();envelope.reset();join.reset();sola.reset();previous=voicebank::bypass_slot;if(started&&input.epoch==epoch)bridge.counts.discontinuities.fetch_add(1,std::memory_order_relaxed);}
             started=true;epoch=input.epoch;next=input.first+voicebank::host_hop;
             auto& window=history.append(input);
-            if(bridge.published_cursor.load(std::memory_order_acquire)>input.first+voicebank::internal_delay){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
+            if(bridge.published_cursor.load(std::memory_order_acquire)>input.first+bridge.delay()){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
             auto work_start=Clock::now();
             unsigned id=input.voice;
             if(id>voicebank::bypass_slot){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
@@ -1675,8 +1700,8 @@ jobs:
              join.run(id,out.samples);previous=id;
              for(float v:out.samples)require(std::isfinite(v),"invalid output");
              auto elapsed=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-work_start).count());
-             bool late=bridge.published_cursor.load(std::memory_order_acquire)>out.first+voicebank::internal_delay;
-             if(id<4)bridge.metrics[id].record(elapsed,late||elapsed>5000,changed);
+             bool late=bridge.published_cursor.load(std::memory_order_acquire)>out.first+bridge.delay();
+             if(id<4)bridge.metrics[id].record(elapsed,late||elapsed>uint64_t(1000000*(bridge.delay()-voicebank::host_hop)/voicebank::host_rate),changed);
              if(late)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);
              else bridge.submit(out);
             }catch(const std::exception& e){
@@ -1699,7 +1724,7 @@ jobs:
            std::unique_ptr<NativeAudioWorker> worker;
            std::atomic<bool> running{false};
            std::thread thread;
-           explicit VoicebankEngine(const std::filesystem::path& root){
+           explicit VoicebankEngine(const std::filesystem::path& root,size_t delay=voicebank::maximum_delay):bridge(delay){
             auto paths=verify_original_layout(root);
             at::NoGradGuard guard;c10::cuda::CUDAGuard dg(dev);
             for(size_t i=0;i<4;++i)models[i]=std::make_unique<Model>(presets[i],root,false,paths.pth[i],paths.index[i]);
@@ -1745,6 +1770,11 @@ jobs:
            try{return path?new VoicebankEngine(std::filesystem::u8path(path)):nullptr;}
            catch(const std::exception& e){if(err&&cap){std::strncpy(err,e.what(),cap-1);err[cap-1]=0;}return nullptr;}
           }
+          VB_EXPORT void* voicebank_create_for_host(const char* path,unsigned max_block,char* err,size_t cap) noexcept {
+           try{auto delay=voicebank::host_delay(max_block);require(path&&delay,"Unsupported host block size");return new VoicebankEngine(std::filesystem::u8path(path),delay);}
+           catch(const std::exception& e){if(err&&cap){std::strncpy(err,e.what(),cap-1);err[cap-1]=0;}return nullptr;}
+          }
+          VB_EXPORT unsigned voicebank_scheduled_delay_for_host(unsigned max_block) noexcept{return unsigned(voicebank::host_delay(max_block));}
           VB_EXPORT void voicebank_destroy(void* p) noexcept{delete static_cast<VoicebankEngine*>(p);}
           VB_EXPORT bool voicebank_select(void* p,unsigned slot) noexcept{
            if(!p||slot>voicebank::bypass_slot)return false;static_cast<VoicebankEngine*>(p)->bridge.selected.store(slot,std::memory_order_release);return true;
@@ -1765,7 +1795,7 @@ jobs:
             if(!p||slot>=4||!out||n<5)return false;auto& m=static_cast<VoicebankEngine*>(p)->bridge.metrics[slot];
             out[0]=m.frames.load(std::memory_order_acquire);out[1]=m.last_us;out[2]=m.max_us;out[3]=m.deadline_misses;out[4]=m.last_switch_us;return true;
            }
-          VB_EXPORT unsigned voicebank_scheduled_delay_samples() noexcept{return voicebank::internal_delay;}
+          VB_EXPORT unsigned voicebank_scheduled_delay_samples() noexcept{return voicebank::maximum_delay;}
           #endif
           #endif
           #ifndef VOICEBANK_RUNTIME
@@ -1837,8 +1867,8 @@ jobs:
             "sample_rate_hz":48000,
             "max_total_latency_samples_at_48k":960,
             "processing_hop_candidates_ms":[10],
-            "transport_schedule_ms":15,
-            "compute_deadline_ms":5,
+            "transport_schedule_ms":{"host_max_256":15.333333,"host_max_512":20.666667},
+            "compute_deadline_ms":{"host_max_256":5.333333,"host_max_512":10.666667},
             "additional_alignment_delay_ms":"2-3 ms SOLA + resampling + host and device; must measure",
             "note":"Official RVC feature/pitch geometry must be preserved or independently validated; 5ms is host callback candidate, not proven neural hop.",
             "original_files_only":true,
