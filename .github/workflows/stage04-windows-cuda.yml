@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 90
     concurrency:
       group: voicebank-windows-${{ github.ref }}
-      cancel-in-progress: false
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
