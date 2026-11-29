@@ -327,18 +327,21 @@ jobs:
           #endif
           namespace voicebank {
           constexpr int host_rate=48000,feature_rate=16000;
-          constexpr size_t host_hop=480,feature_hop=160,history_frames=5120;
-          constexpr size_t internal_delay=720; // legacy CPU reference schedule
-          constexpr size_t maximum_delay=992;
-          constexpr size_t host_delay(size_t block) noexcept{return block==0||block>512?0:block<=256?736:992;}
-          constexpr double compute_deadline_ms=1000.0*(internal_delay-host_hop)/host_rate;
+          constexpr size_t host_hop=960,feature_hop=320,history_frames=5120;
+          // Stability candidate: 20 ms inference cadence, 50 ms transport.
+          // Not the 20 ms end-to-end acceptance target. A 512-sample host
+          // leaves at least 19.35 ms from frame closure to the output callback.
+          constexpr size_t internal_delay=2400;
+          constexpr size_t maximum_delay=internal_delay;
+          constexpr size_t host_delay(size_t block) noexcept{return block==0||block>512?0:internal_delay;}
+          constexpr double compute_deadline_ms=1000.0*host_hop/host_rate;
           constexpr unsigned bypass_slot=4;
           constexpr size_t sola_overlap=96,sola_search=48,sola_window=host_hop+sola_overlap+sola_search;
           constexpr float pi=3.14159265358979323846f;
           static_assert(std::atomic<uint64_t>::is_always_lock_free);
           static_assert(std::atomic<unsigned>::is_always_lock_free);
-          struct InputFrame {uint64_t first;std::array<float,host_hop> samples;unsigned voice=bypass_slot;uint64_t epoch=0;};
-          struct OutputFrame {uint64_t first;std::array<float,host_hop> samples;uint64_t epoch=0;unsigned voice=bypass_slot;};
+          struct InputFrame {uint64_t first;std::array<float,host_hop> samples;unsigned voice=bypass_slot;uint64_t epoch=0,selection=0;};
+          struct OutputFrame {uint64_t first;std::array<float,host_hop> samples;uint64_t epoch=0,selection=0;unsigned voice=bypass_slot;};
           template<class T,size_t N> struct Spsc {
            static_assert((N&(N-1))==0&&N>0);
            static_assert(std::is_trivially_copyable_v<T>);
@@ -385,7 +388,8 @@ jobs:
            InputFrame building_{};
            OutputFrame pending_{};
            size_t input_fill_=0,pending_at_=host_hop;
-           uint64_t cursor_=0,session_start_=0,epoch_=0;
+           uint64_t cursor_=0,session_start_=0,epoch_=0,selection_=0;
+           unsigned last_requested_voice_=bypass_slot;
            const size_t delay_;
            std::array<float,maximum_delay> dry_delay_{};
            std::atomic<uint64_t> requested_epoch_{0};
@@ -414,24 +418,31 @@ jobs:
            }
            std::array<VoiceMetrics,4> metrics;
            Counters counts;
-           std::atomic<uint64_t> published_cursor{0};
+           std::atomic<uint64_t> published_cursor{0},published_selection{0};
            std::atomic<unsigned> selected{bypass_slot},audible{bypass_slot};
            void request_reset()noexcept{requested_epoch_.fetch_add(1,std::memory_order_release);wake();}
            void callback(const float* input,float* output,size_t n) noexcept {
             auto requested=requested_epoch_.load(std::memory_order_acquire);
             if(requested!=epoch_){epoch_=requested;session_start_=cursor_;input_fill_=0;pending_at_=host_hop;dry_delay_.fill(0);fallback_join_.reset();}
             const unsigned requested_voice=selected.load(std::memory_order_acquire);
+            // Publish the entire callback horizon, not just an intermediate
+            // cursor. A result arriving after its callback begins is late.
+            published_cursor.store(cursor_+n,std::memory_order_release);
+            if(requested_voice!=last_requested_voice_){
+             last_requested_voice_=requested_voice;++selection_;
+             published_selection.store(selection_,std::memory_order_release);
+             if(input_fill_){building_.voice=requested_voice;building_.selection=selection_;}
+            }
             unsigned last_audible=bypass_slot;
             for(size_t i=0;i<n;++i){
              last_audible=bypass_slot;
              auto seq=cursor_++;
-             if(input_fill_==0){building_.first=seq;building_.voice=requested_voice;building_.epoch=epoch_;}
+             if(input_fill_==0){building_.first=seq;building_.voice=requested_voice;building_.epoch=epoch_;building_.selection=selection_;}
              const float dry=std::isfinite(input[i])?input[i]:0.0f;
              const float delayed=dry_delay_[seq%delay_];
              dry_delay_[seq%delay_]=dry;
              building_.samples[input_fill_++]=dry;
              if(input_fill_==host_hop){
-              published_cursor.store(cursor_,std::memory_order_release);
               if(!in_.push(building_))counts.input_overrun.fetch_add(1,std::memory_order_relaxed);else wake();input_fill_=0;
              }
              output[i]=0;
@@ -440,7 +451,7 @@ jobs:
              bool emitted=false;
              while(true){
               if(pending_at_==host_hop){if(!out_.pop(pending_))break;pending_at_=0;}
-              if(pending_.epoch!=epoch_){pending_at_=host_hop;continue;}
+              if(pending_.epoch!=epoch_||pending_.selection!=selection_){pending_at_=host_hop;continue;}
               uint64_t available=pending_.first+pending_at_;
               if(available<wanted){
                auto skip=host_hop-pending_at_;
@@ -463,7 +474,7 @@ jobs:
            }
            bool take(InputFrame& frame) noexcept{while(in_.pop(frame)){if(frame.epoch==requested_epoch_.load(std::memory_order_acquire))return true;}return false;}
            bool submit(const OutputFrame& frame) noexcept {
-            if(frame.epoch!=requested_epoch_.load(std::memory_order_acquire))return false;
+            if(frame.epoch!=requested_epoch_.load(std::memory_order_acquire)||frame.selection!=published_selection.load(std::memory_order_acquire))return false;
             if(!out_.push(frame)){counts.output_overrun.fetch_add(1,std::memory_order_relaxed);return false;}return true;
            }
           };
@@ -544,10 +555,10 @@ jobs:
             std::copy_n(in.begin()+best+host_hop,sola_overlap,previous_.begin());valid_=true;
            }
           };
-          // Causal approximation of the upstream RMS mix using four complete 10 ms hops.
+          // Causal approximation of the upstream RMS mix using two complete 20 ms hops.
           // This is not a centered offline window; no lookahead is added.
           class RealtimeEnvelope {
-           static constexpr size_t hops=4;
+           static constexpr size_t hops=2;
            std::array<double,hops> source_energy_{},output_energy_{};
            size_t head_=0,count_=0;
            double previous_gain_=1.0;
@@ -590,58 +601,44 @@ jobs:
           #include <vector>
           using namespace voicebank;
           int main(){
-           AudioBridge q;std::vector<float> data(48000),out(48000);for(size_t i=0;i<data.size();++i)data[i]=float(i+1)/data.size();
-           for(size_t i=0;i<data.size();i+=240){q.callback(data.data()+i,out.data()+i,240);InputFrame in;while(q.take(in)){OutputFrame o;o.first=in.first;o.samples=in.samples;assert(q.submit(o));}}
+           AudioBridge q;std::vector<float> data(48000),out(48000);
+           for(size_t i=0;i<data.size();++i)data[i]=float(i+1)/data.size();
+           auto pump=[](AudioBridge& bridge){InputFrame in;while(bridge.take(in)){OutputFrame o{};o.first=in.first;o.samples=in.samples;o.voice=in.voice;o.epoch=in.epoch;o.selection=in.selection;bridge.submit(o);}};
+           for(size_t i=0;i<data.size();i+=240){q.callback(data.data()+i,out.data()+i,240);pump(q);}
            for(size_t i=0;i<internal_delay;++i)assert(out[i]==0);
            for(size_t i=internal_delay;i<data.size();++i)assert(out[i]==data[i-internal_delay]);
-           std::cout<<"IDENTITY_DELAY samples="<<internal_delay<<" ms="<<1000.*internal_delay/host_rate<<" underrun="<<q.counts.underrun_samples<<" late="<<q.counts.late_samples<<"\n";
            assert(q.counts.underrun_samples==0&&q.counts.late_samples==0);
-           AudioBridge slow;slow.selected.store(0);for(size_t i=0;i<4800;i+=240){slow.callback(data.data()+i,out.data()+i,240);InputFrame in;while(slow.take(in)){if(in.first==0)continue;OutputFrame o;o.first=in.first;o.samples=in.samples;o.voice=in.voice;slow.submit(o);}}
-           std::cout<<"MISSED_BLOCK underrun="<<slow.counts.underrun_samples<<" expected=480\n";assert(slow.counts.underrun_samples==480);
+           // Missing chunks must not be replayed late.
+           AudioBridge slow;slow.selected.store(0);
+           for(size_t i=0;i<9600;i+=240){slow.callback(data.data()+i,out.data()+i,240);InputFrame in;while(slow.take(in)){if(in.first==0)continue;OutputFrame o{};o.first=in.first;o.samples=in.samples;o.voice=in.voice;o.epoch=in.epoch;o.selection=in.selection;assert(slow.submit(o));}}
+           assert(slow.counts.underrun_samples==host_hop);
            for(size_t i=internal_delay;i<internal_delay+host_hop;++i)assert(out[i]==data[i-internal_delay]);
            std::cout<<"MISSED_BLOCK_DRY_FALLBACK_PASS\n";
-           Decimator3 d;std::array<float,480> x;std::array<float,160> y;double pass=0,stop=0;for(int freq:{1000,12000}){d.reset();double sum=0;for(int block=0;block<20;++block){for(int i=0;i<480;++i)x[i]=std::sin(2*pi*freq*(block*480+i)/48000);d.run(x,y);if(block>0)for(auto v:y)sum+=v*v;}double rms=std::sqrt(sum/(19*160));if(freq==1000)pass=rms;else stop=rms;}
-           std::cout<<"DECIMATOR pass_rms="<<pass<<" stop_rms="<<stop<<"\n";assert(pass>.68&&pass<.73&&stop<.002);
-           TailResampler r;std::array<float,1200> w;std::array<float,480> v;for(size_t i=0;i<w.size();++i)w[i]=std::sin(2*pi*1000*i/40000);assert(r.run(w.data(),w.size(),40000,v));double err=0;for(size_t i=0;i<v.size();++i){double ref=std::sin(2*pi*1000*(784+i*5./6)/40000);err+=(v[i]-ref)*(v[i]-ref);}err=std::sqrt(err/v.size());std::cout<<"RESAMPLE_40_TO_48 rms_error="<<err<<"\n";assert(err<.002);
+           Decimator3 d;std::array<float,host_hop> x;std::array<float,feature_hop> y;double pass=0,stop=0;
+           for(int freq:{1000,12000}){d.reset();double sum=0;for(int block=0;block<20;++block){for(size_t i=0;i<x.size();++i)x[i]=std::sin(2*pi*freq*(block*x.size()+i)/48000);d.run(x,y);if(block>0)for(auto v:y)sum+=v*v;}double rms=std::sqrt(sum/(19*y.size()));if(freq==1000)pass=rms;else stop=rms;}
+           assert(pass>.68&&pass<.73&&stop<.002);
+           TailResampler r;std::array<float,2400> w;std::array<float,host_hop> v;
+           for(size_t i=0;i<w.size();++i)w[i]=std::sin(2*pi*1000*i/40000);assert(r.run(w.data(),w.size(),40000,v));
+           double err=0;for(size_t i=0;i<v.size();++i){double ref=std::sin(2*pi*1000*(w.size()-(v.size()*5+5)/6-16+i*5./6)/40000);err+=(v[i]-ref)*(v[i]-ref);}assert(std::sqrt(err/v.size())<.002);
            SharedHistory hist;InputFrame a{};a.samples.fill(.25);auto& h=hist.append(a);assert(h.back()>.24&&h.back()<.26);
            std::array<float,sola_window> rs{},ry{};rs.fill(.2f);ry.fill(.1f);
            RealtimeEnvelope rms;rms.run(rs,ry,.25f);
-           for(float v:ry)assert(std::abs(v-.1f*std::pow(2.f,.75f))<1e-6);
+           for(float z:ry)assert(std::abs(z-.1f*std::pow(2.f,.75f))<1e-6);
            auto unchanged=ry;rms.run(rs,ry,1.f);assert(unchanged==ry);
-           rms.reset();rs.fill(0);rms.run(rs,ry,.25f);for(float v:ry)assert(v==0);
-           rms.reset();rs.fill(.2f);for(int i=0;i<4;++i){ry.fill(.1f);rms.run(rs,ry,.25f);}
+           rms.reset();rs.fill(0);rms.run(rs,ry,.25f);for(float z:ry)assert(z==0);
+           rms.reset();rs.fill(.2f);for(int i=0;i<2;++i){ry.fill(.1f);rms.run(rs,ry,.25f);}
            rs.fill(.4f);ry.fill(.1f);rms.run(rs,ry,.25f);
-           double expected=.1*std::pow(std::sqrt((3*.2*.2+.4*.4)/4)/.1,.75);
-           assert(std::abs(ry.back()-expected)<1e-6);
-           std::cout<<"REALTIME_RMS_PASS causal_40ms_history 10ms_hop\n";
-           AudioBridge reset_test;std::array<float,480> old_in{},new_in{},play{};old_in.fill(.25f);new_in.fill(.75f);
-           reset_test.callback(old_in.data(),play.data(),480);
+           double expected=.1*std::pow(std::sqrt((.2*.2+.4*.4)/2)/.1,.75);assert(std::abs(ry.back()-expected)<1e-6);
+           AudioBridge reset_test;std::array<float,host_hop> old_in{},new_in{},play{};old_in.fill(.25f);new_in.fill(.75f);
+           reset_test.callback(old_in.data(),play.data(),host_hop);
            InputFrame old_frame;assert(reset_test.take(old_frame));
-           reset_test.request_reset();OutputFrame stale{};stale.first=old_frame.first;stale.epoch=old_frame.epoch;stale.samples=old_frame.samples;
-           assert(!reset_test.submit(stale));
-           reset_test.callback(new_in.data(),play.data(),480);
-           InputFrame fresh;assert(reset_test.take(fresh)&&fresh.epoch!=old_frame.epoch&&fresh.samples[0]==.75f);
-           OutputFrame ready{};ready.first=fresh.first;ready.epoch=fresh.epoch;ready.samples=fresh.samples;assert(reset_test.submit(ready));
-           reset_test.callback(new_in.data(),play.data(),480);
-           for(size_t i=0;i<240;++i)assert(play[i]==0);
-           for(size_t i=240;i<480;++i)assert(play[i]==.75f);
-           std::cout<<"RESET_EPOCH_PASS stale_block_rejected\n";
-           FallbackJoin fj;assert(fj.run(.5f,true)==.5f);assert(fj.run(-.5f,false)==.5f);
-           float joined=0;for(unsigned i=1;i<48;++i)joined=fj.run(-.5f,false);assert(joined==-.5f);
+           reset_test.request_reset();OutputFrame stale{};stale.first=old_frame.first;stale.epoch=old_frame.epoch;stale.samples=old_frame.samples;assert(!reset_test.submit(stale));
+           for(size_t i=0;i<4;++i){reset_test.callback(new_in.data(),play.data(),host_hop);pump(reset_test);if(i==3)for(float z:play)assert(z==.75f);}
+           FallbackJoin fj;assert(fj.run(.5f,0)==.5f);assert(fj.run(-.5f,bypass_slot)==.5f);
+           float joined=0;for(unsigned i=1;i<48;++i)joined=fj.run(-.5f,bypass_slot);assert(joined==-.5f);
            VoiceMetrics metric;metric.record(3000,false,true);metric.record(6000,true,false);
            assert(metric.frames==2&&metric.last_us==6000&&metric.max_us==6000&&metric.deadline_misses==1&&metric.last_switch_us==3000);
-           std::cout<<"FALLBACK_JOIN_AND_METRICS_PASS\n";
-           static_assert(compute_deadline_ms==5.0);
-           // A callback cannot wait for an asynchronous GPU result. Validate
-           // the configured block bound against the frame submission deadline.
-           for(size_t b:{128u,256u,512u,1024u}){
-            size_t same=0;for(size_t k=0;k<256;++k){auto first=k*host_hop;same+=(first+host_hop-1)/b==(first+internal_delay)/b;}
-            std::cout<<"HOST_BLOCK_GEOMETRY block="<<b<<" same_callback="<<same<<"/256\n";
-            if(b<=256)assert(same==0);else assert(same>0);
-           }
-           // Wave Link uses 512-sample callbacks. Model asynchronous output as
-           // available only after the input callback has returned, including
-           // variable block sizes and a nonzero reset phase.
+           static_assert(compute_deadline_ms==20.0);
            for(size_t bound:{128u,256u,512u}){
             const auto delay=host_delay(bound);assert(delay>=host_hop+bound-1);
             for(bool variable:{false,true}){
@@ -649,31 +646,27 @@ jobs:
              for(size_t i=0;i<src.size();++i)src[i]=float(i+1)/src.size();
              for(size_t pos=0,k=0;pos<src.size();++k){
               size_t n=std::min(src.size()-pos,variable?1+(k*73)%bound:bound);
-              b.callback(src.data()+pos,dst.data()+pos,n);InputFrame in;
-              while(b.take(in)){OutputFrame o{};o.first=in.first;o.epoch=in.epoch;o.samples=in.samples;assert(b.submit(o));}
-              pos+=n;
+              b.callback(src.data()+pos,dst.data()+pos,n);pump(b);pos+=n;
              }
              for(size_t i=0;i<delay;++i)assert(dst[i]==0);
              for(size_t i=delay;i<src.size();++i)assert(dst[i]==src[i-delay]);
              assert(b.counts.underrun_samples==0&&b.counts.late_samples==0);
-             std::cout<<"HOST_ADAPTED_IDENTITY_PASS block="<<bound<<" delay="<<delay<<" variable="<<variable<<"\n";
             }
            }
+           // A -> B -> A must never reuse the old A generation.
            AudioBridge selection;std::array<float,240> dry{},played{};
-           selection.selected.store(2);selection.callback(dry.data(),played.data(),240);
-           selection.selected.store(bypass_slot);selection.callback(dry.data(),played.data(),240);
+           selection.selected.store(2);for(int i=0;i<4;++i)selection.callback(dry.data(),played.data(),dry.size());
            InputFrame selected;assert(selection.take(selected)&&selected.voice==2);
-           selection.callback(dry.data(),played.data(),240);selection.callback(dry.data(),played.data(),240);
-           assert(selection.take(selected)&&selected.voice==bypass_slot);
+           OutputFrame old_a{};old_a.first=selected.first;old_a.epoch=selected.epoch;old_a.selection=selected.selection;old_a.voice=selected.voice;
+           selection.selected.store(1);selection.callback(dry.data(),played.data(),dry.size());
+           selection.selected.store(2);for(int i=0;i<3;++i)selection.callback(dry.data(),played.data(),dry.size());
+           assert(!selection.submit(old_a));assert(selection.take(selected)&&selected.voice==2&&selected.selection!=old_a.selection);
            CausalSola sola;std::array<float,sola_window> first{},second{};
            for(size_t i=0;i<first.size();++i)first[i]=std::sin(.073*i)+.2f*std::cos(.19*i);
            sola.run(first,v);assert(sola.offset==sola_search);
-           // Previous predicted overlap begins at search+hop. Shift the second
-           // candidate so its corresponding overlap begins at offset 17.
            for(size_t i=0;i<second.size();++i){double t=double(i)+sola_search+host_hop-17;second[i]=std::sin(.073*t)+.2f*std::cos(.19*t);}
            sola.run(second,v);assert(sola.offset==17);
            assert(std::abs(v[0]-first[sola_search+host_hop])<1e-6);
-           std::cout<<"SOLA_ALIGNMENT offset="<<sola.offset<<" expected=17; COMPUTE_DEADLINE_MS="<<compute_deadline_ms<<"\n";
            std::cout<<"RT_INFRA_PASS (identity scheduling, selection, resampling, SOLA alignment only; no neural or device latency measured)\n";
           }
           EOF
@@ -1552,7 +1545,7 @@ jobs:
            std::unique_ptr<at::cuda::CUDAGraph> front,back,combined;
            bool indexed,cpu_indexed=false,fp16=false,eager=false;
            std::string execution_note;
-           static constexpr int64_t window=5120,hop=160,tail=3;
+           static constexpr int64_t window=voicebank::history_frames,hop=voicebank::feature_hop,tail=hop/160+2;
            void make_front(){
              auto pitch_input=input;
              if(std::string(model.preset->name)=="F6"){
@@ -1566,7 +1559,8 @@ jobs:
              // and shifts the persistent 100 Hz cache, replacing pitch[3:-1].
              auto raw=rmvpe.decode(rmvpe.hidden(rmvpe.mel(pitch_input.slice(-1,160,window))));
              if(std::string(model.preset->name)!="F6")raw=NeuralPipeline::interpolate_f0(raw);
-             auto shifted=at::cat({pitch_cache.slice(0,1),at::zeros({1},pitch_cache.options())});
+             constexpr int64_t shift=hop/160;
+             auto shifted=at::cat({pitch_cache.slice(0,shift),at::zeros({shift},pitch_cache.options())});
              auto recent=raw.slice(0,3,raw.numel()-1);
              pitch_cache.copy_(shifted);
              pitch_cache.slice(0,pitch_cache.numel()-recent.numel()).copy_(recent);
@@ -1713,23 +1707,23 @@ jobs:
            for(size_t i=0;i<4;++i)voices[i]=std::make_unique<GpuVoice>(*bank[i],i==0?applio:hubert,rmvpe,dev,stream);
            auto source=fixture("rmvpe.input.f32",{1,5120});auto src=source.data_ptr<float>();
            std::array<float,5120> shared{};
-           auto append=[&](const float* next){std::move(shared.begin()+160,shared.end(),shared.begin());std::copy_n(next,160,shared.end()-160);};
+           auto append=[&](const float* next){constexpr auto hop=voicebank::feature_hop;std::move(shared.begin()+hop,shared.end(),shared.begin());std::copy_n(next,hop,shared.end()-hop);};
            std::array<std::vector<double>,4> times;for(auto& v:times)v.reserve(300);
            std::array<int,4> misses{};
            // Cycle all voices through the same input. No model load or graph capture in loop.
            for(int n=0;n<1200;++n){
             int i=(n/300)%4;
-            append(src+(n%32)*160);auto t=Clock::now();auto& out=voices[i]->run_window(shared.data(),n%300==0);double d=ms(t);
+            append(src+(n%(5120/voicebank::feature_hop))*voicebank::feature_hop);auto t=Clock::now();auto& out=voices[i]->run_window(shared.data(),n%300==0);double d=ms(t);
             times[i].push_back(d);misses[i]+=(d>voicebank::compute_deadline_ms);
             require(at::isfinite(out).all().item<bool>(),"GPU waveform nonfinite");
            }
            for(int i=0;i<4;++i){
             auto& ts=times[i];std::sort(ts.begin(),ts.end());
-            std::cout<<"CUDA_FIXED_WINDOW "<<bank[i]->preset->name<<" hop_ms=10 deadline_ms="<<voicebank::compute_deadline_ms<<" p50_ms="<<ts[149]<<" p99_ms="<<ts[296]<<" max_ms="<<ts.back()<<" deadline_misses="<<misses[i]<<" total_audio_latency=NOT_MEASURED"<<std::endl;
+            std::cout<<"CUDA_FIXED_WINDOW "<<bank[i]->preset->name<<" hop_ms=20 deadline_ms="<<voicebank::compute_deadline_ms<<" p50_ms="<<ts[149]<<" p99_ms="<<ts[296]<<" max_ms="<<ts.back()<<" deadline_misses="<<misses[i]<<" total_audio_latency=NOT_MEASURED"<<std::endl;
            }
            // Random access switches over preloaded models and a shared input history.
            // Treat this as switch compute time, not audio continuity or device latency.
-           for(int i=0;i<32;++i){append(src+(i%32)*160);auto t=Clock::now();auto& out=voices[i%4]->run_window(shared.data(),true);require(at::isfinite(out).all().item<bool>(),"switch waveform");std::cout<<"CUDA_SWITCH "<<bank[i%4]->preset->name<<" compute_ms="<<ms(t)<<std::endl;}
+           for(int i=0;i<32;++i){append(src+(i%(5120/voicebank::feature_hop))*voicebank::feature_hop);auto t=Clock::now();auto& out=voices[i%4]->run_window(shared.data(),true);require(at::isfinite(out).all().item<bool>(),"switch waveform");std::cout<<"CUDA_SWITCH "<<bank[i%4]->preset->name<<" compute_ms="<<ms(t)<<std::endl;}
           }
           // Integration point for the host's worker thread. The callback uses only
           // AudioBridge; this method must never run on the audio thread.
@@ -1742,7 +1736,7 @@ jobs:
            voicebank::CausalSola sola;
            bool pitch_reset=true;
            std::array<float,voicebank::sola_window> candidate{},source_tail{};
-           uint64_t next=0,epoch=0;bool started=false;unsigned previous=4;
+           uint64_t next=0,epoch=0,previous_selection=0;bool started=false;unsigned previous=4;
            std::mutex error_mutex;
            std::array<std::string,4> errors;
            std::array<uint64_t,4> error_counts{};
@@ -1757,8 +1751,8 @@ jobs:
             auto& window=history.append(input);
             auto work_start=Clock::now();
             unsigned id=input.voice;
-            if(id<4&&id!=bridge.selected.load(std::memory_order_acquire)){pitch_reset=true;return true;}
-            if(bridge.published_cursor.load(std::memory_order_acquire)>=input.first+bridge.delay()){
+            if(input.selection!=bridge.published_selection.load(std::memory_order_acquire)){pitch_reset=true;return true;}
+            if(bridge.published_cursor.load(std::memory_order_acquire)>input.first+bridge.delay()){
              if(id<4){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);bridge.metrics[id].record(0,true,false);}
              pitch_reset=true;sola.reset();envelope.reset();
              return true;
@@ -1768,8 +1762,8 @@ jobs:
             const char* stage="dispatch";
             try{
              at::NoGradGuard guard;
-             voicebank::OutputFrame out{};out.first=input.first;out.epoch=input.epoch;out.voice=id;
-             bool changed=previous!=id;
+             voicebank::OutputFrame out{};out.first=input.first;out.epoch=input.epoch;out.selection=input.selection;out.voice=id;
+             bool changed=previous!=id||previous_selection!=input.selection;
              if(changed){envelope.reset();sola.reset();pitch_reset=true;}
              if(id==voicebank::bypass_slot){out.samples=input.samples;pitch_reset=true;}
              else if(std::all_of(window.begin(),window.end(),[](float v){return std::abs(v)<=1e-6f;})){
@@ -1788,11 +1782,11 @@ jobs:
               sola.run(candidate,out.samples);
              }
              stage="output validation";
-             previous=id;
+             previous=id;previous_selection=input.selection;
              for(float v:out.samples)require(std::isfinite(v),"invalid output");
              auto elapsed=uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-work_start).count());
-             bool late=bridge.published_cursor.load(std::memory_order_acquire)>=out.first+bridge.delay();
-             if(id<4)bridge.metrics[id].record(elapsed,late||elapsed>uint64_t(1000000*(bridge.delay()-voicebank::host_hop)/voicebank::host_rate),changed);
+             bool late=bridge.published_cursor.load(std::memory_order_acquire)>out.first+bridge.delay();
+             if(id<4)bridge.metrics[id].record(elapsed,late||elapsed>uint64_t(1000000*voicebank::host_hop/voicebank::host_rate),changed);
              if(late){if(id<4)bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);pitch_reset=true;sola.reset();envelope.reset();}
              else bridge.submit(out);
             }catch(const std::exception& e){
@@ -2015,9 +2009,9 @@ jobs:
             "measurement_scope":"microphone input to audible output including host, queue, GPU and device buffering",
             "sample_rate_hz":48000,
             "max_total_latency_samples_at_48k":960,
-            "processing_hop_candidates_ms":[10],
-            "transport_schedule_ms":{"host_max_256":15.333333,"host_max_512":20.666667},
-            "compute_deadline_ms":{"host_max_256":5.333333,"host_max_512":10.666667},
+            "processing_hop_candidates_ms":[20],
+            "transport_schedule_ms":{"host_max_256":50,"host_max_512":50},
+            "compute_deadline_ms":{"steady_state":20,"worst_case_host_512":19.35},
             "additional_alignment_delay_ms":"2-3 ms SOLA + resampling + host and device; must measure",
             "note":"Official RVC feature/pitch geometry must be preserved or independently validated; 5ms is host callback candidate, not proven neural hop.",
             "original_files_only":true,

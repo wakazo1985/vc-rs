@@ -134,7 +134,7 @@ impl SignalMetrics {
 // Independent reference FIFO for exact dry-output verification. Never changes audio.
 #[cfg(feature = "native-voicebank")]
 pub(crate) struct DryAudit {
-    history: [[f32; 992]; 2],
+    history: [[f32; 2400]; 2],
     expected: [[f32; 512]; 2],
     cursor: usize,
     delay: usize,
@@ -145,7 +145,7 @@ pub(crate) struct DryAudit {
 impl Default for DryAudit {
     fn default() -> Self {
         Self {
-            history: [[0.; 992]; 2],
+            history: [[0.; 2400]; 2],
             expected: [[0.; 512]; 2],
             cursor: 0,
             delay: 0,
@@ -161,7 +161,7 @@ impl DryAudit {
             *self = Self::default();
             self.delay = delay;
         }
-        self.valid = delay <= 992
+        self.valid = delay <= 2400
             && !channels.is_empty()
             && channels.len() <= 2
             && channels
