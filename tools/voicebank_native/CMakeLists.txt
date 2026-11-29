@@ -1,8 +1,0 @@
-cmake_minimum_required(VERSION 3.18)
-project(voicebank_diagnostics LANGUAGES CXX)
-add_executable(VoiceBank_Diagnostic diagnostic.cpp)
-target_compile_features(VoiceBank_Diagnostic PRIVATE cxx_std_17)
-if(WIN32)
-  target_compile_definitions(VoiceBank_Diagnostic PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-  target_link_libraries(VoiceBank_Diagnostic PRIVATE winmm)
-endif()

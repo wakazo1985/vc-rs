@@ -1,0 +1,98 @@
+name: Read-only RVC source audit
+on:
+  push:
+    branches: [audit/rvc-source-comparison-20261130]
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5516b26048af75bc65e0e2220143b86f7c387b73
+          path: voicebank-git
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Acquire and verify every tracked blob at fixed commits
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_LFS_SKIP_SMUDGE=1
+          python - <<'PY'
+          import subprocess, pathlib, hashlib, json, ast, collections, os
+          root=pathlib.Path("audit")
+          root.mkdir()
+          repos=[
+              ("rvc-official","RVC-Project/Retrieval-based-Voice-Conversion-WebUI","81eed5e8f68b6bed1789f682fe78cdd324495afc"),
+              ("rvc-realtime-gui","niel-blue/RVC-Realtime-GUI","3c9afcc136235938360a43402f106440e40cb339"),
+              ("w-okada","w-okada/voice-changer","7e2ce5c4800010bbc7604968bd29b802534fac05"),
+              ("applio","IAHispano/Applio","b04a24baec709cbfac1e4bb9e960dde730906b62"),
+              ("meloie","sstina/meloie","8065a4088a1d102c004e3b3fc3ed5aee55a7b18e"),
+              ("voicebank","wakazo1985/vc-rs","5516b26048af75bc65e0e2220143b86f7c387b73")]
+          def git(d,*args):
+              return subprocess.check_output(["git","-C",str(d),*args])
+          manifest=[]; funcs=[]; failures=[]
+          for name,repo,sha in repos:
+              d=pathlib.Path("voicebank-git" if name=="voicebank" else "git-"+name)
+              if name!="voicebank":
+                  d.mkdir()
+                  git(d,"init","-q")
+                  git(d,"remote","add","origin","https://github.com/"+repo+".git")
+                  git(d,"fetch","--depth=1","origin",sha)
+                  git(d,"checkout","--detach","FETCH_HEAD")
+              assert git(d,"rev-parse","HEAD").decode().strip()==sha
+              entries=git(d,"ls-tree","-r","-z",sha).split(b"\0")
+              blobs=[]; submodules=[]
+              for entry in entries:
+                  if not entry: continue
+                  meta, path=entry.split(b"\t",1)
+                  mode,kind,oid=meta.decode().split()
+                  p=path.decode("utf-8")
+                  if kind=="commit":
+                      submodules.append({"path":p,"sha":oid})
+                  elif kind=="blob":
+                      blobs.append((p,oid,mode))
+              dest=root/"sources"/name
+              dest.mkdir(parents=True)
+              reader=subprocess.Popen(["git","-C",str(d),"cat-file","--batch"],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+              count=0; total=0
+              for p,oid,mode in blobs:
+                  reader.stdin.write((oid+"\n").encode()); reader.stdin.flush()
+                  header=reader.stdout.readline().decode().split()
+                  assert header[0]==oid and header[1]=="blob",header
+                  size=int(header[2]); data=reader.stdout.read(size)
+                  assert reader.stdout.read(1)==b"\n"
+                  digest=hashlib.sha1(("blob "+str(len(data))+"\0").encode()+data).hexdigest()
+                  assert digest==oid,(name,p,digest,oid)
+                  target=dest/p
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(data)
+                  manifest.append({"repo":name,"commit":sha,"path":p,"mode":mode,"blob_sha":oid,"sha256":hashlib.sha256(data).hexdigest(),"bytes":size})
+                  count+=1;total+=size
+                  if p.endswith(".py"):
+                      try:
+                          tree=ast.parse(data)
+                          for node in ast.walk(tree):
+                              if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
+                                  funcs.append({"repo":name,"file":p,"symbol":node.name,"line":node.lineno,"end":node.end_lineno,"ast_sha256":hashlib.sha256(ast.dump(node,include_attributes=False).encode()).hexdigest()})
+                      except Exception as e:
+                          failures.append({"repo":name,"path":p,"error":str(e)})
+              reader.stdin.close(); assert reader.wait()==0
+              print("AUDIT_VERIFIED",name,"blobs",count,"bytes",total,"submodule_pointers",json.dumps(submodules),flush=True)
+          (root/"manifest.json").write_text(json.dumps(manifest,ensure_ascii=False,indent=2))
+          (root/"python-symbols.json").write_text(json.dumps(funcs,ensure_ascii=False,indent=2))
+          (root/"parse-errors.json").write_text(json.dumps(failures,ensure_ascii=False,indent=2))
+          groups=collections.defaultdict(list)
+          for f in manifest: groups[f["blob_sha"]].append(f)
+          identical=[v for v in groups.values() if len({x["repo"] for x in v})>1]
+          (root/"identical-blobs.json").write_text(json.dumps(identical,ensure_ascii=False,indent=2))
+          print("AUDIT_TOTAL",len(manifest),"PYTHON_SYMBOLS",len(funcs),"PARSE_ERRORS",len(failures),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rvc-fixed-source-audit
+          path: audit
+          compression-level: 6
+          retention-days: 3
