@@ -157,6 +157,11 @@ fn state(params: &VcRvcParams) -> String {
         "active":params.active_voice.load(Ordering::Acquire),
         "ready_mask":params.loaded_voice_mask.load(Ordering::Acquire),
         "status":params.model_message.lock().unwrap_or_else(|e|e.into_inner()).clone(),
+        "shortcut_running":params.shortcut_running.load(Ordering::Acquire),
+        "shortcut_events":params.shortcut_events.load(Ordering::Relaxed),
+        "last_shortcut":params.last_shortcut.load(Ordering::Acquire),
+        "audio_seen":params.audio_seen.load(Ordering::Acquire),
+        "echo_active":params.echo_hotkey.load(Ordering::Acquire),
         "enabled":settings.hotkeys.enabled,
         "bindings":settings.hotkeys.bindings.iter().map(|b|[b.key as u32,b.modifiers as u32]).collect::<Vec<_>>(),
         "diagnostics":{
@@ -546,6 +551,7 @@ mod tests {
         ));
     }
     #[test]
+    #[cfg(not(feature = "native-voicebank"))]
     fn profile_api_changes_only_one_slot_and_rejects_invalid_payloads() {
         let p = VcRvcParams::default();
         let w = ReloadWaker::default();
@@ -578,6 +584,20 @@ mod tests {
         );
     }
     #[test]
+    #[cfg(feature = "native-voicebank")]
+    fn native_shortcut_diagnostics_and_fixed_profiles() {
+        let p = VcRvcParams::default();
+        p.shortcut_events.store(2, Ordering::Relaxed);
+        p.last_shortcut.store(2, Ordering::Release);
+        p.set_hotkey_voice(2);
+        let s: serde_json::Value = serde_json::from_str(&state(&p)).unwrap();
+        assert_eq!(s["selected"], 2);
+        assert_eq!(s["ready_mask"], 0);
+        assert_eq!(s["shortcut_events"], 2);
+        assert_eq!(s["last_shortcut"], 2);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&profiles(&p)).unwrap()["read_only"], true);
+    }
+    #[test]
     fn all_voice_routes() {
         for (i, name) in ["original", "toddler", "girl", "male", "robot"]
             .iter()
@@ -590,7 +610,7 @@ mod tests {
     #[test]
     fn shortcuts_validate_duplicates_and_ranges() {
         let c = decode_shortcuts("1;118:0;119:0;120:0;121:0;122:0;123:0").unwrap();
-        assert_eq!(c, HotkeyConfig::default());
+        assert_eq!(c.bindings.map(|b| b.key), [118, 119, 120, 121, 122, 123]);
         assert!(decode_shortcuts("1;118:0;118:0;120:0;121:0;122:0;123:0").is_err());
         assert!(decode_shortcuts("1;118:16;119:0;120:0;121:0;122:0;123:0").is_err());
     }

@@ -207,7 +207,7 @@ impl PluginRuntime {
             let mut attempt=supported && !cfg!(test);
             let mut previous=[0u64;6];
             let mut last_metrics=[[0u64;5];4];let mut reported=[0u64;4];let mut report_at=std::time::Instant::now();
-            if !supported{let reason=format!("Original only: requires 48 kHz realtime and host max block <=256; current rate={rate}, block={max_block}");*thread_status.lock().unwrap()=PluginStatus::new(reason.clone());p.diagnostics.event("UNSUPPORTED_HOST",&reason);}
+            if !supported{let reason=format!("Original only: requires 48 kHz realtime and host max block <=256; current rate={rate}, block={max_block}");*thread_status.lock().unwrap()=PluginStatus::new(reason.clone());*p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());*p.model_message.lock().unwrap()=reason.clone();p.diagnostics.event("UNSUPPORTED_HOST",&reason);}
             while !s.stop.load(Ordering::Acquire){
                 let requested=reload.swap(false,Ordering::AcqRel)|p.profile_reload_requested.swap(false,Ordering::AcqRel);
                 if supported && (attempt||requested){
@@ -215,6 +215,7 @@ impl PluginRuntime {
                     if owner.is_none(){
                         thread_loading.store(true,Ordering::Release);
                         *thread_status.lock().unwrap()=PluginStatus::new("Loading four original checkpoints");
+                        *p.model_message.lock().unwrap()="Loading four original checkpoints".into();
                         match Core::load(){
                             Ok(c)=>{
                                 let mut c=Box::new(c);
@@ -225,6 +226,7 @@ impl PluginRuntime {
                                 *s.applied.lock().unwrap()=Some(p.settings.read().unwrap().clone());
                                 *p.diagnostics.runtime_error.lock().unwrap()=None;
                                 *thread_status.lock().unwrap()=PluginStatus::new("Four original models loaded");
+                                *p.model_message.lock().unwrap()="Four original models loaded".into();
                                 p.diagnostics.event("NATIVE_LOAD","All four original checkpoints validated and preloaded");
                                 dirty.store(false,Ordering::Release);
                             }
@@ -232,6 +234,7 @@ impl PluginRuntime {
                                 let detail=format!("{e:#}");
                                 *p.diagnostics.runtime_error.lock().unwrap()=Some(detail.clone());
                                 *thread_status.lock().unwrap()=PluginStatus{summary:"Original only: native load failed".into(),detail:Some(detail.clone())};
+                                *p.model_message.lock().unwrap()="Original only: native model load failed".into();
                                 p.diagnostics.event("NATIVE_ERROR",&detail);
                             }
                         }
@@ -244,6 +247,7 @@ impl PluginRuntime {
                             p.loaded_voice_mask.store(0b11110,Ordering::Release);
                             *p.diagnostics.runtime_error.lock().unwrap()=None;
                             *thread_status.lock().unwrap()=PluginStatus::new("Retry enabled; select a character");
+                            *p.model_message.lock().unwrap()="Retry enabled; select a character".into();
                         }else{*thread_status.lock().unwrap()=PluginStatus::new("Four original models already loaded; reinitialize host to reload files");}
                         thread_loading.store(false,Ordering::Release);
                     }
@@ -262,6 +266,7 @@ impl PluginRuntime {
                             p.loaded_voice_mask.store(0,Ordering::Release);
                             *p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());
                             *thread_status.lock().unwrap()=PluginStatus{summary:"Original only: realtime fault".into(),detail:Some(reason.clone())};
+                            *p.model_message.lock().unwrap()="Original only: realtime fault".into();
                             p.diagnostics.event("NATIVE_FALLBACK",&reason);
                         }
                         previous=v;

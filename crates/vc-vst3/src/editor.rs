@@ -186,6 +186,29 @@ fn draw_contents(ui: &mut egui::Ui, setter: &ParamSetter, state: &mut EditorStat
     draw_hotkeys(ui, state);
     draw_diagnostics(ui, setter, state);
     if cfg!(feature = "native-voicebank") {
+        ui.heading("HTML control");
+        ui.label("http://127.0.0.1:18765/control.html");
+        ui.horizontal(|ui| {
+            if ui.button("Open HTML control").clicked() {
+                #[cfg(windows)]
+                if let Err(error) = std::process::Command::new("explorer.exe")
+                    .arg("http://127.0.0.1:18765/control.html")
+                    .spawn()
+                {
+                    state.params.diagnostics.event("HTTP_ERROR", &error.to_string());
+                }
+            }
+            if ui.button("Copy URL").clicked() {
+                ui.ctx().copy_text("http://127.0.0.1:18765/control.html".into());
+            }
+        });
+        ui.label(format!(
+            "Key requests: {} / Models ready: {}/4 / Audio callback: {}",
+            state.params.shortcut_events.load(Ordering::Relaxed),
+            state.params.loaded_voice_mask.load(Ordering::Acquire).count_ones(),
+            state.params.audio_seen.load(Ordering::Acquire)
+        ));
+        ui.small("Open after Wave Link activates VoiceBank. If unavailable, check the diagnostic log.");
         ui.heading("Original checkpoints (fixed)");
         ui.small("Keep original filenames in models/toddler, girl, male, robot and common subfolders.");
         if let Some(dir) = crate::diagnostics::local_dir() {
@@ -289,7 +312,7 @@ fn draw_hotkeys(ui: &mut egui::Ui, state: &EditorState) {
                 });
             });
         }
-        if ui.button("Reset F5 - F10").clicked() {
+        if ui.button("Reset default shortcuts").clicked() {
             config = Default::default();
         }
         if config != original {

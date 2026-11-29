@@ -199,6 +199,7 @@ jobs:
           Copy-Item native/presets.inc integrated/Diagnostics/original-preset-manifest.inc
           foreach($dir in @('toddler','girl','male','robot','common/hubert_base','common/applio_contentvec','common/predictors')){if(!(Test-Path "integrated/VoiceBank.vst3/models/$dir/PLACE_ORIGINAL_FILES_HERE.txt")){throw "Missing packaged model folder $dir"}}
           if(!(Test-Path integrated/Diagnostics/Verify_Models.cmd)){throw 'Missing model verification command'}
+          foreach($p in @('control.html','Open_HTML_Settings.url','使い方.txt')){if(!(Test-Path (Join-Path integrated $p))){throw "Missing control or usage file: $p"}}
           $bin = 'integrated/VoiceBank.vst3/Contents/x86_64-win'
           $exports = & $dump.FullName /exports "$bin/VoiceBank.vst3" | Out-String
           if ($exports -notmatch 'GetPluginFactory') { throw "VST3 factory export missing" }
