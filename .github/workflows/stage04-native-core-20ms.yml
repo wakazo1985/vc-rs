@@ -1233,8 +1233,9 @@ jobs:
           struct OriginalPaths {
            std::array<std::string,4> pth,index;
            std::string hubert,applio,rmvpe;
+           bool usable(size_t i)const noexcept{return i<4&&!pth[i].empty()&&!index[i].empty()&&!rmvpe.empty()&&!(i==0?applio:hubert).empty();}
           };
-          OriginalPaths verify_original_layout(const std::filesystem::path& root,std::string* report=nullptr){
+          OriginalPaths verify_original_layout(const std::filesystem::path& root,std::string* report=nullptr,bool strict=true){
            OriginalPaths p;std::string errors;
            auto check=[&](std::string& path,const std::string& name,const char* hash){
             try{path=checked_asset(root,name,hash,true);std::cout<<"ORIGINAL_MODEL_OK "<<name<<" "<<path<<std::endl;if(report)*report+="ASSET_OK "+name+" "+path+"\n";}
@@ -1244,7 +1245,7 @@ jobs:
            check(p.hubert,"hubert.bin","cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5");
            check(p.applio,"applio_contentvec.bin","d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e");
            check(p.rmvpe,"rmvpe.pt","6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193");
-           require(errors.empty(),errors);
+           if(strict)require(errors.empty(),errors);
            return p;
           }
           void verify_layout_resolver(){
@@ -1269,6 +1270,10 @@ jobs:
            std::string report;
            try{verify_original_layout(root,&report);throw std::logic_error("invalid layout accepted");}catch(const std::runtime_error& e){require(std::string(e.what()).find("F9.index")!=std::string::npos,"missing aggregate diagnostics");}
            require(std::count(report.begin(),report.end(),'\n')==11,"all asset results must be reported");
+           OriginalPaths partial;partial.pth.fill("pth");partial.index.fill("index");partial.hubert="hubert";partial.rmvpe="rmvpe";
+           require(!partial.usable(0)&&partial.usable(1)&&partial.usable(2)&&partial.usable(3),"missing Applio must only block toddler");
+           partial.applio="applio";partial.hubert.clear();require(partial.usable(0)&&!partial.usable(1)&&!partial.usable(2)&&!partial.usable(3),"missing HuBERT must not block toddler");
+           partial.rmvpe.clear();require(!partial.usable(0),"missing RMVPE must block all affected voices");
            std::cout<<"MODEL_LAYOUT_PASS original_names folder_isolation hash_rejection aggregate_errors"<<std::endl;
           }
           struct Model {
@@ -1473,14 +1478,15 @@ jobs:
           #ifdef VOICEBANK_CUDA
           // Frontend half precision is also gated per original model. FFT and
           // F0 decoding stay FP32/FP64; no modified checkpoint is written.
-          void choose_front_precision(NativeHubert& hub,NativeHubert& applio,NativeRMVPE& rm,const at::Device& dev){
+          void choose_front_precision(NativeHubert* hub,NativeHubert* applio,NativeRMVPE& rm,const at::Device& dev){
            at::NoGradGuard guard;
            auto x=at::arange(5120,at::TensorOptions().dtype(at::kFloat).device(dev))/16000.;
            std::array<at::Tensor,2> inputs{
             (at::sin(x*772.8318)*.2+at::sin(x*1545.6636)*.06).reshape({1,-1}),
             (at::sin(x*1193.8052+300*x.square())*.17+at::sin(x*2181.2)*.03).reshape({1,-1})};
            auto sync=[](){require(cudaDeviceSynchronize()==cudaSuccess,"CUDA precision gate sync");};
-           for(auto* m:{&hub,&applio}){
+           for(auto* m:{hub,applio}){
+            if(!m)continue;
             auto saved=m->w;auto saved_pos=m->pos_weight;
             std::array<at::Tensor,2> reference;
             sync();auto t=Clock::now();for(size_t i=0;i<inputs.size();++i)reference[i]=m->forward(inputs[i]);sync();double fp32=ms(t);
@@ -1492,7 +1498,7 @@ jobs:
              for(size_t i=0;i<inputs.size();++i){error=std::max(error,(out[i]-reference[i]).abs().max().item<double>());ok=ok&&at::isfinite(out[i]).all().item<bool>()&&at::allclose(out[i],reference[i],2e-3,2e-3);}
             }catch(const std::exception& e){std::cerr<<"HUBERT_FP16_REJECTED "<<e.what()<<std::endl;}
             if(!ok){m->w=std::move(saved);m->pos_weight=saved_pos;}
-            std::cout<<"HUBERT_PRECISION "<<(m==&hub?"RVC":"Applio")<<" error="<<error<<" fp32_ms="<<fp32<<" fp16_ms="<<fp16<<" selected="<<ok<<std::endl;
+            std::cout<<"HUBERT_PRECISION "<<(m==hub?"RVC":"Applio")<<" error="<<error<<" fp32_ms="<<fp32<<" fp16_ms="<<fp16<<" selected="<<ok<<std::endl;
            }
            auto saved=rm.w;std::array<at::Tensor,2> mel,reference;
            for(size_t i=0;i<inputs.size();++i)mel[i]=rm.mel(inputs[i]);
@@ -1650,7 +1656,7 @@ jobs:
            for(auto* w:{&hubert.w,&applio.w,&rmvpe.w})for(auto& kv:*w)kv.second=kv.second.to(dev);
            hubert.pos_weight=hubert.pos_weight.to(dev);applio.pos_weight=applio.pos_weight.to(dev);rmvpe.basis=rmvpe.basis.to(dev);rmvpe.window=rmvpe.window.to(dev);
            require(cudaDeviceSynchronize()==cudaSuccess,"GPU preload");
-           choose_front_precision(hubert,applio,rmvpe,dev);
+           choose_front_precision(&hubert,&applio,rmvpe,dev);
            auto stream=c10::cuda::getStreamFromPool(false,0);
            std::array<std::unique_ptr<GpuVoice>,4> voices;
            for(size_t i=0;i<4;++i)voices[i]=std::make_unique<GpuVoice>(*bank[i],i==0?applio:hubert,rmvpe,dev,stream);
@@ -1696,6 +1702,7 @@ jobs:
             if(bridge.published_cursor.load(std::memory_order_acquire)>input.first+bridge.delay()){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
             auto work_start=Clock::now();
             unsigned id=input.voice;
+            if(id<4&&!voices[id])id=voicebank::bypass_slot;
             if(id>voicebank::bypass_slot){bridge.counts.worker_failures.fetch_add(1,std::memory_order_relaxed);return true;}
             try{
              at::NoGradGuard guard;
@@ -1736,23 +1743,49 @@ jobs:
            voicebank::AudioBridge bridge;
            std::unique_ptr<NativeAudioWorker> worker;
            std::atomic<bool> running{false};
+           unsigned ready_mask=0;
            std::thread thread;
            explicit VoicebankEngine(const std::filesystem::path& root,size_t delay=voicebank::maximum_delay,std::string* report=nullptr):bridge(delay){
-            auto paths=verify_original_layout(root,report);
+            auto paths=verify_original_layout(root,report,false);
+            auto note=[&](const std::string& line){if(report)*report+=line+"\n";std::cout<<line<<std::endl;};
+            bool any=false;for(size_t i=0;i<4;++i)any|=paths.usable(i);
+            require(any,"No character has all required original assets");
             at::NoGradGuard guard;c10::cuda::CUDAGuard dg(dev);
-            for(size_t i=0;i<4;++i)models[i]=std::make_unique<Model>(presets[i],root,false,paths.pth[i],paths.index[i]);
-            hubert=std::make_unique<NativeHubert>(paths.hubert);
-            applio=std::make_unique<NativeHubert>(paths.applio);
+            auto load_front=[&](const std::string& path,const char* label)->std::unique_ptr<NativeHubert>{
+             if(path.empty())return {};
+             try{auto m=std::make_unique<NativeHubert>(path);for(auto& kv:m->w)kv.second=kv.second.to(dev);m->pos_weight=m->pos_weight.to(dev);require(cudaDeviceSynchronize()==cudaSuccess,"CUDA feature preload");note(std::string("ENGINE_OK ")+label);return m;}
+             catch(const std::exception& e){note(std::string("ENGINE_ERROR ")+label+" "+e.what());return {};}
+            };
+            if(paths.usable(0))applio=load_front(paths.applio,"Applio");
+            if(paths.usable(1)||paths.usable(2)||paths.usable(3))hubert=load_front(paths.hubert,"HuBERT");
+            require(bool(hubert)||bool(applio),"No usable feature extractor");
             rmvpe=std::make_unique<NativeRMVPE>(paths.rmvpe);
-            for(auto* w:{&hubert->w,&applio->w,&rmvpe->w})for(auto& kv:*w)kv.second=kv.second.to(dev);
-            hubert->pos_weight=hubert->pos_weight.to(dev);applio->pos_weight=applio->pos_weight.to(dev);rmvpe->basis=rmvpe->basis.to(dev);rmvpe->window=rmvpe->window.to(dev);
-            require(cudaDeviceSynchronize()==cudaSuccess,"CUDA preload");
-            choose_front_precision(*hubert,*applio,*rmvpe,dev);
+            for(auto& kv:rmvpe->w)kv.second=kv.second.to(dev);
+            rmvpe->basis=rmvpe->basis.to(dev);rmvpe->window=rmvpe->window.to(dev);
+            require(cudaDeviceSynchronize()==cudaSuccess,"RMVPE CUDA preload");
+            note("ENGINE_OK RMVPE");
+            // Do not let an optional precision optimisation stop valid FP32 models.
+            choose_front_precision(hubert.get(),applio.get(),*rmvpe,dev);
             auto stream=c10::cuda::getStreamFromPool(false,0);
+            std::array<float,GpuVoice::window> probe{};
+            for(size_t k=0;k<probe.size();++k){double t=double(k)/16000.;probe[k]=float(.2*std::sin(772.8318*t)+.06*std::sin(1545.6636*t));}
             for(size_t i=0;i<4;++i){
-             voices[i]=std::make_unique<GpuVoice>(*models[i],i==0?*applio:*hubert,*rmvpe,dev,stream);
-             require(voices[i]->neural.gen.sr==presets[i].sr,"model sample rate mismatch");
+             const std::string name=presets[i].name;
+             if(!paths.usable(i)||!(i==0?applio:hubert)){note("VOICE_UNAVAILABLE "+name+" required asset or feature extractor");continue;}
+             try{
+              models[i]=std::make_unique<Model>(presets[i],root,false,paths.pth[i],paths.index[i]);
+              note("VOICE_CHECKPOINT_OK "+name);
+              voices[i]=std::make_unique<GpuVoice>(*models[i],i==0?*applio:*hubert,*rmvpe,dev,stream);
+              require(voices[i]->neural.gen.sr==presets[i].sr,"model sample rate mismatch");
+              auto t=Clock::now();const auto& audio=voices[i]->run_window(probe.data(),true);
+              require(audio.numel()>0&&at::isfinite(audio).all().item<bool>(),"GPU probe invalid waveform");
+              const double rms=audio.square().mean().sqrt().item<double>();
+              require(rms>1e-7,"GPU probe silent waveform");
+              ready_mask|=1u<<(i+1);
+              note("VOICE_GPU_PROBE_OK "+name+" rms="+std::to_string(rms)+" compute_ms="+std::to_string(ms(t)));
+             }catch(const std::exception& e){voices[i].reset();models[i].reset();note("VOICE_ERROR "+name+" "+e.what());}
             }
+            require(ready_mask!=0,"All character GPU initialization/probes failed");
             worker=std::make_unique<NativeAudioWorker>(bridge,voices);
             running.store(true,std::memory_order_release);
             thread=std::thread([this]{
@@ -1799,8 +1832,12 @@ jobs:
           VB_EXPORT unsigned voicebank_scheduled_delay_for_host(unsigned max_block) noexcept{return unsigned(voicebank::host_delay(max_block));}
           VB_EXPORT void voicebank_destroy(void* p) noexcept{delete static_cast<VoicebankEngine*>(p);}
           VB_EXPORT bool voicebank_select(void* p,unsigned slot) noexcept{
-           if(!p||slot>voicebank::bypass_slot)return false;static_cast<VoicebankEngine*>(p)->bridge.selected.store(slot,std::memory_order_release);return true;
+           if(!p||slot>voicebank::bypass_slot)return false;
+           auto* e=static_cast<VoicebankEngine*>(p);
+           if(slot<4&&!(e->ready_mask&(1u<<(slot+1))))return false;
+           e->bridge.selected.store(slot,std::memory_order_release);return true;
           }
+          VB_EXPORT unsigned voicebank_get_ready_mask(void* p) noexcept{return p?static_cast<VoicebankEngine*>(p)->ready_mask:0;}
           VB_EXPORT unsigned voicebank_get_active_voice(void* p) noexcept{return p?static_cast<VoicebankEngine*>(p)->bridge.audible.load(std::memory_order_acquire):voicebank::bypass_slot;}
           VB_EXPORT bool voicebank_bypass(void* p) noexcept{return voicebank_select(p,voicebank::bypass_slot);}
           VB_EXPORT void voicebank_reset(void* p)noexcept{if(p)static_cast<VoicebankEngine*>(p)->bridge.request_reset();}

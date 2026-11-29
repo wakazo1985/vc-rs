@@ -60,6 +60,7 @@ struct Core {
     counters: Counters,
     metrics: Option<Metrics>,
     delay: u32,
+    ready_mask: u32,
 }
 impl Core {
     #[cfg(windows)]
@@ -82,6 +83,7 @@ impl Core {
             let destroy = *library.get::<Destroy>(b"voicebank_destroy\0")?;
             let select = *library.get::<Select>(b"voicebank_select\0")?;
             let active = *library.get::<Active>(b"voicebank_get_active_voice\0")?;
+            let ready = *library.get::<Active>(b"voicebank_get_ready_mask\0")?;
             let reset = *library.get::<Reset>(b"voicebank_reset\0")?;
             let process = *library.get::<Process>(b"voicebank_process\0")?;
             let counters = *library.get::<Counters>(b"voicebank_get_counters\0")?;
@@ -106,6 +108,7 @@ impl Core {
                 .store(verified as u64, Ordering::Release);
             *diag.asset_report.lock().unwrap_or_else(|e| e.into_inner()) = report.clone();
             anyhow::ensure!(!engine.is_null(), "Native model load: {}", report);
+            let ready_mask = ready(engine) & 0b11110;
             Ok(Self {
                 _dll: library,
                 engine,
@@ -117,6 +120,7 @@ impl Core {
                 counters,
                 metrics,
                 delay,
+                ready_mask,
             })
         }
     }
@@ -215,7 +219,7 @@ struct Shared {
     core: AtomicPtr<Core>,
     stop: AtomicBool,
     delay: AtomicU32,
-    faulted: AtomicBool,
+    faulted: AtomicU32,
     applied: Mutex<Option<PluginConfig>>,
 }
 pub struct PluginRuntime {
@@ -256,7 +260,7 @@ impl PluginRuntime {
             core: AtomicPtr::new(std::ptr::null_mut()),
             stop: AtomicBool::new(false),
             delay: AtomicU32::new(latency),
-            faulted: AtomicBool::new(false),
+            faulted: AtomicU32::new(0),
             applied: Mutex::new(None),
         });
         let s = shared.clone();
@@ -287,13 +291,15 @@ impl PluginRuntime {
                                 let mut c=Box::new(c);
                                 s.delay.store(c.delay,Ordering::Release);
                                 s.core.store(&mut *c,Ordering::Release);
+                                let mask=c.ready_mask;
                                 owner=Some(c);
-                                p.loaded_voice_mask.store(0b11110,Ordering::Release);
+                                p.loaded_voice_mask.store(mask,Ordering::Release);
                                 *s.applied.lock().unwrap()=Some(p.settings.read().unwrap().clone());
                                 *p.diagnostics.runtime_error.lock().unwrap()=None;
-                                *thread_status.lock().unwrap()=PluginStatus::new("Four original models loaded");
-                                *p.model_message.lock().unwrap()="Four original models loaded".into();
-                                p.diagnostics.event("NATIVE_LOAD","All four original checkpoints validated and preloaded");
+                                let message=format!("GPU inference probe passed: {}/4",mask.count_ones());
+                                *thread_status.lock().unwrap()=PluginStatus::new(message.clone());
+                                *p.model_message.lock().unwrap()=message.clone();
+                                p.diagnostics.event("NATIVE_LOAD",&message);
                                 dirty.store(false,Ordering::Release);
                             }
                             Err(e)=>{
@@ -308,13 +314,15 @@ impl PluginRuntime {
                     }else{
                         // All four files are already SHA-256 checked and held in memory.
                         // Never free or swap a published engine while the audio callback uses it.
-                        if s.faulted.swap(false,Ordering::AcqRel){
-                            if let Some(c)=owner.as_ref(){unsafe{(c.reset)(c.engine);(c.counters)(c.engine,previous.as_mut_ptr(),previous.len());}}
-                            p.loaded_voice_mask.store(0b11110,Ordering::Release);
+                        if s.faulted.swap(0,Ordering::AcqRel)!=0{
+                            if let Some(c)=owner.as_ref(){
+                                unsafe{(c.reset)(c.engine);(c.counters)(c.engine,previous.as_mut_ptr(),previous.len());}
+                                p.loaded_voice_mask.store(c.ready_mask,Ordering::Release);
+                            }
                             *p.diagnostics.runtime_error.lock().unwrap()=None;
                             *thread_status.lock().unwrap()=PluginStatus::new("Retry enabled; select a character");
                             *p.model_message.lock().unwrap()="Retry enabled; select a character".into();
-                        }else{*thread_status.lock().unwrap()=PluginStatus::new("Four original models already loaded; reinitialize host to reload files");}
+                        }else{let message="Loaded models are retained; restart Wave Link after replacing missing or failed originals";*thread_status.lock().unwrap()=PluginStatus::new(message);*p.model_message.lock().unwrap()=message.into();}
                         thread_loading.store(false,Ordering::Release);
                     }
                 }
@@ -332,12 +340,14 @@ impl PluginRuntime {
                         let missing=v[2].saturating_sub(previous[2]);
                         let overrun=v[0].saturating_sub(previous[0])+v[1].saturating_sub(previous[1]);
                         let requested=p.selected_voice();
-                        if (faults>=2||missing>=480||overrun>0)&&requested!=0&&requested==previous_requested&&!s.faulted.swap(true,Ordering::AcqRel){
-                            let reason=format!("Native deadlines missed: worker={faults}, missing_samples={missing}, overrun={overrun}; delayed original fallback");
-                            p.loaded_voice_mask.store(0,Ordering::Release);
+                        if (faults>=2||missing>=480||overrun>0)&&(1..=4).contains(&requested)&&requested==previous_requested&&p.voice_loaded(requested){
+                            let bit=1u32<<requested;
+                            s.faulted.fetch_or(bit,Ordering::AcqRel);
+                            let reason=format!("Voice slot {requested} deadlines missed: worker={faults}, missing_samples={missing}, overrun={overrun}; delayed original fallback");
+                            p.loaded_voice_mask.fetch_and(!bit,Ordering::AcqRel);
                             *p.diagnostics.runtime_error.lock().unwrap()=Some(reason.clone());
-                            *thread_status.lock().unwrap()=PluginStatus{summary:"Original only: realtime fault".into(),detail:Some(reason.clone())};
-                            *p.model_message.lock().unwrap()="Original only: realtime fault".into();
+                            *thread_status.lock().unwrap()=PluginStatus{summary:"Selected voice: realtime fault".into(),detail:Some(reason.clone())};
+                            *p.model_message.lock().unwrap()="Selected voice: realtime fault; other ready voices remain available".into();
                             p.diagnostics.event("NATIVE_FALLBACK",&reason);
                         }
                         previous=v;previous_requested=requested;
@@ -403,7 +413,7 @@ impl PluginRuntime {
     }
     pub(crate) fn converter_ready(&self) -> bool {
         !self.shared.core.load(Ordering::Acquire).is_null()
-            && !self.shared.faulted.load(Ordering::Acquire)
+            && self.params.loaded_voice_mask.load(Ordering::Acquire) != 0
     }
     pub fn current_latency(&self) -> u32 {
         self.shared.delay.load(Ordering::Acquire)
