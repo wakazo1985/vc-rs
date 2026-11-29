@@ -341,7 +341,7 @@ impl PluginRuntime {
                         p.diagnostics.event("NATIVE_VOICE_METRICS",&format!("F{} frames={} last_us={} max_us={} deadline_misses={} switch_compute_us={}",slot+6,v[0],v[1],v[2],v[3],v[4]));reported[slot]=v[0];
                     }}report_at=std::time::Instant::now();}
                 }}
-                if signal_at.elapsed()>=Duration::from_secs(1){p.diagnostics.event("SIGNAL_METRICS",&format!("input={} output={} late={} worker_failures={} discontinuities={}",p.diagnostics.input_signal.snapshot(),p.diagnostics.output_signal.snapshot(),p.diagnostics.late_samples.load(Ordering::Relaxed),p.diagnostics.worker_failures.load(Ordering::Relaxed),p.diagnostics.discontinuities.load(Ordering::Relaxed)));signal_at=std::time::Instant::now();}
+                if signal_at.elapsed()>=Duration::from_secs(1){p.diagnostics.event("SIGNAL_METRICS",&format!("input={} output={} late={} worker_failures={} discontinuities={} dry_checked={} dry_mismatch={} callback_max_us={} callback_over_budget={}",p.diagnostics.input_signal.snapshot(),p.diagnostics.output_signal.snapshot(),p.diagnostics.late_samples.load(Ordering::Relaxed),p.diagnostics.worker_failures.load(Ordering::Relaxed),p.diagnostics.discontinuities.load(Ordering::Relaxed),p.diagnostics.dry_checked.load(Ordering::Relaxed),p.diagnostics.dry_mismatch.load(Ordering::Relaxed),p.diagnostics.callback_max_us.load(Ordering::Relaxed),p.diagnostics.callback_over_budget.load(Ordering::Relaxed)));signal_at=std::time::Instant::now();}
                 p.flush_profile();
                 thread::park_timeout(Duration::from_millis(50));
             }

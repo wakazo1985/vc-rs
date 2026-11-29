@@ -84,6 +84,8 @@ pub struct VcRvcPlugin {
     params: Arc<VcRvcParams>,
     runtime: Option<PluginRuntime>,
     echo: Option<echo::HoldEcho>,
+    #[cfg(feature = "native-voicebank")]
+    dry_audit: diagnostics::DryAudit,
     #[cfg(windows)]
     hotkeys: Option<hotkeys::HotkeyWorker>,
     #[cfg(windows)]
@@ -116,6 +118,8 @@ impl Default for VcRvcPlugin {
             params: Arc::new(VcRvcParams::default()),
             runtime: None,
             echo: None,
+            #[cfg(feature = "native-voicebank")]
+            dry_audit: diagnostics::DryAudit::default(),
             #[cfg(windows)]
             hotkeys: None,
             #[cfg(windows)]
@@ -267,6 +271,8 @@ impl Plugin for VcRvcPlugin {
         let max_block = buffer_config.max_buffer_size as usize;
         self.params.diagnostics.host_max_block.store(max_block as u64, Ordering::Relaxed);
         self.echo = Some(echo::HoldEcho::new(sample_rate));
+        #[cfg(feature = "native-voicebank")]
+        { self.dry_audit = diagnostics::DryAudit::default(); }
         self.was_original = self.params.selected_voice() == 0;
         #[cfg(feature = "native-voicebank")]
         {
@@ -322,6 +328,12 @@ impl Plugin for VcRvcPlugin {
         _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        #[cfg(feature = "native-voicebank")]
+        let callback_start = std::time::Instant::now();
+        #[cfg(feature = "native-voicebank")]
+        let audit_delay = self.runtime.as_ref().map_or(0, PluginRuntime::current_latency) as usize;
+        #[cfg(feature = "native-voicebank")]
+        self.dry_audit.capture(buffer.as_slice(), audit_delay);
         if !cfg!(test) {
             self.params.audio_seen.store(true, Ordering::Release);
         }
@@ -381,15 +393,24 @@ impl Plugin for VcRvcPlugin {
             context.set_latency_samples(latency);
             self.last_host_latency = Some(latency);
         }
+        let echo_held = self.params.echo_held.load(Ordering::Acquire) || self.params.echo_hotkey.load(Ordering::Acquire);
         if let Some(echo) = self.echo.as_mut() {
-            echo.process(
-                buffer.as_slice(),
-                self.params.echo_held.load(Ordering::Acquire)
-                    || self.params.echo_hotkey.load(Ordering::Acquire),
-            );
+            echo.process(buffer.as_slice(), echo_held);
         }
         if cfg!(feature = "native-voicebank") {
             self.params.diagnostics.output_signal.observe(buffer.as_slice());
+        }
+        #[cfg(feature = "native-voicebank")]
+        {
+            let d = &self.params.diagnostics;
+            self.dry_audit.compare(buffer.as_slice(), original && !echo_held, d);
+            let elapsed = callback_start.elapsed().as_micros() as u64;
+            d.callback_max_us.fetch_max(elapsed, Ordering::Relaxed);
+            let rate = d.host_sample_rate.load(Ordering::Relaxed);
+            let samples = buffer.as_slice().first().map_or(0, |c| c.len()) as u64;
+            if rate > 0 && samples > 0 && elapsed * rate > samples * 1_000_000 {
+                d.callback_over_budget.fetch_add(1, Ordering::Relaxed);
+            }
         }
         if original {
             ProcessStatus::Normal
@@ -402,6 +423,8 @@ impl Plugin for VcRvcPlugin {
     }
 
     fn reset(&mut self) {
+        #[cfg(feature = "native-voicebank")]
+        { self.dry_audit = diagnostics::DryAudit::default(); }
         if let Some(echo) = self.echo.as_mut() {
             echo.clear();
         }

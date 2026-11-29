@@ -128,6 +128,56 @@ impl SignalMetrics {
         })
     }
 }
+// Independent reference FIFO for exact dry-output verification. Never changes audio.
+#[cfg(feature = "native-voicebank")]
+pub(crate) struct DryAudit {
+    history: [[f32; 992]; 2],
+    expected: [[f32; 512]; 2],
+    cursor: usize,
+    delay: usize,
+    previous_dry: bool,
+    valid: bool,
+}
+#[cfg(feature = "native-voicebank")]
+impl Default for DryAudit {
+    fn default() -> Self {
+        Self { history: [[0.; 992]; 2], expected: [[0.; 512]; 2], cursor: 0, delay: 0, previous_dry: false, valid: false }
+    }
+}
+#[cfg(feature = "native-voicebank")]
+impl DryAudit {
+    pub(crate) fn capture(&mut self, channels: &[&mut [f32]], delay: usize) {
+        if self.delay != delay {
+            *self = Self::default();
+            self.delay = delay;
+        }
+        self.valid = delay <= 992 && !channels.is_empty() && channels.len() <= 2 && channels.iter().all(|c| c.len() <= 512 && c.len() == channels[0].len());
+        if !self.valid { self.previous_dry = false; return; }
+        for i in 0..channels[0].len() {
+            for (ch, buffer) in channels.iter().enumerate() {
+                let x = buffer[i];
+                self.expected[ch][i] = if delay == 0 { x } else { self.history[ch][self.cursor] };
+                self.history[ch][self.cursor] = x;
+            }
+            if delay != 0 { self.cursor = (self.cursor + 1) % delay; }
+        }
+    }
+    pub(crate) fn compare(&mut self, channels: &[&mut [f32]], dry: bool, diag: &Diagnostics) {
+        if self.valid && dry && self.previous_dry {
+            let mut total = 0u64;
+            let mut different = 0u64;
+            for (ch, buffer) in channels.iter().enumerate() {
+                for (i, &x) in buffer.iter().enumerate() {
+                    total += 1;
+                    different += u64::from(x.to_bits() != self.expected[ch][i].to_bits());
+                }
+            }
+            diag.dry_checked.fetch_add(total, Ordering::Relaxed);
+            diag.dry_mismatch.fetch_add(different, Ordering::Relaxed);
+        }
+        self.previous_dry = self.valid && dry;
+    }
+}
 pub(crate) struct Diagnostics {
     path: Option<PathBuf>,
     file_guard: Mutex<()>,
@@ -136,6 +186,10 @@ pub(crate) struct Diagnostics {
     pub runtime_error: Mutex<Option<String>>,
     recent: Mutex<VecDeque<String>>,
     pub host_max_block: AtomicU64,
+    pub dry_checked: AtomicU64,
+    pub dry_mismatch: AtomicU64,
+    pub callback_max_us: AtomicU64,
+    pub callback_over_budget: AtomicU64,
     pub http_status: AtomicU64,
     pub verified_assets: AtomicU64,
     pub worker_failures: AtomicU64,
@@ -175,6 +229,10 @@ impl Default for Diagnostics {
             runtime_error: Mutex::new(None),
             recent: Mutex::new(VecDeque::with_capacity(128)),
             host_max_block: AtomicU64::new(0),
+            dry_checked: AtomicU64::new(0),
+            dry_mismatch: AtomicU64::new(0),
+            callback_max_us: AtomicU64::new(0),
+            callback_over_budget: AtomicU64::new(0),
             http_status: AtomicU64::new(0),
             verified_assets: AtomicU64::new(0),
             worker_failures: AtomicU64::new(0),
@@ -292,6 +350,20 @@ impl Diagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "native-voicebank")]
+    #[test]
+    fn dry_audit_detects_sample_changes_after_delay() {
+        let diag = Diagnostics::default();
+        let mut audit = DryAudit::default();
+        let mut a = [0.1; 512];
+        audit.capture(&[&mut a], 0);
+        audit.compare(&[&mut a], true, &diag);
+        audit.capture(&[&mut a], 0);
+        a[200] = 0.2;
+        audit.compare(&[&mut a], true, &diag);
+        assert_eq!(diag.dry_checked.load(Ordering::Relaxed), 512);
+        assert_eq!(diag.dry_mismatch.load(Ordering::Relaxed), 1);
+    }
     #[test]
     fn signal_metrics_count_invalid_and_clipped_samples() {
         let m = SignalMetrics::default();
