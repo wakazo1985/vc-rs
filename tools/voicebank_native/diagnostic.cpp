@@ -85,7 +85,7 @@ int wmain(int argc,wchar_t** argv){
   if(argc==2&&std::wstring(argv[1])==L"--verify-models"){
    auto base=fs::absolute(argv[0]).parent_path().parent_path()/L"VoiceBank.vst3";
    API a(base/L"Contents/x86_64-win/voicebank_core.dll");
-   auto path=(base/L"models").u8string();std::array<char,16384> err{};
+   auto path=base.u8string();std::array<char,16384> err{};
    if(!a.verify(path.c_str(),err.data(),err.size()))throw std::runtime_error(err.data());
    std::cout<<"ALL_11_ORIGINAL_MODELS_PASS; no GPU inference exercised\n";return 0;
   }
@@ -95,7 +95,7 @@ int wmain(int argc,wchar_t** argv){
    require(a.delay()>0&&a.delay()<=992,"invalid native delay");
    std::cout<<"DLL_LOAD_AND_EXPORTS_PASS; GPU inference not exercised\n";return 0;
   }
-  require(argc==5,"Usage: VoiceBank_Diagnostic <core.dll> <models folder> <48k mono PCM16 WAV> <output folder>");
+  require(argc==5,"Usage: VoiceBank_Diagnostic <core.dll> <VoiceBank.vst3 bundle folder> <48k mono PCM16 WAV> <output folder>");
   API a(argv[1]);auto src=load_wav(argv[3]);fs::path out=argv[4];fs::create_directories(out);
   Engine engine(a,argv[2]);TimerResolution timer;
   auto delay=a.delay();require(delay>0&&delay<=992,"invalid scheduled delay");

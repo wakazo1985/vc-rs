@@ -210,9 +210,10 @@ fn draw_contents(ui: &mut egui::Ui, setter: &ParamSetter, state: &mut EditorStat
         ));
         ui.small("Open after Wave Link activates VoiceBank. If unavailable, check the diagnostic log.");
         ui.heading("Original checkpoints (fixed)");
-        ui.small("Keep original filenames in models/toddler, girl, male, robot and common subfolders.");
+        ui.small("Keep original filenames in models/toddler, girl, male, robot. Shared inference checkpoints belong in engine/hubert_base, engine/applio_contentvec, engine/predictors.");
         if let Some(dir) = crate::diagnostics::local_dir() {
             ui.label(dir.join("models").display().to_string());
+            ui.label(dir.join("engine").display().to_string());
         }
         ui.label("F6 Maxwell Young: +20 / index 0.75 / protect 0.50");
         ui.label("F7 D: +15 / index 1.00 / protect 0.33 / RMS 0.25");

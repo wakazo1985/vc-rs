@@ -197,7 +197,8 @@ jobs:
           $dump = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           & tools/voicebank_native/package.ps1 -NativeBuild build -HostDll target/release/vc_vst3.dll -TorchRoot libtorch -DiagnosticExe diag-build/Release/VoiceBank_Diagnostic.exe -Dumpbin $dump.FullName -Output integrated
           Copy-Item native/presets.inc integrated/Diagnostics/original-preset-manifest.inc
-          foreach($dir in @('toddler','girl','male','robot','common/hubert_base','common/applio_contentvec','common/predictors')){if(!(Test-Path "integrated/VoiceBank.vst3/models/$dir/PLACE_ORIGINAL_FILES_HERE.txt")){throw "Missing packaged model folder $dir"}}
+          foreach($dir in @('models/toddler','models/girl','models/male','models/robot','engine/hubert_base','engine/applio_contentvec','engine/predictors')){if(!(Test-Path "integrated/VoiceBank.vst3/$dir/PLACE_ORIGINAL_FILES_HERE.txt")){throw "Missing packaged asset folder $dir"}}
+          if(Test-Path 'integrated/VoiceBank.vst3/models/common'){throw 'Common inference assets must not be in models'}
           if(!(Test-Path integrated/Diagnostics/Verify_Models.cmd)){throw 'Missing model verification command'}
           foreach($p in @('control.html','Open_HTML_Settings.url','使い方.txt')){if(!(Test-Path (Join-Path integrated $p))){throw "Missing HTML control, diagnostic or usage instruction file: $p"}}
           $bin = 'integrated/VoiceBank.vst3/Contents/x86_64-win'

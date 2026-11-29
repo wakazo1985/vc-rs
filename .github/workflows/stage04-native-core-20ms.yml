@@ -1192,12 +1192,12 @@ jobs:
           }
           std::filesystem::path model_subdir(const std::string& name){
            if(name.size()>2&&name[0]=='F'){
-            const std::array<const char*,4> dirs={"toddler","girl","male","robot"};
+            const std::array<const char*,4> dirs={"models/toddler","models/girl","models/male","models/robot"};
             int n=name[1]-'6';if(n>=0&&n<4)return dirs[size_t(n)];
            }
-           if(name=="hubert.bin")return "common/hubert_base";
-           if(name=="applio_contentvec.bin")return "common/applio_contentvec";
-           if(name=="rmvpe.pt")return "common/predictors";
+           if(name=="hubert.bin")return "engine/hubert_base";
+           if(name=="applio_contentvec.bin")return "engine/applio_contentvec";
+           if(name=="rmvpe.pt")return "engine/predictors";
            throw std::runtime_error("Unknown model asset: "+name);
           }
           std::string checked_asset(const std::filesystem::path& root,const std::string& name,const char* expected,bool grouped=false){
@@ -1220,7 +1220,7 @@ jobs:
            for(const auto& candidate:candidates){
             if(file_sha256(candidate.u8string())==expected)return candidate.u8string();
            }
-           throw std::runtime_error((candidates.empty()?"Missing original "+extension.u8string()+" file":"Original SHA-256 mismatch")+" for "+name+" in "+dir.u8string());
+           throw std::runtime_error((candidates.empty()?"Missing original "+extension.u8string()+" file":"Original SHA-256 mismatch")+" for "+name+" in "+dir.u8string()+"; expected "+expected);
           }
           struct OriginalPaths {
            std::array<std::string,4> pth,index;
@@ -1244,16 +1244,19 @@ jobs:
            auto root=fs::temp_directory_path()/("voicebank-layout-"+std::to_string(Clock::now().time_since_epoch().count()));
            struct Cleanup{fs::path p;~Cleanup(){std::error_code ec;fs::remove_all(p,ec);}} cleanup{root};
            for(const auto* n:{"F6.pth","F7.pth","F8.pth","F9.pth","hubert.bin","applio_contentvec.bin","rmvpe.pt"})fs::create_directories(root/model_subdir(n));
-           auto f=root/"girl"/"D.pth";{std::ofstream o(f);o<<"original bytes";}
+           auto f=root/"models/girl"/"D.pth";{std::ofstream o(f);o<<"original bytes";}
            auto sha=file_sha256(f.u8string());
            require(checked_asset(root,"F7.pth",sha.c_str(),true)==f.u8string(),"original filename resolution failed");
            auto reject=[&](const std::string& name,const char* hash){try{checked_asset(root,name,hash,true);}catch(const std::exception&){return;}throw std::runtime_error("unexpected model lookup success "+name);};
            reject("F6.pth",sha.c_str());reject("F7.pth","incorrect");
            fs::copy_file(f,root/"F6.pth");reject("F6.pth",sha.c_str());
-           auto h=root/"common/hubert_base/pytorch_model.bin";fs::copy_file(f,h);
+           auto h=root/"engine/hubert_base/pytorch_model.bin";fs::copy_file(f,h);
            require(checked_asset(root,"hubert.bin",sha.c_str(),true)==h.u8string(),"HuBERT original filename");
            reject("applio_contentvec.bin",sha.c_str());
-           fs::copy_file(f,root/"common/applio_contentvec/pytorch_model.bin");
+           fs::create_directories(root/"models/common/applio_contentvec");
+           fs::copy_file(f,root/"models/common/applio_contentvec/pytorch_model.bin");
+           reject("applio_contentvec.bin",sha.c_str());
+           fs::copy_file(f,root/"engine/applio_contentvec/pytorch_model.bin");
            require(checked_asset(root,"applio_contentvec.bin",sha.c_str(),true)!=(h.u8string()),"shared model folder isolation");
            try{verify_original_layout(root);throw std::logic_error("invalid layout accepted");}catch(const std::runtime_error& e){require(std::string(e.what()).find("F9.index")!=std::string::npos,"missing aggregate diagnostics");}
            std::cout<<"MODEL_LAYOUT_PASS original_names folder_isolation hash_rejection aggregate_errors"<<std::endl;

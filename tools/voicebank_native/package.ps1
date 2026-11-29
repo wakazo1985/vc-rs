@@ -10,9 +10,10 @@ $ErrorActionPreference='Stop'
 $bundle=Join-Path $Output 'VoiceBank.vst3'
 $bin=Join-Path $bundle 'Contents/x86_64-win'
 $models=Join-Path $bundle 'models'
+$engine=Join-Path $bundle 'engine'
 $diag=Join-Path $Output 'Diagnostics'
 $licenses=Join-Path $Output 'Licenses'
-foreach($p in @($bin,$models,$diag,$licenses)){New-Item -ItemType Directory -Force $p | Out-Null}
+foreach($p in @($bin,$models,$engine,$diag,$licenses)){New-Item -ItemType Directory -Force $p | Out-Null}
 Copy-Item $HostDll (Join-Path $bin 'VoiceBank.vst3')
 Copy-Item (Join-Path $NativeBuild 'Release/voicebank_core.dll') $bin
 Copy-Item $DiagnosticExe $diag
@@ -73,16 +74,16 @@ To verify all original files without starting Wave Link, run Diagnostics/Verify_
 '@ | Set-Content (Join-Path $Output 'README.txt')
 # Each directory has a placement guide so artifact ZIPs retain it.
 $placement=[ordered]@{
- 'toddler'='F6 Maxwell: place original .pth and .index directly here.'
- 'girl'='F7 D: place D.pth and D.index directly here.'
- 'male'='F8 Russell Archey: place original .pth and .index directly here.'
- 'robot'='F9 Joyca High: place original .pth and .index directly here.'
- 'common/hubert_base'='Place original RVC pytorch_model.bin here.'
- 'common/applio_contentvec'='Place original Applio ContentVec pytorch_model.bin here.'
- 'common/predictors'='Place original rmvpe.pt here.'
+ 'models/toddler'='F6 Maxwell: place original .pth and .index directly here.'
+ 'models/girl'='F7 D: place D.pth and D.index directly here.'
+ 'models/male'='F8 Russell Archey: place original .pth and .index directly here.'
+ 'models/robot'='F9 Joyca High: place original .pth and .index directly here.'
+ 'engine/hubert_base'='Original RVC pytorch_model.bin: https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/1be9d36/hubert_base/pytorch_model.bin ; SHA-256 cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5'
+ 'engine/applio_contentvec'='Original Applio pytorch_model.bin: https://huggingface.co/IAHispano/Applio/resolve/af1e177/Resources/embedders/contentvec/pytorch_model.bin ; SHA-256 d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e'
+ 'engine/predictors'='Original rmvpe.pt: https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/0d7ebae/rmvpe.pt ; SHA-256 6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193'
 }
 foreach($entry in $placement.GetEnumerator()){
- $dir=Join-Path $models $entry.Key
+ $dir=Join-Path $bundle $entry.Key
  New-Item -ItemType Directory -Force $dir | Out-Null
  $entry.Value | Set-Content (Join-Path $dir 'PLACE_ORIGINAL_FILES_HERE.txt') -Encoding utf8
 }
@@ -94,9 +95,7 @@ toddler: F6 Maxwell
 girl: F7 D
 male: F8 Russell Archey
 robot: F9 Joyca High
-common/hubert_base: original RVC pytorch_model.bin
-common/applio_contentvec: original Applio pytorch_model.bin
-common/predictors: original rmvpe.pt
+Shared inference checkpoints are separate, in ../engine. See that directory's placement guides.
 '@ | Set-Content (Join-Path $models 'original-files.txt') -Encoding utf8
 @'
 @echo off
@@ -113,7 +112,7 @@ URL=http://127.0.0.1:18765/control.html
 @'
 VoiceBank 使用方法
 1. ZIPを展開し、VoiceBank.vst3のフォルダ全体を C:\Program Files\Common Files\VST3 に配置します。既存版はバックアップしてください。
-2. VoiceBank.vst3/models の toddler / girl / male / robot に各原本.pthと.indexを配置。common/hubert_base、common/applio_contentvec、common/predictors に共通モデルを配置します。名前変更・変換不要。
+2. VoiceBank.vst3/models の toddler / girl / male / robot に各原本.pthと.indexを配置。共通モデルは VoiceBank.vst3/engine の hubert_base、applio_contentvec、predictors に配置します。旧 models/common は使用しません。各 engine フォルダの案内に原本の固定リビジョンURLとSHA-256を記載しています。名前変更・変換不要。
 3. Wave Link 3を起動し、マイクの音声エフェクトにVoiceBank (Native RVC)を追加します。
 4. VST3の設定画面で読み込み済みを確認。未準備なら Load / verify original models を実行。
 5. Open_HTML_Settings.url を開くか、VST3の Open HTML control を押す。control.html を直接開いた場合も、上部の「VoiceBankを操作する」から同じ設定画面に接続できます。操作・キー設定、音声設定、HTTP連携、診断は別タブです。

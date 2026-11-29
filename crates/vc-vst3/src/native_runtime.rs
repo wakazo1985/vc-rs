@@ -63,9 +63,8 @@ impl Core {
     #[cfg(windows)]
     fn load(max_block: usize) -> anyhow::Result<Self> {
         let root = crate::diagnostics::local_dir()
-            .ok_or_else(|| anyhow::anyhow!("VST3 bundle path missing"))?
-            .join("models");
-        anyhow::ensure!(root.is_dir(), "Model folder missing: {}", root.display());
+            .ok_or_else(|| anyhow::anyhow!("VST3 bundle path missing"))?;
+        anyhow::ensure!(root.is_dir(), "VST3 bundle missing: {}", root.display());
         let dll = crate::dll_path::plugin_dir()
             .ok_or_else(|| anyhow::anyhow!("VST3 DLL directory missing"))?
             .join("voicebank_core.dll");
