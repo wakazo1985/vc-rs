@@ -90,7 +90,6 @@ pub struct VcRvcParams {
     pub active_voice: AtomicI32,
     pub model_message: Mutex<String>,
     selected_voice: Arc<AtomicI32>,
-    held_voice: AtomicI32,
     #[id = "pitch"]
     pub pitch_shift: FloatParam,
     #[id = "speaker"]
@@ -120,28 +119,11 @@ impl VcRvcParams {
     #[cfg(feature = "native-voicebank")]
     pub(crate) fn reset_startup_voice(&self) {
         self.selected_voice.store(0, Ordering::Release);
-        self.clear_hotkey_voice();
         self.echo_held.store(false, Ordering::Release);
         self.echo_hotkey.store(false, Ordering::Release);
     }
     pub(crate) fn selected_voice(&self) -> i32 {
-        let held = self.held_voice.load(Ordering::Acquire);
-        if held > 0 {
-            held
-        } else {
-            self.selected_voice.load(Ordering::Acquire)
-        }
-    }
-    pub(crate) fn set_hotkey_voice(&self, voice: i32) {
-        if voice == 0 {
-            self.set_selected_voice(0);
-            self.clear_hotkey_voice();
-        } else {
-            self.held_voice.store(voice.clamp(1, 4), Ordering::Release);
-        }
-    }
-    pub(crate) fn clear_hotkey_voice(&self) {
-        self.held_voice.store(-1, Ordering::Release);
+        self.selected_voice.load(Ordering::Acquire)
     }
     pub(crate) fn set_selected_voice(&self, voice: i32) {
         let voice = voice.clamp(0, 4);
@@ -206,7 +188,6 @@ impl Default for VcRvcParams {
                 }
             })),
             selected_voice,
-            held_voice: AtomicI32::new(-1),
             echo_hotkey: AtomicBool::new(false),
             shortcut_events: std::sync::atomic::AtomicU64::new(0),
             shortcut_running: AtomicBool::new(false),

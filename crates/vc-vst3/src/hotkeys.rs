@@ -95,7 +95,6 @@ pub(crate) struct Events {
 struct KeyTracker {
     config: Option<HotkeyConfig>,
     previous: [bool; 6],
-    held: Option<i32>,
     echo_armed: bool,
 }
 impl KeyTracker {
@@ -117,11 +116,7 @@ impl KeyTracker {
             self.config = Some(config);
             self.previous = current;
             self.echo_armed = !current[5];
-            let release = self.held.take().map(|_| 0);
-            return Events {
-                voice: release,
-                echo: false,
-            };
+            return Events::default();
         }
         if !current[5] {
             self.echo_armed = true;
@@ -130,29 +125,6 @@ impl KeyTracker {
             voice: None,
             echo: self.echo_armed && current[5],
         };
-        if cfg!(feature = "native-voicebank") {
-            // The last newly pressed character wins; releasing it returns to a
-            // remaining held character, otherwise to original. Echo is independent.
-            let next = if current[0] && !self.previous[0] {
-                None
-            } else {
-                (1..5)
-                    .rev()
-                    .find(|&i| current[i] && !self.previous[i])
-                    .map(|i| i as i32)
-                    .or_else(|| self.held.filter(|&i| current[i as usize]))
-                    .or_else(|| {
-                        self.held
-                            .and_then(|_| (1..5).rev().find(|&i| current[i]).map(|i| i as i32))
-                    })
-            };
-            if next != self.held || (current[0] && !self.previous[0]) {
-                result.voice = Some(next.unwrap_or(0));
-            }
-            self.held = next;
-            self.previous = current;
-            return result;
-        }
         for (i, pressed) in current.iter().take(5).enumerate() {
             if *pressed && !self.previous[i] {
                 result.voice = Some(i as i32);
@@ -222,11 +194,7 @@ mod worker {
                                 worker_params
                                     .shortcut_events
                                     .fetch_add(1, Ordering::Relaxed);
-                                if cfg!(feature = "native-voicebank") {
-                                    worker_params.set_hotkey_voice(voice);
-                                } else {
-                                    worker_params.set_selected_voice(voice);
-                                }
+                                worker_params.set_selected_voice(voice);
                                 waker.wake();
                                 worker_params.diagnostics.event(
                                     "SHORTCUT",
@@ -268,9 +236,6 @@ mod worker {
                         .shortcut_running
                         .store(false, Ordering::Release);
                     worker_params.echo_hotkey.store(false, Ordering::Release);
-                    if cfg!(feature = "native-voicebank") {
-                        worker_params.clear_hotkey_voice();
-                    }
                 })?;
             Ok(Self {
                 stop,
@@ -312,27 +277,29 @@ mod tests {
             assert_eq!(s.update(c, 0, |k| k == key).voice, Some(i as i32));
             assert_eq!(s.update(c, 0, |k| k == key).voice, None);
             let released = s.update(c, 0, |_| false);
-            if cfg!(feature = "native-voicebank") && i != 0 {
-                assert_eq!(released.voice, Some(0));
-            }
+            assert_eq!(released.voice, None);
         }
     }
     #[cfg(feature = "native-voicebank")]
     #[test]
-    fn held_voice_priority_and_release() {
+    fn character_selection_survives_release_and_echo() {
         let c = HotkeyConfig::default();
         let mut t = KeyTracker::default();
         t.update(c, 0, |_| false);
-        let a = c.bindings[1].key;
-        let b = c.bindings[2].key;
-        let e = c.bindings[5].key;
-        assert_eq!(t.update(c, 0, |k| k == a).voice, Some(1));
-        let both = t.update(c, 0, |k| k == a || k == b || k == e);
-        assert_eq!(both.voice, Some(2));
-        assert!(both.echo);
-        assert_eq!(t.update(c, 0, |k| k == a).voice, Some(1));
-        assert_eq!(t.update(c, 0, |_| false).voice, Some(0));
-        assert_eq!(t.update(c, 0, |_| false).voice, None);
+        let mut selected = 0;
+        for i in [1, 2, 3, 4, 4, 0] {
+            let key = c.bindings[i].key;
+            if let Some(voice) = t.update(c, 0, |k| k == key).voice {
+                selected = voice;
+            }
+            assert_eq!(selected, i as i32);
+            assert_eq!(t.update(c, 0, |_| false).voice, None);
+            let e = c.bindings[5].key;
+            let echo = t.update(c, 0, |k| k == e);
+            assert!(echo.echo && echo.voice.is_none());
+            assert_eq!(t.update(c, 0, |_| false), Events::default());
+            assert_eq!(selected, i as i32);
+        }
     }
     #[test]
     fn echo_tracks_hold_without_changing_voice() {

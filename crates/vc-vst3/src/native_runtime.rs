@@ -138,10 +138,11 @@ impl Drop for Core {
         unsafe { (self.destroy)(self.engine) }
     }
 }
-const MAX_TRANSPORT_DELAY: usize = 2400;
+const MAX_TRANSPORT_DELAY: usize = 992;
 fn transport_delay(max_block: usize) -> usize {
     match max_block {
-        1..=512 => MAX_TRANSPORT_DELAY,
+        1..=256 => 736,
+        257..=512 => 992,
         _ => 0,
     }
 }
@@ -408,7 +409,7 @@ impl PluginRuntime {
     pub fn reconfigure(&mut self, rate: u32, max_block: usize, mode: ProcessMode) -> bool {
         if rate != self.rate
             || mode != self.mode
-            || max_block != self.output.len()
+            || transport_delay(max_block) != transport_delay(self.output.len())
         {
             return false;
         }
@@ -494,6 +495,14 @@ impl PluginRuntime {
         let c = unsafe { &*ptr };
         if slot != self.last_slot {
             if !unsafe { (c.select)(c.engine, slot) } {
+                // Do not skip a callback and desynchronize the native and
+                // original timelines when a selection is rejected.
+                unsafe {
+                    (c.select)(c.engine, 4);
+                    (c.process)(c.engine, first.as_ptr(), self.output.as_mut_ptr(), n);
+                }
+                self.last_slot = 4;
+                self.params.active_voice.store(0, Ordering::Release);
                 return false;
             }
             self.last_slot = slot;
@@ -523,17 +532,15 @@ mod tests {
             .collect();
         let mut left = input.clone();
         let mut right: Vec<f32> = input.iter().map(|x| -*x).collect();
-        let mut d = DryDelay::new(MAX_TRANSPORT_DELAY);
+        let mut d = DryDelay::new(992);
         let mut j = OutputJoin::default();
         for i in (0..4096).step_by(512) {
             let mut channels = [&mut left[i..i + 512], &mut right[i..i + 512]];
             d.apply(&mut channels, true);
             j.apply(&mut channels, false);
         }
-        assert_eq!(&left[MAX_TRANSPORT_DELAY..], &input[..4096 - MAX_TRANSPORT_DELAY]);
-        for (a, b) in right[MAX_TRANSPORT_DELAY..]
-            .iter()
-            .zip(&input[..4096 - MAX_TRANSPORT_DELAY]) {
+        assert_eq!(&left[992..], &input[..4096 - 992]);
+        for (a, b) in right[992..].iter().zip(&input[..4096 - 992]) {
             assert_eq!(*a, -*b);
         }
         let mut j = OutputJoin::default();
@@ -549,19 +556,19 @@ mod tests {
     }
     #[test]
     fn wave_link_512_transport_preserves_stereo() {
-        assert_eq!(transport_delay(512), 2400);
-        assert_eq!(transport_delay(256), 2400);
+        assert_eq!(transport_delay(512), 992);
+        assert_eq!(transport_delay(256), 736);
         assert_eq!(transport_delay(513), 0);
         let mut delay = DryDelay::new(transport_delay(512));
-        let mut left = [0.25; 4096];
-        let mut right = [-0.5; 4096];
-        for i in (0..4096).step_by(512) {
+        let mut left = [0.25; 2048];
+        let mut right = [-0.5; 2048];
+        for i in (0..2048).step_by(512) {
             delay.apply(&mut [&mut left[i..i + 512], &mut right[i..i + 512]], true);
         }
-        assert!(left[..MAX_TRANSPORT_DELAY].iter().all(|&x| x == 0.));
-        assert!(right[..MAX_TRANSPORT_DELAY].iter().all(|&x| x == 0.));
-        assert!(left[MAX_TRANSPORT_DELAY..].iter().all(|&x| x == 0.25));
-        assert!(right[MAX_TRANSPORT_DELAY..].iter().all(|&x| x == -0.5));
+        assert!(left[..992].iter().all(|&x| x == 0.));
+        assert!(right[..992].iter().all(|&x| x == 0.));
+        assert!(left[992..].iter().all(|&x| x == 0.25));
+        assert!(right[992..].iter().all(|&x| x == -0.5));
     }
     #[test]
     fn dry_delay_preserves_stereo_across_callbacks() {

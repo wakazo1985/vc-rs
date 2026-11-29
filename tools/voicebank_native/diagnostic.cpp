@@ -94,13 +94,13 @@ int wmain(int argc,wchar_t** argv){
   if(argc==4&&std::wstring(argv[1])==L"--smoke"){
    API a(argv[2]);Library vst(argv[3]);
    (void)vst.get<FARPROC>("GetPluginFactory");
-   require(a.delay()>0&&a.delay()<=2400,"invalid native delay");
+   require(a.delay()>0&&a.delay()<=992,"invalid native delay");
    std::cout<<"DLL_LOAD_AND_EXPORTS_PASS; GPU inference not exercised\n";return 0;
   }
   require(argc==5,"Usage: VoiceBank_Diagnostic <core.dll> <VoiceBank.vst3 bundle folder> <48k mono PCM16 WAV> <output folder>");
   API a(argv[1]);auto src=load_wav(argv[3]);fs::path out=argv[4];fs::create_directories(out);
   Engine engine(a,argv[2]);TimerResolution timer;
-  auto delay=a.delay();require(delay>0&&delay<=2400,"invalid scheduled delay");
+  auto delay=a.delay();require(delay>0&&delay<=992,"invalid scheduled delay");
   std::ofstream log(out/"realtime.csv");require(bool(log),"log open failed");
   log<<"slot,block,scheduled_delay_samples,callback_p99_ms,callback_max_ms,callback_budget_misses,input_overrun,output_overrun,underrun_samples,late_samples,worker_failures,discontinuities,rms,clipped_samples,nonfinite,pass\n";
   bool all=true;

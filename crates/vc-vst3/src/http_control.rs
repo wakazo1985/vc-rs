@@ -622,7 +622,7 @@ mod tests {
         let p = VcRvcParams::default();
         p.shortcut_events.store(2, Ordering::Relaxed);
         p.last_shortcut.store(2, Ordering::Release);
-        p.set_hotkey_voice(2);
+        p.set_selected_voice(2);
         let s: serde_json::Value = serde_json::from_str(&state(&p)).unwrap();
         assert_eq!(s["selected"], 2);
         assert_eq!(s["ready_mask"], 0);

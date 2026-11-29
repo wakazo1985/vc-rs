@@ -18,7 +18,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Compile existing frontend with native runtime only
         run: cargo check -p vc-vst3 --no-default-features --features native-voicebank
-      - name: Test native hold shortcut state machine
+      - name: Test persistent character shortcut and independent held echo
         run: cargo test -p vc-vst3 --no-default-features --features native-voicebank --lib hotkeys::tests
       - name: Test constant-latency original path
         run: cargo test -p vc-vst3 --no-default-features --features native-voicebank --lib runtime::tests

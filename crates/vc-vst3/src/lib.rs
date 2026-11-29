@@ -186,7 +186,7 @@ mod native_mic_tests {
     fn startup_resets_live_voice_and_echo_even_after_saved_selection() {
         let p = VcRvcParams::default();
         p.set_selected_voice(3);
-        p.set_hotkey_voice(2);
+        p.set_selected_voice(2);
         p.echo_held.store(true, Ordering::Release);
         p.echo_hotkey.store(true, Ordering::Release);
         p.reset_startup_voice();
