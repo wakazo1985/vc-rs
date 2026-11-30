@@ -40,12 +40,11 @@ change("worker/rvc_worker.py",'''            processed = engine.process(
                 read_value(shared, 64, "I"),
             )''','''            processed = engine.process(read_value(shared, 68, "I"), input_view[:frames])''')
 assert process_ast(worker.read_text(encoding="utf-8"))==original
-# Selection is a normal host parameter, independent from runtime/model paths.
-change("src/RvcParameters.hpp","    kParamOutputGain,\n    kParamStatus,","    kParamOutputGain,\n    kParamVoice,\n    kParamStatus,")
-change("src/RVCRealtime.h","  kOutputGain,\n  kNumParams","  kOutputGain,\n  kVoice,\n  kNumParams")
+# Voice selection is independent of the 12 official host parameters.
+change("src/WorkerClient.hpp","    void setEnabled(bool enabled) noexcept;","    void setEnabled(bool enabled) noexcept;\n    void selectVoice(unsigned slot) noexcept { if (slot < 5) voiceSlot_.store(slot, std::memory_order_release); }\n    unsigned selectedVoice() const noexcept { return voiceSlot_.load(std::memory_order_acquire); }")
+change("src/WorkerClient.hpp","    std::array<std::atomic<float>, kParameterCount> parameters_ {};","    std::array<std::atomic<float>, kParameterCount> parameters_ {};\n    std::atomic<unsigned> voiceSlot_ {0};")
 change("src/WorkerClient.cpp","constexpr uint32_t kProtocolVersion = 1;","constexpr uint32_t kProtocolVersion = 2;")
-change("src/WorkerClient.cpp",'    writeAt<uint32_t>(ipc_->view, 64, static_cast<uint32_t>(std::round(parameters_[kParamF0Method].load(std::memory_order_relaxed))));','    writeAt<uint32_t>(ipc_->view, 64, static_cast<uint32_t>(std::round(parameters_[kParamF0Method].load(std::memory_order_relaxed))));\n    writeAt<uint32_t>(ipc_->view, 68, static_cast<uint32_t>(std::clamp(std::round(parameters_[kParamVoice].load(std::memory_order_relaxed)), 0.0f, 4.0f)));')
-change("src/RVCRealtime.cpp",'  GetParam(kOutputGain)->InitDouble("Output", 0.0, -18.0, 12.0, 0.1, "dB");','  GetParam(kOutputGain)->InitDouble("Output", 0.0, -18.0, 12.0, 0.1, "dB");\n  GetParam(kVoice)->InitEnum("Voice", 0, {"Original", "Toddler", "Girl", "Low Male", "Robot"});')
+change("src/WorkerClient.cpp",'    writeAt<uint32_t>(ipc_->view, 64, static_cast<uint32_t>(std::round(parameters_[kParamF0Method].load(std::memory_order_relaxed))));','    writeAt<uint32_t>(ipc_->view, 64, static_cast<uint32_t>(std::round(parameters_[kParamF0Method].load(std::memory_order_relaxed))));\n    writeAt<uint32_t>(ipc_->view, 68, selectedVoice());')
 # Keep the upstream ring buffers and sample transport. Remove the upstream
 # automatic dry blend for selected characters; on not-ready, output silence
 # rather than accidentally returning the raw voice.
@@ -54,7 +53,7 @@ change("src/RVCRealtime.cpp",'''  if (!requested || !mWorker.isReady()) {
     passthrough();
     return;
   }''','''  if (!requested || !mWorker.isReady()) {
-    if (requested && GetParam(kVoice)->Int() != 0) {
+    if (requested && mWorker.selectedVoice() != 0) {
       for (int channel = 0; channel < nOut; ++channel)
         std::memset(outputs[channel], 0, static_cast<size_t>(nFrames) * sizeof(sample));
     } else {
@@ -64,17 +63,16 @@ change("src/RVCRealtime.cpp",'''  if (!requested || !mWorker.isReady()) {
   }''')
 change("src/RVCRealtime.cpp","  const float mix = static_cast<float>(GetParam(kDryWet)->Value() / 100.0);","  const float mix = 1.0f; // VoiceBank output is exclusively the selected worker stream.")
 change("src/RVCRealtime.cpp","  mActiveBlend = std::min(1.0f, mActiveBlend + static_cast<float>(nFrames) / 2048.0f);","  mActiveBlend = 1.0f; // Do not blend raw voice into a character.")
-# Temporary selector in the existing MIX location; stage 05 will finalize UI.
-change("src/RVCRealtime.cpp","      graphics->AttachControl(new RVCSliderControl(cell.GetPadded(-8.f), sliders[i].param,\n                                                   sliders[i].label, style, true, EDirection::Horizontal));","      if (sliders[i].param == kDryWet)\n        graphics->AttachControl(new IVMenuButtonControl(cell.GetPadded(-8.f), kVoice, \"VOICE\", style));\n      else\n        graphics->AttachControl(new RVCSliderControl(cell.GetPadded(-8.f), sliders[i].param,\n                                                   sliders[i].label, style, true, EDirection::Horizontal));")
-# The official VST2 smoke harness checks the exact parameter count.
-# VoiceBank adds one selection parameter; preserve its other checks and
-# additionally verify that the new parameter is exposed as Voice.
-change("tools/vst2_smoke.cpp", "    const VstInt32 paramsCount = effect->numParams;", """    const VstInt32 paramsCount = effect->numParams;
-    char voiceName[64] = {};
-    if (paramsCount == 13)
-        effect->dispatcher(effect, effGetParamName, 12, 0, voiceName, 0.0f);
-    const bool voiceParameterOK = std::string(voiceName) == "Voice";""")
-change("tools/vst2_smoke.cpp", "paramsCount != 12 || maxError > 1e-6f", "paramsCount != 13 || !voiceParameterOK || maxError > 1e-6f")
+# Retain every official control. Separate temporary selection buttons in
+# the unused space above the bottom row (stage 05 finalizes presentation).
+change("src/RVCRealtime.cpp","    // Bottom row: F0 method, output gain, engine toggle — one shared baseline",'''    const char* voiceNames[] = {"ORIGINAL", "TODDLER", "GIRL", "LOW MALE", "ROBOT"};
+    for (unsigned slot = 0; slot < 5; ++slot) {
+      const float x = 30.f + slot * 145.f;
+      graphics->AttachControl(new IVButtonControl(IRECT(x, 522.f, x + 140.f, 552.f),
+        [this, slot](IControl*) { mWorker.selectVoice(slot); }, voiceNames[slot], style, true));
+    }
+    // Bottom row: F0 method, output gain, engine toggle — one shared baseline''')
+# Do not change upstream tests or host parameter enumeration.
 change("config.h",'#define PLUG_NAME "RVC Realtime"','#define PLUG_NAME "VoiceBank Official RVC"')
 change("config.h","#define PLUG_UNIQUE_ID 'Rvcr'","#define PLUG_UNIQUE_ID 'Vbof'")
 for name in ("voicebank_bank.py","voicebank_profiles.py","VoiceBank_02_Profiles.json"):
