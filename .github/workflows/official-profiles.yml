@@ -1,0 +1,34 @@
+name: Stage 06 character profile review
+on:
+  push:
+    branches: [voicebank/official-only-restart-20261130]
+    paths:
+      - '.github/workflows/official-profiles.yml'
+      - 'tools/review_character_profiles.py'
+      - 'tools/test_review_character_profiles.py'
+      - 'VoiceBank_Model_Originals.json'
+      - 'RVC'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Verify character records without modifying them
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tools -p test_review_character_profiles.py -v
+          if ($LASTEXITCODE) { throw 'Profile tests failed' }
+          python tools/review_character_profiles.py
+          if ($LASTEXITCODE) { throw 'Profile range review failed' }
+          git diff --exit-code
+          if ($LASTEXITCODE) { throw 'Tracked source or records changed' }
+          Write-Host 'Range checks only; model identity and sound NOT VERIFIED.'
