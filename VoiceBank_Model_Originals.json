@@ -35,7 +35,6 @@
       "parameters": {
         "pitch_shift_semitones": 12,
         "index_rate": null,
-        "protect": null,
         "rms_mix_rate": null,
         "f0_method": "rmvpe",
         "speaker_id": 0
@@ -57,8 +56,11 @@
         "pitch_shift_semitones": "user specified +12",
         "index_rate": "Not published or confirmed; no value assigned.",
         "rms_mix_rate": "Not published or confirmed; no value assigned.",
-        "speaker_id": "official realtime RVC fixed speaker 0",
-        "protect": "unavailable in official realtime worker; not applied"
+        "speaker_id": "official realtime RVC fixed speaker 0"
+      },
+      "historical_offline_reference_only": {
+        "protect": null,
+        "provenance": "unavailable in official realtime worker; not applied"
       }
     },
     "girl": {
@@ -79,7 +81,6 @@
       "parameters": {
         "pitch_shift_semitones": 15,
         "index_rate": 1,
-        "protect": 0.33,
         "rms_mix_rate": 0.25,
         "f0_method": "rmvpe",
         "speaker_id": 0
@@ -91,6 +92,9 @@
         "samples": 399200,
         "channels": 1,
         "pcm_bits": 16
+      },
+      "historical_offline_reference_only": {
+        "protect": 0.33
       }
     },
     "male_low": {
@@ -115,7 +119,6 @@
       "parameters": {
         "pitch_shift_semitones": -12,
         "index_rate": 0,
-        "protect": 0.33,
         "rms_mix_rate": 1,
         "f0_method": "rmvpe",
         "speaker_id": 0
@@ -145,6 +148,9 @@
         "samples": 455040,
         "channels": 1,
         "pcm_bits": 16
+      },
+      "historical_offline_reference_only": {
+        "protect": 0.33
       }
     },
     "robot": {
@@ -169,7 +175,6 @@
       "parameters": {
         "pitch_shift_semitones": -16,
         "index_rate": 0,
-        "protect": 0.33,
         "rms_mix_rate": 1,
         "f0_method": "rmvpe",
         "speaker_id": 0
@@ -199,8 +204,11 @@
         "samples": 455040,
         "channels": 1,
         "pcm_bits": 16
+      },
+      "historical_offline_reference_only": {
+        "protect": 0.33
       }
     }
   },
-  "policy": "Source records and previously saved settings only. No runtime gate, conversion, download, mandatory ZIP, common inference asset replacement or new parameter values. Unknown fingerprints and parameters remain null. Existing recorded hashes must be compared with original files; fixture results are not model verification."
+  "policy": "Source records and previously saved settings only. No runtime gate, conversion, download, mandatory ZIP, common inference asset replacement or new parameter values. Unknown fingerprints and parameters remain null. Existing recorded hashes must be compared with original files; fixture results are not model verification. Protect is historical offline reference metadata only, not a current VST3 parameter or requirement. Do not implement it to reproduce a historical setting."
 }

@@ -32,6 +32,9 @@ This section supersedes the earlier Stage 01 requirements record. Old implementa
 - Preserve the supplied original model files. Model records, including recorded pitch and other parameters, are historical reference data. Do not load unverified or superseded settings as new defaults. Confirm current model and parameter choices against the user's latest explicit instructions and original sources in the model-verification/profile stages.
 - No independent ONNX conversion, large model transfer to the build environment, or reuse of broken application code. No unapproved changes to algorithms, queues, timing, buffer sizes, parameters, frameworks or dependencies.
 
+### Protect correction
+The pinned official realtime VST3 worker and parameter definitions do not expose Protect (RVCRealtimeVST/worker/rvc_worker.py and RVCRealtimeVST/src/RvcParameters.hpp). Historical offline Protect values are separated from model parameter records; they are not VST3 requirements. No Protect algorithm or substitute is to be added on the basis of these historical records. Historical measurements remain unchanged. This correction does not establish voice quality equivalence; that must be verified with actual audio.
+
 ### Engineering choices not yet established
 The pinned official upstream is a reference baseline, not approval to adopt every part of its architecture. Stage 02 must examine its actual source and alternatives against the current requirements. No new keyboard polling interval, echo DSP, switch strategy, port, framework or runtime policy is selected here.
 
@@ -40,4 +43,4 @@ Stage 02: compare official implementations and document evidence and exact adopt
 Stage 03: runtime; 04: source/model verification; 05: basic conversion; 06: profiles and sound; 07: switching; 08: shortcuts; 09: echo; 10: HTML/HTTP; 11: routing/lifecycle; 12: measured performance; 13: integration; 14: package.
 The previously passing baseline CI is not proof of GPU audio conversion or Wave Link host operation. Unpublished model-specific settings and actual audio performance are not verified. No claim of completed application functionality.
 
-Only requirements documentation is changed in this revision.
+This correction changes requirements documentation and model metadata only. Official source and runtime code are unchanged.
