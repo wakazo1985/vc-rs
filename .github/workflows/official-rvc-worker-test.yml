@@ -1,12 +1,12 @@
-name: Official RVC Stage 02
+name: Official RVC Stage 03 Worker Test Tool
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage02-approved-a-20261201
+      - clean-build/official-rvc-stage03-worker-check-20261201
 permissions:
   contents: read
 jobs:
-  official-build:
+  official-worker-tool:
     runs-on: windows-2022
     steps:
       - name: Retrieve official source
@@ -20,9 +20,11 @@ jobs:
         shell: powershell
         working-directory: RVC-Official/RVCRealtimeVST
         run: powershell -ExecutionPolicy Bypass -File .\scripts\test-all.ps1 -SkipWorker
-      - name: Upload official build ZIP unchanged
+      - name: Upload official worker test files unchanged
         uses: actions/upload-artifact@v4
         with:
-          name: Official-RVC-Stage02-Win64
-          path: RVC-Official/RVCRealtimeVST/dist/RVCRealtime-Win64.zip
+          name: Official-RVC-Worker-Test-Win64
+          path: |
+            RVC-Official/RVCRealtimeVST/build/Release/rvc-worker-smoke.exe
+            RVC-Official/RVCRealtimeVST/build/Release/RVCRealtime.resources/worker/rvc_worker.py
           if-no-files-found: error
