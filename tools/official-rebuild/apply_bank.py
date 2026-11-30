@@ -32,7 +32,7 @@ class VoiceBank:
         if models.name.lower() != "models":
             raise RuntimeError("Select a PTH in models/toddler, girl, male or robot")
         profiles = json.loads(Path(__file__).with_name("VoiceBank_03_Presets.json").read_text(encoding="utf-8-sig"))
-        presets = {v["shortcut"]: v["rvc"] for v in profiles["presets"].values()}
+        presets = {name: v["rvc"] for name, v in profiles["presets"].items()}
         def original_file(folder, extension, expected):
             for path in sorted(folder.glob("*" + extension)):
                 with path.open("rb") as handle:
@@ -42,7 +42,7 @@ class VoiceBank:
         # Validate every original before allocating GPU resources.
         jobs = []
         for slot, name in enumerate(self.names[1:], 1):
-            preset = presets["F" + str(slot+5)]
+            preset = presets["male_low" if name == "male" else name]
             fp = preset["stage02_model_fingerprint"]
             folder = models / name
             model = original_file(folder, ".pth", fp["pth_sha256"])
@@ -115,10 +115,10 @@ insert("RVCRealtimeVST/worker/rvc_worker.py", "    def __init__(self, cfg: dict)
 insert("RVCRealtimeVST/worker/rvc_worker.py", "            self.config,\n            None,\n", "            self.config,\n            last_rvc,\n")
 insert("RVCRealtimeVST/worker/rvc_worker.py", "        for slot, model, index, params in jobs:\n", "        last_rvc = None\n        for slot, model, index, params in jobs:\n")
 insert("RVCRealtimeVST/worker/rvc_worker.py", "            engine = RVCStreamEngine(one)\n", "            engine = RVCStreamEngine(one, last_rvc)\n            last_rvc = engine.rvc\n")
-# Use the known F6 embedder if present (not a replacement checkpoint).
-# F6 Applio-specific F0 algorithm/protect are not part of official realtime RVC.
+# Use the known F8 embedder if present (not a replacement checkpoint).
+# F8 Applio-specific F0 algorithm/protect are not part of official realtime RVC.
 # Expose this limitation in candidate status rather than silently claim parity.
-# Separate F6 from the shared official embedder.
+# Separate F8 from the shared official embedder.
 insert("RVCRealtimeVST/worker/rvc_worker.py", """            engine = RVCStreamEngine(one, last_rvc)
             last_rvc = engine.rvc""", """            if slot == 1:
                 import os, sys
@@ -130,7 +130,7 @@ insert("RVCRealtimeVST/worker/rvc_worker.py", """            engine = RVCStreamE
                               Path(cfg["rvc_root"]) / "assets" / "applio_contentvec"]
                 embedder = next((p for p in candidates if (p/"config.json").is_file() and (p/"pytorch_model.bin").is_file()), None)
                 if embedder is None:
-                    raise RuntimeError("F6 original Applio ContentVec folder with config.json and pytorch_model.bin required")
+                    raise RuntimeError("F8 original Applio ContentVec folder with config.json and pytorch_model.bin required")
                 with (embedder/"pytorch_model.bin").open("rb") as handle:
                     actual = hashlib.file_digest(handle,"sha256").hexdigest()
                 # The original embedder is selected by path, no format conversion.
@@ -169,7 +169,7 @@ insert("RVCRealtimeVST/src/WorkerClient.cpp", """    if (thread_.joinable())
 
 void WorkerClient::keyMain()
 {
-    constexpr int keys[] = {VK_F5, VK_F6, VK_F7, VK_F8, VK_F9};
+    constexpr int keys[] = {VK_F7, VK_F8, VK_F9, VK_F10, VK_F11};
     bool previous[5] = {};
     bool armed = false;
     bool echoArmed = false;
