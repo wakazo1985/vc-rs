@@ -12,6 +12,9 @@ function Get-RegisteredVoiceModels {
     $registered = [ordered]@{}
     foreach ($model in $spec.models.PSObject.Properties) {
         $profile = $model.Value
+        if ($profile.status -eq "pending_original_file_hashes_and_unspecified_settings" -and ($null -eq $profile.fingerprints.pth_sha256 -or $null -eq $profile.fingerprints.index_sha256 -or $null -eq $profile.parameters.index_rate -or $null -eq $profile.parameters.rms_mix_rate -or $null -eq $profile.parameters.speaker_id)) {
+            throw "$($model.Name): original file hashes and model settings not established"
+        }
         $folder = Join-Path $rootPath $profile.folder
         if (!(Test-Path -LiteralPath $folder -PathType Container)) {
             throw "Missing character directory: $($model.Name)"

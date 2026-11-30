@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from pathlib import Path
 import json
 import subprocess
-import sys
 
 @dataclass(frozen=True)
 class Voice:
@@ -25,7 +24,7 @@ def read_registered_models(cfg, resource_dir):
         raise RuntimeError("Model registration failed: " + result.stderr.decode("utf-8", "replace"))
     return json.loads(result.stdout.decode("utf-8-sig"))
 
-def open_sessions(cfg, registered, upstream_engine, root):
+def open_sessions(cfg, registered, upstream_engine):
     # Validate the pinned official shared inference assets before opening any session.
     import hashlib
     runtime = Path(cfg["rvc_root"]).resolve()
@@ -39,17 +38,6 @@ def open_sessions(cfg, registered, upstream_engine, root):
                 raise ValueError("Official inference asset SHA256 mismatch: " + str(path))
         if path.suffix == ".json":
             json.loads(path.read_text(encoding="utf-8"))
-    # Do not change the default embedder in global module state.
-    # The application needs the exact original toddler feature extractor.
-    toddler_path = root / "engine" / "applio_contentvec"
-    import hashlib
-    weight = toddler_path / "pytorch_model.bin"
-    if not (toddler_path / "config.json").is_file() or not weight.is_file():
-        raise FileNotFoundError("Original Applio ContentVec is required for toddler")
-    with weight.open("rb") as stream:
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
-    if actual != "d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e":
-        raise ValueError("Toddler ContentVec original SHA256 mismatch")
     voices = {}
     for slot, identity in enumerate(("toddler", "girl", "male_low", "robot"), 1):
         entry = registered[identity]
@@ -59,8 +47,6 @@ def open_sessions(cfg, registered, upstream_engine, root):
         args = (p["pitch_shift_semitones"], 0.0, p["index_rate"],
                 p.get("rms_mix_rate", p.get("volume_envelope")), -60.0, 0)
         local = dict(cfg, model_path=entry["model_path"], index_path=entry["index_path"])
-        if identity == "toddler":
-            local["hubert_model_path"] = str(toddler_path)
         engine = upstream_engine(local)
         if getattr(engine.rvc, "net_g", None) is None:
             raise RuntimeError("Official RVC failed to initialize: " + identity)

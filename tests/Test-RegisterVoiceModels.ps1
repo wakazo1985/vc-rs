@@ -15,9 +15,10 @@ try {
             $m.Value.fingerprints."$($ext)_sha256" = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
         }
     }
+    $spec.models.toddler.status = "fixture_only"
     $spec | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $fixture -Encoding UTF8
     $result = Get-RegisteredVoiceModels -Root $root -Specification $fixture
-    if ($result.Count -ne 4 -or $result.toddler.parameters.pitch_shift_semitones -ne 20 -or $result.girl.parameters.index_rate -ne 1) { throw 'Incorrect registration' }
+    if ($result.Count -ne 4 -or $result.toddler.parameters.pitch_shift_semitones -ne 12 -or $result.girl.parameters.index_rate -ne 1) { throw 'Incorrect registration' }
     $target=$result.girl.model_path
     function Expect-Rejection([string]$Message) {
         $failure = $null

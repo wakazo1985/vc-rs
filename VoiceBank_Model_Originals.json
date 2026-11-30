@@ -16,32 +16,42 @@
     "toddler": {
       "key": "F8",
       "folder": "models/toddler",
-      "model_name": "Maxwell Young (Fantastic Max)",
+      "model_name": "Roo - Nikita Hopkins",
       "source_files": [
-        "maxwellyoung(FantasticMax).zip"
+        "roo-NH(WinnieThePooh).zip"
       ],
-      "source": null,
-      "fingerprints": {
-        "pth_sha256": "be2f20b934aa3609938342cc594580789353cf5e481b5a4c3f3a153087b7189c",
-        "index_sha256": "7c85797b306cae78043a0fa1c6280f1af9fd11f163fd746ccad76516705a4163"
+      "source": {
+        "repo": "VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2",
+        "revision": "0141f413468140ed3c9fb4346717eaf3f583d870",
+        "archive_sha256": "365154ba20977d2fe9a4ef5f22b4cff5b2596261746e4529a7f01a98deb65ae3",
+        "archive_sha256_origin": "Hugging Face published metadata; archive not downloaded"
       },
-      "reference_engine": "Applio",
-      "reference_engine_commit": "b04a24baec709cbfac1e4bb9e960dde730906b62",
+      "fingerprints": {
+        "pth_sha256": null,
+        "index_sha256": null
+      },
+      "reference_engine": "RVC WebUI",
+      "reference_engine_commit": "81eed5e8f68b6bed1789f682fe78cdd324495afc",
       "parameters": {
-        "pitch_shift_semitones": 20,
-        "index_rate": 0.75,
-        "protect": 0.5,
-        "volume_envelope": 1,
+        "pitch_shift_semitones": 12,
+        "index_rate": null,
+        "protect": null,
+        "rms_mix_rate": null,
         "f0_method": "rmvpe",
-        "speaker_id": 0
+        "speaker_id": null
       },
       "reference_audio": {
-        "file": "基準音声/F6_幼児_Maxwell.wav",
-        "wav_sha256": "31b72d5dbadab6840e9fa3a444ae663028aad75c1351ee4867b7b1fd830ae0a4",
+        "page": "https://voice-models.com/model/9Jc",
+        "input": "Female",
+        "pitch_shift_semitones": 12
+      },
+      "status": "pending_original_file_hashes_and_unspecified_settings",
+      "training": {
+        "version": "v2",
         "sample_rate_hz": 48000,
-        "samples": 479040,
-        "channels": 1,
-        "pcm_bits": 16
+        "vocoder": "HiFi-GAN",
+        "f0_method": "rmvpe",
+        "epochs": 250
       }
     },
     "girl": {

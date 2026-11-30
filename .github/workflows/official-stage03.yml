@@ -31,10 +31,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Integration failed' }
           python -m py_compile RVC/RVCRealtimeVST/worker/rvc_worker.py RVC/RVCRealtimeVST/worker/voice_session.py RVC/infer/hubert.py RVC/infer/rtrvc.py
           if ($LASTEXITCODE) { throw 'Python syntax check failed' }
-          git -C RVC diff --exit-code -- RVCRealtimeVST/config.h RVCRealtimeVST/tools RVCRealtimeVST/scripts RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/RVCRealtime.h
+          git -C RVC diff --exit-code -- infer configs tools RVCRealtimeVST/config.h RVCRealtimeVST/tools RVCRealtimeVST/scripts RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/RVCRealtime.h
           if ($LASTEXITCODE) { throw 'Official parameter, identity or validation changes' }
           $actual=@(git -C RVC diff --name-only)
-          $allowed=@('infer/hubert.py','infer/rtrvc.py','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/RVCRealtime.cpp')
+          $allowed=@('RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/RVCRealtime.cpp')
           if (@($actual | Where-Object {$_ -notin $allowed}).Count) { throw 'Unexpected source changes' }
       - name: Official VST format tests
         shell: pwsh
@@ -48,7 +48,7 @@ jobs:
           New-Item -ItemType Directory -Force report | Out-Null
           git -C RVC diff --stat | Set-Content report/changes.txt
           git -C RVC diff | Set-Content report/official-diff.txt
-          @('Routing tested with mock engines.','No real models or Wave Link runtime tested.','Protect is not implemented in official realtime engine.','Original toddler embedder loading compatibility and runtime transition audio unverified.','The official Mix and Active Blend are preserved; queued output transitions need stage 06 review.','Not a distributable plugin package.') | Set-Content report/status.txt
+          @('Routing tested with mock engines.','No real models or Wave Link runtime tested.','Protect is not implemented in official realtime engine.','Roo original file hashes and unspecified parameters pending; runtime registration blocked. Official shared embedder compatibility and transition audio unverified.','The official Mix and Active Blend are preserved; queued output transitions need stage 06 review.','Not a distributable plugin package.') | Set-Content report/status.txt
       - uses: actions/upload-artifact@v4
         with:
           name: official-only-stage03-report
