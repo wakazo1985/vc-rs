@@ -1,0 +1,30 @@
+name: Official-only stage 02 registration
+on:
+  push:
+    branches: [voicebank/official-only-restart-20261130]
+permissions:
+  contents: read
+jobs:
+  registration:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Validate source pin and original data
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $pin=(git ls-tree HEAD RVC)
+          if ($pin -notmatch '160000 commit 81eed5e8f68b6bed1789f682fe78cdd324495afc') { throw 'Incorrect official pin' }
+          $original=Get-Content VoiceBank_Model_Originals.json -Raw | ConvertFrom-Json
+          if ($original.models.PSObject.Properties.Name.Count -ne 4) { throw 'Incorrect model count' }
+          foreach ($p in $original.models.PSObject.Properties) {
+            foreach ($h in $p.Value.fingerprints.PSObject.Properties) {
+              if ($h.Value -notmatch '^[a-f0-9]{64}$') { throw 'Invalid original SHA256' }
+            }
+          }
+      - name: Windows registration tests
+        shell: pwsh
+        run: ./tests/Test-RegisterVoiceModels.ps1
