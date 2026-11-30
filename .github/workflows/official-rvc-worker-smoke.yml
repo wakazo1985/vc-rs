@@ -58,8 +58,9 @@ jobs:
           Copy-Item (Join-Path $p 'THIRD_PARTY_NOTICES.md') $out
           git -C $env:RVC_ROOT rev-parse HEAD | Set-Content (Join-Path $out 'upstream-revision.txt')
           git -C $env:RVC_ROOT submodule status --recursive | Set-Content (Join-Path $out 'submodules.txt')
-          Get-ChildItem $out -Recurse -File | Get-FileHash -Algorithm SHA256 | Format-List | Out-File (Join-Path $out 'SHA256.txt')
           'Build only. No GPU or model inference test was run.' | Set-Content (Join-Path $out 'TEST_SCOPE.txt')
+          $hashes = @(Get-ChildItem $out -Recurse -File | Where-Object { $_.FullName -ne (Join-Path $out 'SHA256.txt') } | Get-FileHash -Algorithm SHA256)
+          $hashes | Format-List | Out-File (Join-Path $out 'SHA256.txt')
       - uses: actions/upload-artifact@v4
         with:
           name: Official-RVC-Stage03-WorkerSmoke
