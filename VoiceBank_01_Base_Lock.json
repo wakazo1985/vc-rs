@@ -1,0 +1,49 @@
+{
+  "stage": "01",
+  "project": "VoiceBank for Wave Link",
+  "upstream": {
+    "repository": "https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git",
+    "commit": "81eed5e8f68b6bed1789f682fe78cdd324495afc",
+    "path": "RVC",
+    "inference_changes_allowed": false
+  },
+  "runtime": {
+    "python": "3.12 x64",
+    "torch": "2.7.1+cu128",
+    "torchaudio": "2.7.1+cu128",
+    "cuda": "12.8",
+    "requirements": "RVC/requirments_cu128_py312.txt",
+    "portable_archive": "RVC20260718Nvidia50x0.7z",
+    "portable_archive_sha256": "d258bc0cbcce07136f05781f04aafb6f5e02c593f88c8fe8c62a4ab683751467",
+    "note": "Portable environment and pinned source are distinct. Do not mix inference files from different revisions."
+  },
+  "controls": {
+    "F7": "original",
+    "F8": "toddler",
+    "F9": "girl",
+    "F10": "male_low",
+    "F11": "robot",
+    "F12": "echo_hold",
+    "individually_configurable": true
+  },
+  "presets": {
+    "artifact_id": 15258534174,
+    "run_id": 46134456010,
+    "lookup": "character identity, not legacy shortcut",
+    "preserve_original_parameters": true
+  },
+  "evidence": {
+    "official_reference_run": 46297363394,
+    "official_reference_artifact": 15323753947,
+    "windows_dependency_run": 46337490697,
+    "archive_inventory_run": 46336902080
+  },
+  "limits": [
+    "No model conversion",
+    "No custom inference or signal processing replacement",
+    "No model payload in Git",
+    "No administrator required for normal use",
+    "No assertion of Wave Link or CUDA runtime success from format or CPU checks"
+  ],
+  "status": "baseline only; no integrated product"
+}
