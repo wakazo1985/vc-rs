@@ -1,0 +1,28 @@
+name: Official RVC Stage 02
+on:
+  push:
+    branches:
+      - clean-build/official-rvc-stage02-approved-a-20261201
+permissions:
+  contents: read
+jobs:
+  official-build:
+    runs-on: windows-2022
+    steps:
+      - name: Retrieve official source
+        shell: powershell
+        run: |
+          git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
+          Set-Location RVC-Official
+          git checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          git submodule update --init --recursive
+      - name: Run official build and validation
+        shell: powershell
+        working-directory: RVC-Official/RVCRealtimeVST
+        run: powershell -ExecutionPolicy Bypass -File .\scripts\test-all.ps1 -SkipWorker
+      - name: Upload official build ZIP unchanged
+        uses: actions/upload-artifact@v4
+        with:
+          name: Official-RVC-Stage02-Win64
+          path: RVC-Official/RVCRealtimeVST/dist/RVCRealtime-Win64.zip
+          if-no-files-found: error
