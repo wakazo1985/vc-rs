@@ -20,3 +20,6 @@ F7 original; F8 toddler; F9 girl; F10 low male; F11 robot; F12 echo while held. 
 
 ## Status
 Clean source baseline and preserved preset data only. No new functional integration is claimed. Existing upstream reference build passed VST format tests (run 46297363394); not a model or Wave Link runtime test. No repetition of that build is required to establish this source pin. Prior integration branches are excluded.
+
+## Stage 05 local controls
+Open http://127.0.0.1:17845/control.html while the VST3 instance is loaded. POST /api/voice/0 through /api/voice/4 with X-VoiceBank: 1; GET /api/state. Key changes persist in %LOCALAPPDATA%/VoiceBank/keys.txt. Fixed loopback port, one server instance; port conflict is displayed. UI shows requested voice, not confirmed converted audio. No admin privileges or separate control program. Worker automatic enablement and audio transition verification remain stage 06. Models are not bundled.

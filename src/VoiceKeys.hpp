@@ -43,6 +43,11 @@ public:
     explicit VoiceKeys(rvc::WorkerClient& worker):worker_(worker),poller_([this]{run();}) {}
     ~VoiceKeys(){stop_.store(true,std::memory_order_release);if(poller_.joinable())poller_.join();}
     bool echoHeld() const noexcept{return echo_.load(std::memory_order_acquire);}
+    std::array<int,6> keyMap() {std::lock_guard<std::mutex> lock(keysMutex_);return keys_;}
+    bool setKeys(const std::array<int,6>& keys) {
+        for(unsigned i=0;i<keys.size();++i){if(keys[i]<1||keys[i]>254)return false;for(unsigned j=0;j<i;++j)if(keys[i]==keys[j])return false;}
+        std::lock_guard<std::mutex> lock(keysMutex_);keys_=keys;return true;
+    }
     bool setKey(unsigned action,int vk) {
         if(action>=keys_.size() || vk<1 || vk>254) return false;
         std::lock_guard<std::mutex> lock(keysMutex_);
