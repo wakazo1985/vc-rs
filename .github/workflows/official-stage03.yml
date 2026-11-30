@@ -1,4 +1,4 @@
-name: Official-only stage 03-05 integration
+name: Official-only stage 03-06 integration
 on:
   push:
     branches: [voicebank/official-only-restart-20261130]
@@ -33,6 +33,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Controls integration failed' }
           python src/connect_official_http.py RVC
           if ($LASTEXITCODE) { throw 'HTTP integration failed' }
+          python src/connect_official_audio.py RVC
+          if ($LASTEXITCODE) { throw 'Audio routing integration failed' }
           python -m py_compile RVC/RVCRealtimeVST/worker/rvc_worker.py RVC/RVCRealtimeVST/worker/voice_session.py RVC/infer/hubert.py RVC/infer/rtrvc.py
           if ($LASTEXITCODE) { throw 'Python syntax check failed' }
           git -C RVC diff --exit-code -- infer configs tools RVCRealtimeVST/config.h RVCRealtimeVST/tools RVCRealtimeVST/scripts/test-all.ps1 RVCRealtimeVST/scripts/prepare-dependencies.ps1 RVCRealtimeVST/src/RvcParameters.hpp
@@ -54,6 +56,13 @@ jobs:
           if ($LASTEXITCODE) { throw 'Key test compilation failed' }
           ./TestVoiceKeys.exe
           if ($LASTEXITCODE) { throw 'Key state test failed' }
+      - name: Generation queue tests
+        shell: pwsh
+        run: |
+          cl /nologo /std:c++17 /EHsc /I RVC/RVCRealtimeVST/src tests/TestTaggedRing.cpp /Fe:TestTaggedRing.exe
+          if ($LASTEXITCODE) { throw 'Generation queue compile failed' }
+          ./TestTaggedRing.exe
+          if ($LASTEXITCODE) { throw 'Generation queue test failed' }
       - name: Local HTTP and persistence tests
         shell: pwsh
         run: |
@@ -72,7 +81,7 @@ jobs:
           New-Item -ItemType Directory -Force report | Out-Null
           git -C RVC diff --stat | Set-Content report/changes.txt
           git -C RVC diff | Set-Content report/official-diff.txt
-          @('Routing tested with mock engines.','No real models or Wave Link runtime tested.','Protect is not implemented in official realtime engine.','Roo ZIP and member bytes verified at registration on Windows; only fixture archive tested here. Unpublished audition values use explicitly documented official defaults. Official shared embedder compatibility and transition audio unverified.','The official Mix and Active Blend are preserved; queued output transitions need stage 06 review.','SDK mda source linked directly into VST3. No keyboard or held echo actual Wave Link test. HTTP and key persistence tested with a mock selection backend. Control server starts with VST3 instance; real Wave Link not tested. Not a distributable plugin package.') | Set-Content report/status.txt
+          @('Routing tested with mock engines.','No real models or Wave Link runtime tested.','Protect is not implemented in official realtime engine.','Roo ZIP and member bytes verified at registration on Windows; only fixture archive tested here. Unpublished audition values use explicitly documented official defaults. Official shared embedder compatibility and transition audio unverified.','VST3 selects original or mono converted output exclusively. Tagged queues discard stale generations; original fallback disabled. Actual GPU audio and Wave Link transitions remain unverified.','SDK mda source linked directly into VST3. No keyboard or held echo actual Wave Link test. HTTP and key persistence tested with a mock selection backend. Control server starts with VST3 instance; real Wave Link not tested. Not a distributable plugin package.') | Set-Content report/status.txt
       - uses: actions/upload-artifact@v4
         with:
           name: official-only-stage03-report
