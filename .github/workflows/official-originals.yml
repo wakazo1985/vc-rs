@@ -1,0 +1,40 @@
+name: Stage 04 original source and hash verifier
+on:
+  push:
+    branches: [voicebank/official-only-restart-20261130]
+    paths:
+      - '.github/workflows/official-originals.yml'
+      - 'tools/verify_model_originals.py'
+      - 'tools/test_verify_model_originals.py'
+      - 'RVC'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  originals:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Verify all tracked upstream code and locked submodules
+        shell: pwsh
+        run: |
+          if ((git -C RVC rev-parse HEAD).Trim() -ne '81eed5e8f68b6bed1789f682fe78cdd324495afc') { throw 'Unexpected upstream revision' }
+          git -C RVC diff --exit-code HEAD --
+          if ($LASTEXITCODE) { throw 'Upstream modified' }
+          $submodules = git -C RVC submodule status --recursive
+          if ($LASTEXITCODE -or ($submodules | Where-Object { $_ -match '^[-+U]' })) { throw 'Submodule mismatch' }
+          $submodules
+          git -C RVC submodule foreach --recursive 'git diff --exit-code HEAD --'
+          if ($LASTEXITCODE) { throw 'Submodule source modified' }
+      - name: Hash verifier fixture tests (not actual model verification)
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tools -p test_verify_model_originals.py -v
+          if ($LASTEXITCODE) { throw 'Verifier test failed' }
