@@ -12,7 +12,7 @@ function Get-ArchiveFingerprints {
         $hashes = @{}
         foreach ($ext in @('pth','index')) {
             $items = @($zip.Entries | Where-Object { [IO.Path]::GetExtension($_.Name) -eq ".$ext" })
-            if ($items.Count -ne 1) { throw "Original archive must contain exactly one .$ext: $archive" }
+            if ($items.Count -ne 1) { throw "Original archive must contain exactly one .${ext}: $archive" }
             $stream = $items[0].Open()
             try { $hashes[$ext] = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
             finally { $stream.Dispose() }
