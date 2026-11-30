@@ -1,0 +1,49 @@
+name: Official RVC Stage 03 CPU smoke test
+on:
+  push:
+    branches:
+      - clean-build/official-rvc-stage03-cpu-20261201
+permissions:
+  contents: read
+jobs:
+  official-cpu-test:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Retrieve official source
+        shell: powershell
+        run: |
+          git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
+          Set-Location RVC-Official
+          git checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          git submodule update --init --recursive
+      - name: Set up official Python version
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Install official CPU requirements
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirments_cpu_py312.txt
+          python -c "import torch; print('torch:', torch.__version__); print('cuda:', torch.version.cuda); print('cuda available:', torch.cuda.is_available())"
+      - name: Download public original inference assets
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          python -m pip install --upgrade huggingface_hub
+          hf download lj1995/VoiceConversionWebUI --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --include "hubert_base/*" --local-dir assets
+          hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --local-dir assets/rmvpe
+          hf download VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2 "roo-NH(WinnieThePooh).zip" --revision 0141f41 --local-dir .model-downloads
+          Expand-Archive -LiteralPath ".model-downloads/roo-NH(WinnieThePooh).zip" -DestinationPath ".model-downloads/roo"
+      - name: Execute official worker test
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          $model = @(Get-ChildItem -LiteralPath ".model-downloads/roo" -Recurse -File -Filter "*.pth")
+          $index = @(Get-ChildItem -LiteralPath ".model-downloads/roo" -Recurse -File -Filter "*.index")
+          if ($model.Count -ne 1 -or $index.Count -ne 1) { throw "The model archive must contain exactly one PTH and one INDEX." }
+          Get-FileHash -Algorithm SHA256 -LiteralPath $model[0].FullName,$index[0].FullName
+          powershell -ExecutionPolicy Bypass -File .\RVCRealtimeVST\scripts\test-worker.ps1 -RvcRoot (Get-Location).Path -Python (Get-Command python).Source -Model $model[0].FullName -Index $index[0].FullName
