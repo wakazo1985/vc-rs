@@ -1,4 +1,4 @@
-name: Official-only stage 03 selection
+name: Official-only stage 03-04 integration
 on:
   push:
     branches: [voicebank/official-only-restart-20261130]
@@ -29,12 +29,14 @@ jobs:
           if ($LASTEXITCODE) { throw 'Routing test failed' }
           python src/connect_official_selection.py RVC
           if ($LASTEXITCODE) { throw 'Integration failed' }
+          python src/connect_official_controls.py RVC
+          if ($LASTEXITCODE) { throw 'Controls integration failed' }
           python -m py_compile RVC/RVCRealtimeVST/worker/rvc_worker.py RVC/RVCRealtimeVST/worker/voice_session.py RVC/infer/hubert.py RVC/infer/rtrvc.py
           if ($LASTEXITCODE) { throw 'Python syntax check failed' }
-          git -C RVC diff --exit-code -- infer configs tools RVCRealtimeVST/config.h RVCRealtimeVST/tools RVCRealtimeVST/scripts RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/RVCRealtime.h
+          git -C RVC diff --exit-code -- infer configs tools RVCRealtimeVST/config.h RVCRealtimeVST/tools RVCRealtimeVST/scripts RVCRealtimeVST/src/RvcParameters.hpp
           if ($LASTEXITCODE) { throw 'Official parameter, identity or validation changes' }
           $actual=@(git -C RVC diff --name-only)
-          $allowed=@('RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/RVCRealtime.cpp')
+          $allowed=@('RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/CMakeLists.txt')
           if (@($actual | Where-Object {$_ -notin $allowed}).Count) { throw 'Unexpected source changes' }
       - name: Official VST format tests
         shell: pwsh
@@ -42,13 +44,21 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1 -SkipWorker
           if ($LASTEXITCODE) { throw 'VST format tests failed' }
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Key state tests
+        shell: pwsh
+        run: |
+          cl /nologo /std:c++17 /EHsc /I RVC/RVCRealtimeVST/src tests/TestVoiceKeys.cpp /Fe:TestVoiceKeys.exe
+          if ($LASTEXITCODE) { throw 'Key test compilation failed' }
+          ./TestVoiceKeys.exe
+          if ($LASTEXITCODE) { throw 'Key state test failed' }
       - name: Record changes
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force report | Out-Null
           git -C RVC diff --stat | Set-Content report/changes.txt
           git -C RVC diff | Set-Content report/official-diff.txt
-          @('Routing tested with mock engines.','No real models or Wave Link runtime tested.','Protect is not implemented in official realtime engine.','Roo ZIP and member bytes verified at registration on Windows; only fixture archive tested here. Unpublished audition values use explicitly documented official defaults. Official shared embedder compatibility and transition audio unverified.','The official Mix and Active Blend are preserved; queued output transitions need stage 06 review.','Not a distributable plugin package.') | Set-Content report/status.txt
+          @('Routing tested with mock engines.','No real models or Wave Link runtime tested.','Protect is not implemented in official realtime engine.','Roo ZIP and member bytes verified at registration on Windows; only fixture archive tested here. Unpublished audition values use explicitly documented official defaults. Official shared embedder compatibility and transition audio unverified.','The official Mix and Active Blend are preserved; queued output transitions need stage 06 review.','SDK mda source linked directly into VST3. No keyboard or held echo actual Wave Link test. Key reassignment UI pending stage 05. Not a distributable plugin package.') | Set-Content report/status.txt
       - uses: actions/upload-artifact@v4
         with:
           name: official-only-stage03-report
