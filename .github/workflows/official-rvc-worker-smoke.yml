@@ -1,0 +1,67 @@
+name: Official RVC worker smoke utility
+on:
+  push:
+    branches:
+      - clean-build/official-rvc-stage03-20261201
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Fetch pristine pinned upstream only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'rvc-stage03'
+          if (Test-Path $root) { throw 'Workspace exists' }
+          git config --global core.longpaths true
+          git clone --no-checkout https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git $root
+          if ($LASTEXITCODE) { throw 'Clone failed' }
+          git -C $root checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          if ($LASTEXITCODE) { throw 'Checkout failed' }
+          git -C $root submodule update --init --recursive
+          if ($LASTEXITCODE) { throw 'Submodule checkout failed' }
+          if ((git -C $root rev-parse HEAD).Trim() -ne '81eed5e8f68b6bed1789f682fe78cdd324495afc') { throw 'Revision mismatch' }
+          if (git -C $root status --porcelain --untracked-files=all) { throw 'Dirty source tree' }
+          $sub = git -C $root submodule status --recursive
+          $sub
+          if ($sub -match '^[+U-]') { throw 'Submodule mismatch' }
+          "RVC_ROOT=$root" >> $env:GITHUB_ENV
+      - name: Build original worker smoke target
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location (Join-Path $env:RVC_ROOT 'RVCRealtimeVST')
+          & .\scripts\prepare-dependencies.ps1
+          cmake -S . -B build -G 'Visual Studio 17 2022' -A x64 -DRVC_BUILD_SMOKE_TEST=ON
+          if ($LASTEXITCODE) { throw 'CMake configure failed' }
+          cmake --build build --config Release --target rvc-worker-smoke --parallel
+          if ($LASTEXITCODE) { throw 'Build failed' }
+      - name: Verify and package original test utility
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git -C $env:RVC_ROOT diff --exit-code --ignore-submodules=all HEAD --
+          if ($LASTEXITCODE) { throw 'Tracked source changed' }
+          git -C $env:RVC_ROOT submodule foreach --recursive 'git diff --exit-code HEAD --'
+          if ($LASTEXITCODE) { throw 'Tracked dependencies changed' }
+          $p = Join-Path $env:RVC_ROOT 'RVCRealtimeVST'
+          $out = Join-Path $env:RUNNER_TEMP 'stage03-smoke'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          Copy-Item (Join-Path $p 'build\Release\rvc-worker-smoke.exe') $out
+          Copy-Item (Join-Path $p 'build\Release\RVCRealtime.resources') $out -Recurse
+          $worker = Join-Path $out 'RVCRealtime.resources\worker\rvc_worker.py'
+          if ((Get-FileHash $worker).Hash -ne (Get-FileHash (Join-Path $p 'worker\rvc_worker.py')).Hash) { throw 'Worker mismatch' }
+          Copy-Item (Join-Path $p 'LICENSE.txt') $out
+          Copy-Item (Join-Path $p 'THIRD_PARTY_NOTICES.md') $out
+          git -C $env:RVC_ROOT rev-parse HEAD | Set-Content (Join-Path $out 'upstream-revision.txt')
+          git -C $env:RVC_ROOT submodule status --recursive | Set-Content (Join-Path $out 'submodules.txt')
+          Get-ChildItem $out -Recurse -File | Get-FileHash -Algorithm SHA256 | Format-List | Out-File (Join-Path $out 'SHA256.txt')
+          'Build only. No GPU or model inference test was run.' | Set-Content (Join-Path $out 'TEST_SCOPE.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Official-RVC-Stage03-WorkerSmoke
+          path: ${{ runner.temp }}/stage03-smoke/
+          if-no-files-found: error
