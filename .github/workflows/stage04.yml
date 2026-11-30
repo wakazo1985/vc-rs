@@ -1,0 +1,69 @@
+name: Stage 04 existing shortcut and held echo integration
+on:
+  push:
+    branches: [voicebank/official-base-01-20261130]
+    paths:
+      - 'apply_stage04.py'
+      - 'VoiceKeys.hpp'
+      - 'HoldEcho.hpp'
+      - 'test_stage04.cpp'
+      - 'CMakeLists.txt'
+      - '.github/workflows/stage04.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify and integrate official code
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git -C RVC rev-parse HEAD).Trim() -ne '81eed5e8f68b6bed1789f682fe78cdd324495afc') { throw 'Wrong upstream source' }
+          python test_stage03.py
+          if ($LASTEXITCODE) { throw 'Routing test failed' }
+          python apply_stage03.py RVC
+          if ($LASTEXITCODE) { throw 'Integration failed' }
+          python apply_stage04.py RVC
+          if ($LASTEXITCODE) { throw 'Stage 04 integration failed' }
+          cmake -S . -B stage04-build
+          if ($LASTEXITCODE) { throw 'Test configure failed' }
+          cmake --build stage04-build --config Release
+          if ($LASTEXITCODE) { throw 'Test compilation failed' }
+          & ./stage04-build/Release/stage04_test.exe
+          if ($LASTEXITCODE) { throw 'Shortcut or echo test failed' }
+          git -C RVC diff --exit-code -- infer configs tools RVCRealtimeVST/config.h RVCRealtimeVST/tools RVCRealtimeVST/scripts RVCRealtimeVST/src/RvcParameters.hpp
+          if ($LASTEXITCODE) { throw 'Official inference changed' }
+          python -m py_compile RVC/RVCRealtimeVST/worker/rvc_worker.py RVC/RVCRealtimeVST/worker/voicebank_bank.py
+          if ($LASTEXITCODE) { throw 'Python compilation failed' }
+      - name: Build and validate VST formats
+        shell: pwsh
+        working-directory: RVC/RVCRealtimeVST
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1 -SkipWorker
+          if ($LASTEXITCODE) { throw 'VST format tests failed' }
+      - name: Check bundled worker dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dest='RVC/RVCRealtimeVST/dist/RVCRealtime.vst3/Contents/Resources/worker'
+          Copy-Item voicebank_bank.py,voicebank_profiles.py,VoiceBank_02_Profiles.json $dest
+          Copy-Item voicebank_bank.py,voicebank_profiles.py,VoiceBank_02_Profiles.json 'RVC/RVCRealtimeVST/dist/RVCRealtime.resources/worker'
+          foreach ($f in @('rvc_worker.py','voicebank_bank.py','voicebank_profiles.py','VoiceBank_02_Profiles.json')) {
+            if (!(Test-Path "$dest/$f")) { throw "Missing $f" }
+          }
+          New-Item -ItemType Directory -Force report | Out-Null
+          git -C RVC diff --stat | Set-Content report/changes.txt
+          @('Stage 04: shortcut/echo unit tests and official format checks.','Mock routing test is not live voice switching.','No model weights transferred; no GPU inference or Wave Link test.','Protect unsupported; toddler ContentVec compatibility unverified.','Original selection uses the official stereo dry-delay path. Settings persistence and HTTP deferred to stage 05. Runtime transitions remain unverified.') | Set-Content report/STATUS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage04-integration-verification
+          path: report
