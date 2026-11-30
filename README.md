@@ -1,25 +1,13 @@
-# VoiceBank — official-only restart
+# VoiceBank — clean restart
+Stage 01 pinned official source and runtime record retained byte-for-byte. New tree contains no previous application implementation. Stage 02 consists only of preserved model data and a read-only optional original-file audit. No prior application adapters, ring replacements, HTTP implementation, echo wrapper, model conversion or runtime restrictions are included.
 
-## Source policy
-- RVC is an unmodified Git submodule pinned to 81eed5e8f68b6bed1789f682fe78cdd324495afc.
-- Do not import, translate, or patch previous VoiceBank application code. Existing requirements, original models and saved preset data are retained as data only.
-- No invented DSP, ONNX conversion, new host parameters, or weakened upstream tests.
-- Additional source changes must be enumerated against the pinned upstream before acceptance.
+## Before implementation
+- Official RVC worker: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/blob/81eed5e8f68b6bed1789f682fe78cdd324495afc/RVCRealtimeVST/worker/rvc_worker.py (129–130: PTH and INDEX paths; 172–187: official process and settings)
+- Official inference: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/blob/81eed5e8f68b6bed1789f682fe78cdd324495afc/infer/rtrvc.py (34: torch.load; 85,143: FAISS index loading)
+- Python 3.12 hashlib: https://docs.python.org/3.12/library/hashlib.html (file_digest)
+- Microsoft Get-FileHash: https://learn.microsoft.com/ja-jp/powershell/module/microsoft.powershell.utility/get-filehash
+- Hugging Face file metadata: https://huggingface.co/docs/huggingface_hub/package_reference/file_download
 
-## Required behavior
-F7 original; F8 toddler; F9 girl; F10 low male; F11 robot; F12 echo while held. All six keys individually assignable. Same character selection does not reload weights. Local HTTP and UI share selected state. Normal use without administrator privileges. Only original PTH/INDEX; no large model transfer. Wave Link 3 VST3 target.
+The original files are read on Windows only. The read-only audit does not run in the plugin and never downloads, renames, extracts, modifies or rejects models at runtime. To inspect existing files, run python verify_originals.py PATH_TO_EXISTING_MODEL_ROOT. The report differentiates recorded hash matches, mismatches, missing/ambiguous files and missing reference hashes. Actual model hashes, Roo audition Index and RMS values remain unverified; no default is invented. Original protect values are retained as records; the official realtime API does not accept a protect argument. Do not claim audio parity.
 
-## Official reference interfaces
-- RVCRealtimeVST/worker/rvc_worker.py: RVCStreamEngine, process, prewarm; retain official implementation.
-- RVCRealtimeVST/src/WorkerClient.cpp: existing IPC, worker lifecycle, block handling; do not use earlier VoiceBank patches.
-- infer/rtrvc.py: official RVC constructor and change_key/change_formant/change_index_rate/infer. The official last_rvc sharing interface exists; sharing is not automatically approved for all models.
-- infer/hubert.py: official local embedder loader. Roo - Nikita Hopkins is the selected toddler model (Female reference, +12). Use the unmodified official loader; the original ZIP is verified against the published SHA256 on Windows, and its member hashes are compared with the original PTH/INDEX in models/toddler. Keep the ZIP alongside those two original files. Unpublished audition settings use the official VST defaults (Index 0, RMS Mix 0.5, speaker 0), not the old model settings; sample parity is unverified. Protect is not exposed by official realtime worker. Do not discard original settings or claim voice parity.
-- SDK source: pinned RVC submodule contains iPlug2 and Steinberg VST3 SDK; public.sdk commit a3911a4615dabbfdfd9d181ee26b05c70c289a95 includes samples/vst/mda-vst3/source/mdaDelayProcessor.cpp. Use original processor and defaults rather than copying old echo equations. Host integration and held/release behavior still require implementation.
-- Microsoft GetAsyncKeyState docs: https://learn.microsoft.com/ja-jp/windows/win32/api/winuser/nf-winuser-getasynckeystate ; use documented current-key state for held behavior. No old shortcut code.
-- Steinberg examples: https://steinbergmedia.github.io/vst3_dev_portal/pages/What%2Bis%2Bthe%2BVST%2B3%2BSDK/Plug-in%2BExamples.html
-
-## Status
-Clean source baseline and preserved preset data only. No new functional integration is claimed. Existing upstream reference build passed VST format tests (run 46297363394); not a model or Wave Link runtime test. No repetition of that build is required to establish this source pin. Prior integration branches are excluded.
-
-## Stage 05 local controls
-Open http://127.0.0.1:17845/control.html while the VST3 instance is loaded. POST /api/voice/0 through /api/voice/4 with X-VoiceBank: 1; GET /api/state. Key changes persist in %LOCALAPPDATA%/VoiceBank/keys.txt. Fixed loopback port, one server instance; port conflict is displayed. UI shows requested voice, not confirmed converted audio. No admin privileges or separate control program. Worker automatic enablement and audio transition verification remain stage 06. Models are not bundled.
+Stage 03–06 old application code is not carried forward. Do not change upstream code, parameters or dependencies without separately identifying the exact change, rationale, evidence, and user authorization. Implementation not complete; fixture audit is not Wave Link or GPU verification.

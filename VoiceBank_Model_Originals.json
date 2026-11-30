@@ -24,7 +24,7 @@
         "repo": "VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2",
         "revision": "0141f413468140ed3c9fb4346717eaf3f583d870",
         "archive_sha256": "365154ba20977d2fe9a4ef5f22b4cff5b2596261746e4529a7f01a98deb65ae3",
-        "archive_sha256_origin": "Hugging Face published SHA256, verified metadata; Windows checks actual archive before opening"
+        "archive_sha256_origin": "Previously recorded archive metadata; archive bytes and extracted PTH/INDEX have not been independently verified in this rebuild."
       },
       "fingerprints": {
         "pth_sha256": null,
@@ -34,18 +34,18 @@
       "reference_engine_commit": "81eed5e8f68b6bed1789f682fe78cdd324495afc",
       "parameters": {
         "pitch_shift_semitones": 12,
-        "index_rate": 0,
+        "index_rate": null,
         "protect": null,
-        "rms_mix_rate": 0.5,
+        "rms_mix_rate": null,
         "f0_method": "rmvpe",
         "speaker_id": 0
       },
       "reference_audio": {
-        "page": "https://v2.voice-models.com/creator/VofVoices",
+        "page": "https://voice-models.com/model/9Jc",
         "input": "Female",
         "pitch_shift_semitones": 12
       },
-      "status": "archive_verified_on_windows",
+      "status": "original_member_hashes_unverified",
       "training": {
         "version": "v2",
         "sample_rate_hz": 48000,
@@ -55,8 +55,8 @@
       },
       "parameter_provenance": {
         "pitch_shift_semitones": "user specified +12",
-        "index_rate": "official realtime VST default; audition value unpublished",
-        "rms_mix_rate": "official realtime VST default; audition value unpublished",
+        "index_rate": "Not published or confirmed; no value assigned.",
+        "rms_mix_rate": "Not published or confirmed; no value assigned.",
         "speaker_id": "official realtime RVC fixed speaker 0",
         "protect": "unavailable in official realtime worker; not applied"
       }
@@ -201,5 +201,6 @@
         "pcm_bits": 16
       }
     }
-  }
+  },
+  "policy": "Source records and previously saved settings only. No runtime gate, conversion, download, mandatory ZIP, common inference asset replacement or new parameter values. Unknown fingerprints and parameters remain null. Existing recorded hashes must be compared with original files; fixture results are not model verification."
 }
