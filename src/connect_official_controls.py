@@ -27,7 +27,8 @@ if(TARGET RVCRealtime-vst3)
         "\${VOICEBANK_MDA}/mdaBaseProcessor.cpp"
         "\${VOICEBANK_SDK}/public.sdk/source/vst/vstaudioeffect.cpp"
         "\${VOICEBANK_SDK}/public.sdk/source/vst/utility/vst2persistence.cpp"
-        "\${VOICEBANK_SDK}/base/source/fstreamer.cpp")
+        "\${VOICEBANK_SDK}/base/source/fstreamer.cpp"
+        "\${VOICEBANK_SDK}/base/source/fbuffer.cpp")
 endif()
 '''.replace("\\$","$")
 with (root/"CMakeLists.txt").open("a",encoding="utf-8") as f:f.write(cmake)
