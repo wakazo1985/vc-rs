@@ -1,0 +1,118 @@
+name: Stage 12 timing instrumentation candidate
+on:
+  push:
+    branches: [voicebank/official-only-restart-20261130]
+    paths:
+      - '.github/workflows/official-timing.yml'
+      - 'tools/apply_stage12.py'
+      - 'tools/SwitchTiming.hpp'
+      - 'tools/test_stage12.cpp'
+      - 'tools/apply_stage11.py'
+      - 'tools/VoiceRouting.hpp'
+      - 'tools/test_stage11.cpp'
+      - 'tools/apply_stage10.py'
+      - 'tools/ControlPanel.hpp'
+      - 'tools/control.html'
+      - 'tools/test_stage10.cpp'
+      - 'tools/apply_stage09.py'
+      - 'tools/HeldEcho.hpp'
+      - 'tools/test_stage09.cpp'
+      - 'tools/apply_stage08.py'
+      - 'tools/ShortcutController.hpp'
+      - 'tools/test_stage08.cpp'
+      - 'tools/apply_stage07.py'
+      - 'tools/test_stage07.cpp'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  switch:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Apply limited adapter
+        shell: pwsh
+        run: |
+          python tools/apply_stage07.py RVC
+          if ($LASTEXITCODE) { throw 'Patch failed' }
+          $expected=@('RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/RVCRealtime.cpp')
+          $actual=@(git -C RVC diff --name-only)
+          if (Compare-Object ($expected | Sort-Object) ($actual | Sort-Object)) { throw 'Unexpected source changes' }
+      - name: Apply keyboard adapter
+        shell: pwsh
+        run: |
+          python tools/apply_stage08.py RVC
+          if ($LASTEXITCODE) { throw 'Shortcut patch failed' }
+      - name: Apply held echo adapter
+        shell: pwsh
+        run: |
+          python tools/apply_stage09.py RVC
+          if ($LASTEXITCODE) { throw 'Echo patch failed' }
+      - name: Checkout pinned HTTP dependency
+        uses: actions/checkout@v4
+        with:
+          repository: yhirose/cpp-httplib
+          ref: 22a57ffeba9f319d529ae8a1380773eaee591678
+          path: http-dependency
+          persist-credentials: false
+      - name: Apply embedded HTML and HTTP adapter
+        shell: pwsh
+        run: |
+          if ((git -C http-dependency rev-parse HEAD).Trim() -ne '22a57ffeba9f319d529ae8a1380773eaee591678') { throw 'HTTP dependency mismatch' }
+          if ((git -C http-dependency hash-object httplib.h).Trim() -ne '91b7beec7969c4789085d789aee4d513e2f715b7') { throw 'HTTP header mismatch' }
+          python tools/apply_stage10.py RVC http-dependency
+          if ($LASTEXITCODE) { throw 'HTTP patch failed' }
+      - name: Apply host lifecycle and routing
+        shell: pwsh
+        run: |
+          python tools/apply_stage11.py RVC
+          if ($LASTEXITCODE) { throw 'Lifecycle patch failed' }
+      - name: Apply measurement adapter
+        shell: pwsh
+        run: |
+          python tools/apply_stage12.py RVC
+          if ($LASTEXITCODE) { throw 'Timing patch failed' }
+      - name: Official build and format test
+        shell: pwsh
+        working-directory: RVC/RVCRealtimeVST
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1 -SkipWorker
+          if ($LASTEXITCODE) { throw 'Build or format test failed' }
+      - name: Test selection API and keyboard edge logic
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dev = Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1'
+          & $dev -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          cl /nologo /std:c++17 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /I RVC/RVCRealtimeVST /I RVC/RVCRealtimeVST/src tools/test_stage07.cpp RVC/RVCRealtimeVST/src/WorkerClient.cpp /Fe:stage07-test.exe
+          if ($LASTEXITCODE) { throw 'Selection test compile failed' }
+          ./stage07-test.exe
+          if ($LASTEXITCODE) { throw 'Selection API test failed' }
+          cl /nologo /std:c++17 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /I tools tools/test_stage08.cpp /Fe:stage08-test.exe
+          if ($LASTEXITCODE) { throw 'Shortcut test compile failed' }
+          ./stage08-test.exe
+          if ($LASTEXITCODE) { throw 'Shortcut test failed' }
+          cl /nologo /std:c++17 /EHsc /utf-8 /I tools tools/test_stage09.cpp /Fe:stage09-test.exe
+          if ($LASTEXITCODE) { throw 'Echo test compile failed' }
+          ./stage09-test.exe
+          if ($LASTEXITCODE) { throw 'Echo test failed' }
+          cl /nologo /std:c++17 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /I RVC/RVCRealtimeVST/src tools/test_stage10.cpp /Fe:stage10-test.exe
+          if ($LASTEXITCODE) { throw 'HTTP test compile failed' }
+          ./stage10-test.exe
+          if ($LASTEXITCODE) { throw 'HTTP test failed' }
+          cl /nologo /std:c++17 /EHsc /utf-8 /I tools tools/test_stage11.cpp /Fe:stage11-test.exe
+          if ($LASTEXITCODE) { throw 'Routing test compile failed' }
+          ./stage11-test.exe
+          if ($LASTEXITCODE) { throw 'Routing test failed' }
+          cl /nologo /std:c++17 /EHsc /utf-8 /I tools tools/test_stage12.cpp /Fe:stage12-test.exe
+          if ($LASTEXITCODE) { throw 'Timing test compile failed' }
+          ./stage12-test.exe
+          if ($LASTEXITCODE) { throw 'Timing test failed' }
