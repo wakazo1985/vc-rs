@@ -24,7 +24,6 @@ class VoiceBank:
         from infer import hubert
         # Retain the original toddler embedder; use the existing official loader.
         embedder = base / "engine" / "applio_contentvec"
-        weights = [p for p in embedder.glob("*.bin") if p.is_file()]
         expected = "d8dd400e054ddf4e6be75dab5a2549db748cc99e756a097c496c099f65a4854e"
         def digest(p):
             with p.open("rb") as f:
@@ -75,7 +74,11 @@ class VoiceBank:
             self.active = slot
             print("VOICEBANK_SELECT", CHARACTERS[slot], flush=True)
         if not slot:
-            return audio.copy()
+            # The host already emits the original stereo dry signal. Never
+            # enqueue raw audio into the converted-output stream.
+            silent = audio.copy()
+            silent.fill(0)
+            return silent
         a = self.arguments[slot]
         return self.engines[slot].process(audio, a["pitch"], a["formant"],
             a["index_rate"], a["rms_mix"], a["threshold"], a["f0_method"])

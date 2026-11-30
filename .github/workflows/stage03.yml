@@ -30,7 +30,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Routing test failed' }
           python apply_stage03.py RVC
           if ($LASTEXITCODE) { throw 'Integration failed' }
-          git -C RVC diff --exit-code -- infer configs tools
+          git -C RVC diff --exit-code -- infer configs tools RVCRealtimeVST/config.h RVCRealtimeVST/tools RVCRealtimeVST/scripts RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/RVCRealtime.h
           if ($LASTEXITCODE) { throw 'Official inference changed' }
           python -m py_compile RVC/RVCRealtimeVST/worker/rvc_worker.py RVC/RVCRealtimeVST/worker/voicebank_bank.py
           if ($LASTEXITCODE) { throw 'Python compilation failed' }
@@ -46,12 +46,13 @@ jobs:
           $ErrorActionPreference='Stop'
           $dest='RVC/RVCRealtimeVST/dist/RVCRealtime.vst3/Contents/Resources/worker'
           Copy-Item voicebank_bank.py,voicebank_profiles.py,VoiceBank_02_Profiles.json $dest
+          Copy-Item voicebank_bank.py,voicebank_profiles.py,VoiceBank_02_Profiles.json 'RVC/RVCRealtimeVST/dist/RVCRealtime.resources/worker'
           foreach ($f in @('rvc_worker.py','voicebank_bank.py','voicebank_profiles.py','VoiceBank_02_Profiles.json')) {
             if (!(Test-Path "$dest/$f")) { throw "Missing $f" }
           }
           New-Item -ItemType Directory -Force report | Out-Null
           git -C RVC diff --stat | Set-Content report/changes.txt
-          @('Stage 03 only: source integration and VST format checks.','Mock routing test is not live voice switching.','No model weights transferred; no GPU inference or Wave Link test.','Protect unsupported; toddler ContentVec compatibility unverified.','Original selection uses existing mono worker transport and latency.') | Set-Content report/STATUS.txt
+          @('Stage 03 only: source integration and VST format checks.','Mock routing test is not live voice switching.','No model weights transferred; no GPU inference or Wave Link test.','Protect unsupported; toddler ContentVec compatibility unverified.','Original selection uses the official stereo dry-delay path. Shortcut input deferred to stage 04. Runtime transitions remain unverified.') | Set-Content report/STATUS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: stage03-integration-verification
