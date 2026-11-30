@@ -1,0 +1,51 @@
+name: Stage 05 official basic conversion baseline
+on:
+  push:
+    branches: [voicebank/official-only-restart-20261130]
+    paths:
+      - '.github/workflows/official-basic-conversion.yml'
+      - 'docs/Stage05_BasicConversion.md'
+      - 'RVC'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Build and validate unmodified official code
+        shell: pwsh
+        working-directory: RVC/RVCRealtimeVST
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD).Trim() -ne '81eed5e8f68b6bed1789f682fe78cdd324495afc') { throw 'Unexpected RVC revision' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1 -SkipWorker
+          if ($LASTEXITCODE) { throw 'Official format test failed' }
+          git diff --exit-code HEAD --
+          if ($LASTEXITCODE) { throw 'Official source changed' }
+      - name: Collect original VST3 and original worker test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $src = Join-Path $PWD 'RVC/RVCRealtimeVST'
+          $out = Join-Path $PWD 'stage05'
+          $test = Join-Path $out 'worker-test'
+          New-Item -ItemType Directory -Force -Path $test | Out-Null
+          Copy-Item -Recurse (Join-Path $src 'dist/RVCRealtime.vst3') $out
+          Copy-Item (Join-Path $src 'build/Release/rvc-worker-smoke.exe') $test
+          Copy-Item -Recurse (Join-Path $src 'build/Release/RVCRealtime.resources') $test
+          Copy-Item 'docs/Stage05_BasicConversion.md' $out
+          $original = (Get-FileHash (Join-Path $src 'worker/rvc_worker.py')).Hash
+          foreach ($relative in @('RVCRealtime.vst3/Contents/Resources/worker/rvc_worker.py','worker-test/RVCRealtime.resources/worker/rvc_worker.py')) {
+            if ((Get-FileHash (Join-Path $out $relative)).Hash -ne $original) { throw 'Worker resource mismatch' }
+          }
+          Write-Host 'Official worker resource hashes match. Real model inference NOT RUN.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stage05-Official-VST3-Baseline
+          path: stage05/
+          if-no-files-found: error
