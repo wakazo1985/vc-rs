@@ -1,11 +1,11 @@
-name: Stage 04 existing shortcut and held echo integration
+name: Stage 04 Windows key state and official SDK delay integration
 on:
   push:
     branches: [voicebank/official-base-01-20261130]
     paths:
       - 'apply_stage04.py'
       - 'VoiceKeys.hpp'
-      - 'HoldEcho.hpp'
+      - 'generate_official_delay.py'
       - 'test_stage04.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/stage04.yml'
@@ -32,6 +32,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Routing test failed' }
           python apply_stage03.py RVC
           if ($LASTEXITCODE) { throw 'Integration failed' }
+          python generate_official_delay.py RVC
+          if ($LASTEXITCODE) { throw 'SDK delay generation failed' }
           python apply_stage04.py RVC
           if ($LASTEXITCODE) { throw 'Stage 04 integration failed' }
           cmake -S . -B stage04-build
@@ -62,7 +64,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force report | Out-Null
           git -C RVC diff --stat | Set-Content report/changes.txt
-          @('Stage 04: shortcut/echo unit tests and official format checks.','Mock routing test is not live voice switching.','No model weights transferred; no GPU inference or Wave Link test.','Protect unsupported; toddler ContentVec compatibility unverified.','Original selection uses the official stereo dry-delay path. Settings persistence and HTTP deferred to stage 05. Runtime transitions remain unverified.') | Set-Content report/STATUS.txt
+          @('Stage 04: Windows key state and SDK delay adapter unit tests; official format checks.','Mock routing test is not live voice switching.','No model weights transferred; no GPU inference or Wave Link test.','Protect unsupported; toddler ContentVec compatibility unverified.','Original selection uses the official stereo dry-delay path. Settings persistence and HTTP deferred to stage 05. Runtime transitions remain unverified.') | Set-Content report/STATUS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: stage04-integration-verification

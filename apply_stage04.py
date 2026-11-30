@@ -1,4 +1,4 @@
-"""Stage 04: port existing key and echo behavior; leave upstream DSP and tests intact."""
+"""Stage 04: connect Windows key state and SDK delay; leave upstream DSP and tests intact."""
 import sys, shutil
 from pathlib import Path
 project=Path(__file__).resolve().parent
@@ -8,7 +8,7 @@ def change(path,old,new):
     s=p.read_text(encoding="utf-8")
     if s.count(old)!=1: raise RuntimeError(f"Unexpected context {path}: {old[:100]!r}")
     p.write_text(s.replace(old,new,1),encoding="utf-8")
-for name in ("VoiceKeys.hpp","HoldEcho.hpp"):
+for name in ("VoiceKeys.hpp","OfficialMdaDelay.hpp"):
     shutil.copy2(project/name,vst/"src"/name)
 change("src/WorkerClient.hpp",'#include "SpscRing.hpp"','#include "SpscRing.hpp"\n#include "VoiceKeys.hpp"')
 change("src/WorkerClient.hpp","    unsigned selectedVoice() const noexcept { return voiceSlot_.load(std::memory_order_acquire); }","""    unsigned selectedVoice() const noexcept { return voiceSlot_.load(std::memory_order_acquire); }
@@ -52,9 +52,9 @@ change("src/WorkerClient.cpp","void WorkerClient::setEnabled(const bool enabled)
 }
 
 void WorkerClient::setEnabled(const bool enabled) noexcept""")
-change("src/RVCRealtime.h",'#include "WorkerClient.hpp"','#include "WorkerClient.hpp"\n#include "HoldEcho.hpp"')
-change("src/RVCRealtime.h","  rvc::WorkerClient mWorker;","  rvc::WorkerClient mWorker;\n  rvc::HoldEcho mHoldEcho;")
-change("src/RVCRealtime.cpp","  mWorker.setSampleRate(sampleRate);","  mWorker.setSampleRate(sampleRate);\n  mHoldEcho.reset(static_cast<unsigned>(sampleRate));\n  mWorker.setShortcutActive(true);")
-change("src/RVCRealtime.cpp","      if (outputs[channel] != source)\n        std::memcpy(outputs[channel], source, static_cast<size_t>(nFrames) * sizeof(sample));\n    }\n  };","      if (outputs[channel] != source)\n        std::memcpy(outputs[channel], source, static_cast<size_t>(nFrames) * sizeof(sample));\n    }\n    mHoldEcho.process(outputs, nOut, nFrames, mWorker.echoHeld());\n  };")
-change("src/RVCRealtime.cpp","  // Copy to any extra connected outputs beyond stereo.","  mHoldEcho.process(outputs, nOut, nFrames, mWorker.echoHeld());\n  // Copy to any extra connected outputs beyond stereo.")
-print("Stage 04: no new VST host parameters, original echo coefficients")
+change("src/RVCRealtime.h",'#include "WorkerClient.hpp"','#include "WorkerClient.hpp"\n#include "OfficialMdaDelay.hpp"')
+change("src/RVCRealtime.h","  rvc::WorkerClient mWorker;","  rvc::WorkerClient mWorker;\n  rvc::OfficialMdaDelay mOfficialDelay;")
+change("src/RVCRealtime.cpp","  mWorker.setSampleRate(sampleRate);","  mWorker.setSampleRate(sampleRate);\n  mOfficialDelay.reset(static_cast<unsigned>(sampleRate));\n  mWorker.setShortcutActive(true);")
+change("src/RVCRealtime.cpp","      if (outputs[channel] != source)\n        std::memcpy(outputs[channel], source, static_cast<size_t>(nFrames) * sizeof(sample));\n    }\n  };","      if (outputs[channel] != source)\n        std::memcpy(outputs[channel], source, static_cast<size_t>(nFrames) * sizeof(sample));\n    }\n    mOfficialDelay.process(outputs, nOut, nFrames, mWorker.echoHeld());\n  };")
+change("src/RVCRealtime.cpp","  // Copy to any extra connected outputs beyond stereo.","  mOfficialDelay.process(outputs, nOut, nFrames, mWorker.echoHeld());\n  // Copy to any extra connected outputs beyond stereo.")
+print("Stage 04: no new VST host parameters, official SDK delay defaults")
