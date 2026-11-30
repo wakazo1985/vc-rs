@@ -66,6 +66,15 @@ change("src/RVCRealtime.cpp","  const float mix = static_cast<float>(GetParam(kD
 change("src/RVCRealtime.cpp","  mActiveBlend = std::min(1.0f, mActiveBlend + static_cast<float>(nFrames) / 2048.0f);","  mActiveBlend = 1.0f; // Do not blend raw voice into a character.")
 # Temporary selector in the existing MIX location; stage 05 will finalize UI.
 change("src/RVCRealtime.cpp","      graphics->AttachControl(new RVCSliderControl(cell.GetPadded(-8.f), sliders[i].param,\n                                                   sliders[i].label, style, true, EDirection::Horizontal));","      if (sliders[i].param == kDryWet)\n        graphics->AttachControl(new IVMenuButtonControl(cell.GetPadded(-8.f), kVoice, \"VOICE\", style));\n      else\n        graphics->AttachControl(new RVCSliderControl(cell.GetPadded(-8.f), sliders[i].param,\n                                                   sliders[i].label, style, true, EDirection::Horizontal));")
+# The official VST2 smoke harness checks the exact parameter count.
+# VoiceBank adds one selection parameter; preserve its other checks and
+# additionally verify that the new parameter is exposed as Voice.
+change("tools/vst2_smoke.cpp", "    const VstInt32 paramsCount = effect->numParams;", """    const VstInt32 paramsCount = effect->numParams;
+    char voiceName[64] = {};
+    if (paramsCount == 13)
+        effect->dispatcher(effect, effGetParamName, 12, 0, voiceName, 0.0f);
+    const bool voiceParameterOK = std::string(voiceName) == "Voice";""")
+change("tools/vst2_smoke.cpp", "paramsCount != 12 || maxError > 1e-6f", "paramsCount != 13 || !voiceParameterOK || maxError > 1e-6f")
 change("config.h",'#define PLUG_NAME "RVC Realtime"','#define PLUG_NAME "VoiceBank Official RVC"')
 change("config.h","#define PLUG_UNIQUE_ID 'Rvcr'","#define PLUG_UNIQUE_ID 'Vbof'")
 for name in ("voicebank_bank.py","voicebank_profiles.py","VoiceBank_02_Profiles.json"):
