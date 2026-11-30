@@ -1,0 +1,60 @@
+name: Stage 08 shortcut candidate
+on:
+  push:
+    branches: [voicebank/official-only-restart-20261130]
+    paths:
+      - '.github/workflows/official-shortcuts.yml'
+      - 'tools/apply_stage08.py'
+      - 'tools/ShortcutController.hpp'
+      - 'tools/test_stage08.cpp'
+      - 'tools/apply_stage07.py'
+      - 'tools/test_stage07.cpp'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  switch:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Apply limited adapter
+        shell: pwsh
+        run: |
+          python tools/apply_stage07.py RVC
+          if ($LASTEXITCODE) { throw 'Patch failed' }
+          $expected=@('RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/RVCRealtime.cpp')
+          $actual=@(git -C RVC diff --name-only)
+          if (Compare-Object ($expected | Sort-Object) ($actual | Sort-Object)) { throw 'Unexpected source changes' }
+      - name: Apply keyboard adapter
+        shell: pwsh
+        run: |
+          python tools/apply_stage08.py RVC
+          if ($LASTEXITCODE) { throw 'Shortcut patch failed' }
+      - name: Official build and format test
+        shell: pwsh
+        working-directory: RVC/RVCRealtimeVST
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1 -SkipWorker
+          if ($LASTEXITCODE) { throw 'Build or format test failed' }
+      - name: Test selection API and keyboard edge logic
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dev = Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1'
+          & $dev -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          cl /nologo /std:c++17 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /I RVC/RVCRealtimeVST /I RVC/RVCRealtimeVST/src tools/test_stage07.cpp RVC/RVCRealtimeVST/src/WorkerClient.cpp /Fe:stage07-test.exe
+          if ($LASTEXITCODE) { throw 'Selection test compile failed' }
+          ./stage07-test.exe
+          if ($LASTEXITCODE) { throw 'Selection API test failed' }
+          cl /nologo /std:c++17 /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /I tools tools/test_stage08.cpp /Fe:stage08-test.exe
+          if ($LASTEXITCODE) { throw 'Shortcut test compile failed' }
+          ./stage08-test.exe
+          if ($LASTEXITCODE) { throw 'Shortcut test failed' }
