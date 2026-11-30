@@ -65,16 +65,16 @@ class Selection:
             raise ValueError("Four registered models are required")
         self.voices = voices
         self.current = 0
-        self.generation = None
+        self.last_epoch = None
 
-    def render(self, slot, samples, generation=None):
+    def render(self, slot, samples, epoch=None):
         if slot not in (0,1,2,3,4):
             raise ValueError("Invalid voice slot")
-        if slot != self.current or generation != self.generation:
+        if slot != self.current or epoch != self.last_epoch:
             if slot:
                 self.voices[slot].engine.reset_stream_history()
             self.current = slot
-            self.generation = generation
+            self.last_epoch = epoch
         if slot == 0:
             # No original audio enters the converted stream.
             return samples * 0
