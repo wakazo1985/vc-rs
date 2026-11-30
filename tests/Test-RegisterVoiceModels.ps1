@@ -15,7 +15,13 @@ try {
             $m.Value.fingerprints."$($ext)_sha256" = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
         }
     }
-    $spec.models.toddler.status = "fixture_only"
+    $toddlerFolder = Join-Path $root $spec.models.toddler.folder
+    $archive = Join-Path $toddlerFolder $spec.models.toddler.source_files[0]
+    $members = @(Get-ChildItem -LiteralPath $toddlerFolder -File | Select-Object -ExpandProperty FullName)
+    Compress-Archive -LiteralPath $members -DestinationPath $archive
+    $spec.models.toddler.source.archive_sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    $spec.models.toddler.fingerprints.pth_sha256 = $null
+    $spec.models.toddler.fingerprints.index_sha256 = $null
     $spec | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $fixture -Encoding UTF8
     $result = Get-RegisteredVoiceModels -Root $root -Specification $fixture
     if ($result.Count -ne 4 -or $result.toddler.parameters.pitch_shift_semitones -ne 12 -or $result.girl.parameters.index_rate -ne 1) { throw 'Incorrect registration' }
@@ -35,7 +41,14 @@ try {
     Remove-Item -LiteralPath $extra
     Remove-Item -LiteralPath $target
     Expect-Rejection 'expected one .pth'
-    Write-Host 'Registration, original parameters, hash mismatch, duplicate and missing file tests passed. Fixture bytes only.'
+    [IO.File]::WriteAllText($target,'fixture/girl/pth')
+    $rooPth=$result.toddler.model_path
+    [IO.File]::AppendAllText($rooPth,'altered')
+    Expect-Rejection 'SHA256 mismatch'
+    [IO.File]::WriteAllText($rooPth,'fixture/toddler/pth')
+    [IO.File]::AppendAllText($archive,'altered')
+    Expect-Rejection 'Original archive SHA256 mismatch'
+    Write-Host 'Registration, original parameters, archive member hashes, archive corruption, hash mismatch, duplicate and missing file tests passed. Fixture bytes only.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }

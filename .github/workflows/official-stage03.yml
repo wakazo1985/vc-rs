@@ -48,7 +48,7 @@ jobs:
           New-Item -ItemType Directory -Force report | Out-Null
           git -C RVC diff --stat | Set-Content report/changes.txt
           git -C RVC diff | Set-Content report/official-diff.txt
-          @('Routing tested with mock engines.','No real models or Wave Link runtime tested.','Protect is not implemented in official realtime engine.','Roo original file hashes and unspecified parameters pending; runtime registration blocked. Official shared embedder compatibility and transition audio unverified.','The official Mix and Active Blend are preserved; queued output transitions need stage 06 review.','Not a distributable plugin package.') | Set-Content report/status.txt
+          @('Routing tested with mock engines.','No real models or Wave Link runtime tested.','Protect is not implemented in official realtime engine.','Roo ZIP and member bytes verified at registration on Windows; only fixture archive tested here. Unpublished audition values use explicitly documented official defaults. Official shared embedder compatibility and transition audio unverified.','The official Mix and Active Blend are preserved; queued output transitions need stage 06 review.','Not a distributable plugin package.') | Set-Content report/status.txt
       - uses: actions/upload-artifact@v4
         with:
           name: official-only-stage03-report
