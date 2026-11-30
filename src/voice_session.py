@@ -26,6 +26,19 @@ def read_registered_models(cfg, resource_dir):
     return json.loads(result.stdout.decode("utf-8-sig"))
 
 def open_sessions(cfg, registered, upstream_engine, root):
+    # Validate the pinned official shared inference assets before opening any session.
+    import hashlib
+    runtime = Path(cfg["rvc_root"]).resolve()
+    manifest = json.loads(Path(__file__).with_name("Official_Inference_Assets.json").read_text(encoding="utf-8"))
+    for asset in manifest["assets"]:
+        path = runtime / asset["path"]
+        if not path.is_file():
+            raise FileNotFoundError("Official inference asset missing: " + str(path))
+        with path.open("rb") as stream:
+            if asset.get("sha256") and hashlib.file_digest(stream, "sha256").hexdigest() != asset["sha256"]:
+                raise ValueError("Official inference asset SHA256 mismatch: " + str(path))
+        if path.suffix == ".json":
+            json.loads(path.read_text(encoding="utf-8"))
     # Do not change the default embedder in global module state.
     # The application needs the exact original toddler feature extractor.
     toddler_path = root / "engine" / "applio_contentvec"

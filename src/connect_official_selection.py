@@ -79,4 +79,5 @@ replace("RVCRealtimeVST/src/RVCRealtime.cpp","  const float mix = static_cast<fl
 for file in ("voice_session.py","Export-VoiceRegistration.ps1","Register-VoiceModels.ps1"):
     shutil.copy2(project/"src"/file,vst/"worker"/file)
 shutil.copy2(project/"VoiceBank_Model_Originals.json",vst/"worker"/"VoiceBank_Model_Originals.json")
+shutil.copy2(project/"Official_Inference_Assets.json",vst/"worker"/"Official_Inference_Assets.json")
 print("Unchanged official process AST; only declared routing and explicit embedder-path interfaces added.")
