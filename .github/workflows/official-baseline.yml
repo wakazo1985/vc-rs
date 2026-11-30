@@ -1,0 +1,33 @@
+name: Unmodified official baseline
+on:
+  push:
+    branches: [voicebank/official-only-restart-20261130]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Verify upstream source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git -C RVC rev-parse HEAD).Trim() -ne '81eed5e8f68b6bed1789f682fe78cdd324495afc') { throw 'Unexpected upstream revision' }
+          git -C RVC diff --exit-code
+          if ($LASTEXITCODE) { throw 'Upstream modified' }
+          $files=@(git ls-tree -r --name-only HEAD)
+          $expected=@('.github/workflows/official-baseline.yml','.gitmodules','README.md','RVC','VoiceBank_Model_Originals.json')
+          if (Compare-Object ($files | Sort-Object) ($expected | Sort-Object)) { throw 'Unexpected application files' }
+      - name: Original VST format verification
+        shell: pwsh
+        working-directory: RVC/RVCRealtimeVST
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-all.ps1 -SkipWorker
+          if ($LASTEXITCODE) { throw 'Official VST format verification failed' }
+          git diff --exit-code -- src worker config.h CMakeLists.txt scripts
+          if ($LASTEXITCODE) { throw 'Original code changed' }
