@@ -1,3 +1,7 @@
+// Prevent Windows.h from including legacy Winsock 1.1 before cpp-httplib.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include "WorkerClient.hpp"
 #include "ControlPanel.hpp"
 #include "ShortcutController.hpp"
