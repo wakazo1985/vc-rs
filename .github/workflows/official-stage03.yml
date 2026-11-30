@@ -52,7 +52,7 @@ jobs:
       - name: Key state tests
         shell: pwsh
         run: |
-          cl /nologo /std:c++17 /EHsc /I RVC/RVCRealtimeVST/src /I RVC/RVCRealtimeVST/third_party/iPlug2/IPlug /I RVC/RVCRealtimeVST/third_party/iPlug2/WDL tests/TestVoiceKeys.cpp /Fe:TestVoiceKeys.exe
+          cl /nologo /DNOMINMAX /std:c++17 /EHsc /I RVC/RVCRealtimeVST/src /I RVC/RVCRealtimeVST/third_party/iPlug2/IPlug /I RVC/RVCRealtimeVST/third_party/iPlug2/WDL tests/TestVoiceKeys.cpp /Fe:TestVoiceKeys.exe
           if ($LASTEXITCODE) { throw 'Key test compilation failed' }
           ./TestVoiceKeys.exe
           if ($LASTEXITCODE) { throw 'Key state test failed' }
@@ -66,7 +66,7 @@ jobs:
       - name: Local HTTP and persistence tests
         shell: pwsh
         run: |
-          cl /nologo /std:c++17 /EHsc /utf-8 /I RVC/RVCRealtimeVST/src tests/ControlTest.cpp RVC/RVCRealtimeVST/src/ControlServer.cpp ws2_32.lib /Fe:ControlTest.exe
+          cl /nologo /DNOMINMAX /std:c++17 /EHsc /utf-8 /I RVC/RVCRealtimeVST/src tests/ControlTest.cpp RVC/RVCRealtimeVST/src/ControlServer.cpp ws2_32.lib /Fe:ControlTest.exe
           if ($LASTEXITCODE) { throw 'HTTP test build failed' }
           python tests/test_control_http.py
           if ($LASTEXITCODE) { throw 'HTTP test failed' }
