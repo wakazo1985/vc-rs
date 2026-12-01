@@ -51,7 +51,7 @@ std::size_t workerLaunchCount()
 }
 
 // Test-only: slow host pumping permits CPU functional checks without claiming realtime throughput.
-bool testSelection(AEffect* effect)
+bool testSelection(AEffect* effect, std::size_t startCount)
 {
     using namespace std::chrono_literals;
     constexpr VstInt32 frames = 6240;
@@ -83,8 +83,10 @@ bool testSelection(AEffect* effect)
     effect->dispatcher(effect, effMainsChanged, 0, 1, nullptr, 0.0f);
     if (!effect->setParameter || !effect->getParameter) return false;
     effect->setParameter(effect, character, 0.0f);
-    const auto startCount = workerLaunchCount();
-    effect->setParameter(effect, engine, 1.0f);
+    if (effect->getParameter(effect, engine) < 0.5f) {
+        std::cerr << "Configured engine did not automatically start\n";
+        return false;
+    }
     if (effect->getParameter(effect, engine) < 0.5f) {
         std::cerr << "Engine did not start; check model paths\n";
         return false;
@@ -103,6 +105,19 @@ bool testSelection(AEffect* effect)
         pump();
         std::this_thread::sleep_for(3s);
     }
+    // Verify independent normalized parameters (pitch -24..24, index/RMS 0..1).
+    const int ids[] = {1,3,4,13,14,15,16,17,18,19,20,21};
+    const float expected[] = {36.f/48.f,0.f,0.5f,39.f/48.f,1.f,0.25f,12.f/48.f,0.f,1.f,8.f/48.f,0.f,1.f};
+    for (int i = 0; i < 12; ++i) {
+        const float actual = effect->getParameter(effect, ids[i]);
+        std::cout << "PARAM id=" << ids[i] << " actual=" << actual << " expected=" << expected[i] << std::endl;
+        if (std::abs(actual - expected[i]) > 1e-5f) return false;
+    }
+    effect->setParameter(effect, 13, 0.5f);
+    if (std::abs(effect->getParameter(effect,1)-expected[0]) > 1e-5f ||
+        std::abs(effect->getParameter(effect,16)-expected[6]) > 1e-5f ||
+        std::abs(effect->getParameter(effect,19)-expected[9]) > 1e-5f) return false;
+    effect->setParameter(effect,13,expected[3]);
     const int sequence[] = {1,1,2,2,3,3,4,4,0,4,1,0};
     bool success = true;
     for (const int slot : sequence) {
@@ -116,6 +131,7 @@ bool testSelection(AEffect* effect)
             const bool good = last.finite && last.stereoError <= 1e-6 &&
                 (slot == 0 ? last.dryError <= 1e-6 : last.rms > 1e-6 && last.dryError > 1e-5);
             if (block >= 2 && good) ++valid;
+            if (!last.finite || last.stereoError > 1e-6 || (slot != 0 && last.dryError <= 1e-6)) success = false;
             std::this_thread::sleep_for(3s);
         }
         const auto launches = workerLaunchCount() - startCount;
@@ -153,6 +169,7 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
+    const auto launchBaseline = workerLaunchCount();
     AEffect* effect = pluginMain(hostCallback);
     if (effect == nullptr || effect->magic != kEffectMagic || effect->dispatcher == nullptr
         || effect->processReplacing == nullptr) {
@@ -182,11 +199,12 @@ int main(int argc, char** argv)
     float maxError = 0.0f;
     for (VstInt32 i = 0; i < frames; ++i) {
         const auto index = static_cast<std::size_t>(i);
-        maxError = std::max(maxError, std::abs(outputLeft[index] - left[index]));
-        maxError = std::max(maxError, std::abs(outputRight[index] - right[index]));
+        const float mono = 0.5f * (left[index] + right[index]);
+        maxError = std::max(maxError, std::abs(outputLeft[index] - mono));
+        maxError = std::max(maxError, std::abs(outputRight[index] - mono));
     }
 
-    const bool selectionOk = !switchTest || testSelection(effect);
+    const bool selectionOk = !switchTest || testSelection(effect, launchBaseline);
     const VstInt32 inputsCount = effect->numInputs;
     const VstInt32 outputsCount = effect->numOutputs;
     const VstInt32 paramsCount = effect->numParams;
@@ -194,7 +212,7 @@ int main(int argc, char** argv)
     effect->dispatcher(effect, effClose, 0, 0, nullptr, 0.0f);
     FreeLibrary(module);
 
-    if (!selectionOk || inputsCount != 2 || outputsCount != 2 || paramsCount != 13 || maxError > 1e-6f) {
+    if (!selectionOk || inputsCount != 2 || outputsCount != 2 || paramsCount != 22 || maxError > 1e-6f) {
         std::cerr << "Unexpected VST2 behavior: inputs=" << inputsCount
                   << " outputs=" << outputsCount << " params=" << paramsCount
                   << " max_error=" << maxError << '\n';

@@ -145,10 +145,10 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
 : Plugin(info, MakeConfig(kNumParams, kNumPresets))
 {
   GetParam(kEngine)->InitBool("Engine", false);
-  GetParam(kPitch)->InitInt("Pitch", 12, -24, 24, "st");
+  GetParam(kPitch)->InitInt("Roo Pitch", 12, -24, 24, "st");
   GetParam(kFormant)->InitDouble("Formant", 0.0, -12.0, 12.0, 0.01, "st");
-  GetParam(kIndexRate)->InitDouble("Index", 0.0, 0.0, 1.0, 0.001);
-  GetParam(kRmsMix)->InitDouble("RMS Mix", 0.5, 0.0, 1.0, 0.001);
+  GetParam(kIndexRate)->InitDouble("Roo Index", 0.0, 0.0, 1.0, 0.001);
+  GetParam(kRmsMix)->InitDouble("Roo RMS Mix", 0.5, 0.0, 1.0, 0.001);
   GetParam(kThreshold)->InitDouble("Gate", -60.0, -60.0, 0.0, 0.1, "dB");
   GetParam(kBlockMs)->InitInt("Block", 130, 20, 1000, "ms");
   GetParam(kCrossfadeMs)->InitInt("Crossfade", 80, 10, 100, "ms");
@@ -157,6 +157,17 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kDryWet)->InitDouble("Mix", 100.0, 0.0, 100.0, 0.1, "%");
   GetParam(kOutputGain)->InitDouble("Output", 0.0, -18.0, 12.0, 0.1, "dB");
   GetParam(kCharacter)->InitEnum("Character", 0, {"Original", "Roo", "D", "Russell", "Joyca"});
+  // Saved candidate values from the recorded character settings; not a quality claim.
+  // Roo retains the upstream Index/RMS defaults pending confirmation.
+  GetParam(kPitchD)->InitInt("D Pitch", 15, -24, 24, "st");
+  GetParam(kIndexD)->InitDouble("D Index", 1.0, 0.0, 1.0, 0.001);
+  GetParam(kRmsD)->InitDouble("D RMS Mix", 0.25, 0.0, 1.0, 0.001);
+  GetParam(kPitchRussell)->InitInt("Russell Pitch", -12, -24, 24, "st");
+  GetParam(kIndexRussell)->InitDouble("Russell Index", 0.0, 0.0, 1.0, 0.001);
+  GetParam(kRmsRussell)->InitDouble("Russell RMS Mix", 1.0, 0.0, 1.0, 0.001);
+  GetParam(kPitchJoyca)->InitInt("Joyca Pitch", -16, -24, 24, "st");
+  GetParam(kIndexJoyca)->InitDouble("Joyca Index", 0.0, 0.0, 1.0, 0.001);
+  GetParam(kRmsJoyca)->InitDouble("Joyca RMS Mix", 1.0, 0.0, 1.0, 0.001);
 
   LoadUserConfiguration();
   if (mPythonPath.GetLength() == 0 && mRvcRoot.GetLength() > 0) {
@@ -240,8 +251,8 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
     // 3x3 slider grid
     struct SliderLayout { int param; const char* label; };
     const SliderLayout sliders[] = {
-      {kPitch, "PITCH"}, {kFormant, "FORMANT"}, {kIndexRate, "INDEX"},
-      {kRmsMix, "RMS MIX"}, {kThreshold, "GATE"}, {kDryWet, "MIX"},
+      {kPitch, "ROO PITCH"}, {kFormant, "FORMANT"}, {kIndexRate, "ROO INDEX"},
+      {kRmsMix, "ROO RMS MIX"}, {kThreshold, "GATE"}, {kDryWet, "MIX"},
       {kBlockMs, "BLOCK"}, {kCrossfadeMs, "CROSSFADE"}, {kExtraMs, "CONTEXT"}
     };
     const float gridLeft = 30.f, gridTop = 300.f;
@@ -269,6 +280,19 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
                                                  "OUTPUT", style, true, EDirection::Horizontal));
     graphics->AttachControl(new IVToggleControl(IRECT(600, bottomY, 750, bottomY + bottomHeight), kEngine,
                                                 "ENGINE", style));
+    const SliderLayout voices[] = {
+      {kPitchD, "D PITCH"}, {kIndexD, "D INDEX"}, {kRmsD, "D RMS MIX"},
+      {kPitchRussell, "RUSSELL PITCH"}, {kIndexRussell, "RUSSELL INDEX"}, {kRmsRussell, "RUSSELL RMS MIX"},
+      {kPitchJoyca, "JOYCA PITCH"}, {kIndexJoyca, "JOYCA INDEX"}, {kRmsJoyca, "JOYCA RMS MIX"}
+    };
+    for (int i = 0; i < 9; ++i) {
+      const float x = gridLeft + (i % 3) * (cellWidth + gapX);
+      const float y = 630.f + (i / 3) * (cellHeight + gapY);
+      const IRECT cell(x, y, x + cellWidth, y + cellHeight);
+      graphics->AttachControl(new IPanelControl(cell, kPanel));
+      graphics->AttachControl(new RVCSliderControl(cell.GetPadded(-8.f), voices[i].param,
+                                                   voices[i].label, style, true, EDirection::Horizontal));
+    }
   };
 #endif
 }
@@ -281,6 +305,13 @@ void RVCRealtime::OnReset()
   for (auto& worker : mWorkers)
     worker.setSampleRate(sampleRate);
   ResizeBuffers(blockSize, sampleRate);
+  if (mInitialReset) {
+    mInitialReset = false;
+    GetParam(kCharacter)->Set(0.0);
+    std::string error;
+    if (ValidateConfiguration(error))
+      GetParam(kEngine)->Set(1.0);
+  }
   SyncParametersToWorker();
   const int latency = CalculateLatencyFrames(GetParam(kBlockMs)->Value());
   mTargetDelayFrames.store(latency, std::memory_order_relaxed);
@@ -293,6 +324,10 @@ void RVCRealtime::OnParamChange(const int paramIdx)
     return;
   if (paramIdx == kCharacter) {
     mRequestedSlot.store(GetParam(kCharacter)->Int(), std::memory_order_relaxed);
+    return;
+  }
+  if (paramIdx == kPitch || paramIdx == kIndexRate || paramIdx == kRmsMix || paramIdx >= kPitchD) {
+    SyncVoiceParameters();
     return;
   }
   double value = GetParam(paramIdx)->Value();
@@ -343,25 +378,30 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
     return;
   }
 
-  // Mono-safe passthrough: never leave output buffers unwritten.
+  // Explicit original only: identical L/R, no conversion or gain.
   auto passthrough = [&]() {
-    for (int channel = 0; channel < nOut; ++channel) {
-      const sample* source = inputs[std::min(channel, nIn - 1)];
-      if (outputs[channel] != source)
-        std::memcpy(outputs[channel], source, static_cast<size_t>(nFrames) * sizeof(sample));
+    for (int frame = 0; frame < nFrames; ++frame) {
+      const sample mono = nIn == 1 ? inputs[0][frame] :
+        static_cast<sample>(0.5 * (inputs[0][frame] + inputs[1][frame]));
+      for (int channel = 0; channel < nOut; ++channel)
+        outputs[channel][frame] = mono;
     }
   };
+  auto silence = [&]() {
+    for (int channel = 0; channel < nOut; ++channel)
+      std::memset(outputs[channel], 0, static_cast<size_t>(nFrames) * sizeof(sample));
+  };
+  const int target = std::clamp(mRequestedSlot.load(std::memory_order_relaxed), 0, kVoiceCount);
 
   if (nFrames > static_cast<int>(mMonoInput.size())) {
-    passthrough();
+    if (target == 0) passthrough(); else silence();
     return;
   }
 
   const bool requested = GetParam(kEngine)->Bool();
   if (!requested) {
     mActiveSlot = 0;
-    mActiveBlend = 0.0f;
-    passthrough();
+    if (target == 0) passthrough(); else silence();
     return;
   }
 
@@ -374,70 +414,59 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
       break;
   }
 
-  const int target = std::clamp(mRequestedSlot.load(std::memory_order_relaxed), 0, kVoiceCount);
-  if (target == 0) {
-    mActiveSlot = 0;
-    mActiveBlend = 0.0f;
-  } else if (mWorkers[target - 1].isReady()) {
-    mActiveSlot = target;
-  }
-
   const sample* inL = inputs[0];
   const sample* inR = inputs[nIn > 1 ? 1 : 0];
-  sample* outL = outputs[0];
-  sample* outR = nOut > 1 ? outputs[1] : nullptr;
-
   for (int frame = 0; frame < nFrames; ++frame)
     mMonoInput[static_cast<size_t>(frame)] = static_cast<float>(0.5 * (inL[frame] + inR[frame]));
-  size_t wetRead = 0;
+
+  std::array<size_t, kVoiceCount> available{};
   for (int slot = 0; slot < kVoiceCount; ++slot) {
     auto& worker = mWorkers[slot];
     if (!worker.isReady())
       continue;
     worker.pushInput(mMonoInput.data(), static_cast<size_t>(nFrames));
-    if (mActiveSlot == slot + 1)
-      wetRead = worker.popOutput(mWetOutput.data(), static_cast<size_t>(nFrames));
-    else
-      worker.popOutput(mDiscardOutput.data(), static_cast<size_t>(nFrames));
+    available[slot] = worker.popOutput(mVoiceOutputs[slot].data(), static_cast<size_t>(nFrames));
   }
-  if (mActiveSlot == 0) {
-    passthrough();
-    return;
-  }
-  // Never fall back to raw microphone audio when an already selected
-  // conversion worker becomes unavailable.
-  if (!mWorkers[mActiveSlot - 1].isReady()) {
-    for (int channel = 0; channel < nOut; ++channel)
-      std::memset(outputs[channel], 0, static_cast<size_t>(nFrames) * sizeof(sample));
-    return;
-  }
-  std::fill(mWetOutput.begin() + static_cast<ptrdiff_t>(wetRead),
-            mWetOutput.begin() + nFrames, 0.0f);
 
-  const float mix = static_cast<float>(GetParam(kDryWet)->Value() / 100.0);
-  const float gain = static_cast<float>(std::pow(10.0, GetParam(kOutputGain)->Value() / 20.0));
+  // Maintain the upstream dry delay continuously for intentional Mix changes.
   const int maxDelay = static_cast<int>(mDryDelay.size() / 2);
   const int delay = std::clamp(mTargetDelayFrames.load(std::memory_order_relaxed), 0, maxDelay - 1);
   const int readPosition = (mDryWritePosition + maxDelay - delay) % maxDelay;
-  mActiveBlend = std::min(1.0f, mActiveBlend + static_cast<float>(nFrames) / 2048.0f);
-
   for (int frame = 0; frame < nFrames; ++frame) {
     const int write = (mDryWritePosition + frame) % maxDelay;
+    mDryDelay[static_cast<size_t>(write) * 2] = mMonoInput[frame];
+    mDryDelay[static_cast<size_t>(write) * 2 + 1] = mMonoInput[frame];
+  }
+
+  if (target == 0) {
+    mActiveSlot = 0;
+    mDryWritePosition = (mDryWritePosition + nFrames) % maxDelay;
+    passthrough();
+    return;
+  }
+
+  // Only commit a requested voice when a complete output block is available.
+  // No original microphone fallback during conversion. If unavailable, keep
+  // the previous converted voice if ready, otherwise write silence.
+  if (available[target - 1] == static_cast<size_t>(nFrames))
+    mActiveSlot = target;
+  const int active = mActiveSlot;
+  if (active == 0 || available[active - 1] != static_cast<size_t>(nFrames)) {
+    mDryWritePosition = (mDryWritePosition + nFrames) % maxDelay;
+    silence();
+    return;
+  }
+
+  const float mix = static_cast<float>(GetParam(kDryWet)->Value() / 100.0);
+  const float gain = static_cast<float>(std::pow(10.0, GetParam(kOutputGain)->Value() / 20.0));
+  for (int frame = 0; frame < nFrames; ++frame) {
     const int read = (readPosition + frame) % maxDelay;
-    mDryDelay[static_cast<size_t>(write) * 2] = static_cast<float>(inL[frame]);
-    mDryDelay[static_cast<size_t>(write) * 2 + 1] = static_cast<float>(inR[frame]);
-    const float wet = mWetOutput[static_cast<size_t>(frame)] * gain;
-    const float processedL = mDryDelay[static_cast<size_t>(read) * 2] * (1.0f - mix) + wet * mix;
-    const float processedR = mDryDelay[static_cast<size_t>(read) * 2 + 1] * (1.0f - mix) + wet * mix;
-    outL[frame] = static_cast<sample>(inL[frame] * (1.0f - mActiveBlend) + processedL * mActiveBlend);
-    if (outR)
-      outR[frame] = static_cast<sample>(inR[frame] * (1.0f - mActiveBlend) + processedR * mActiveBlend);
+    const float wet = mVoiceOutputs[active - 1][static_cast<size_t>(frame)] * gain;
+    const sample mono = static_cast<sample>(mDryDelay[static_cast<size_t>(read) * 2] * (1.0f - mix) + wet * mix);
+    for (int channel = 0; channel < nOut; ++channel)
+      outputs[channel][frame] = mono;
   }
   mDryWritePosition = (mDryWritePosition + nFrames) % maxDelay;
-
-  // Copy to any extra connected outputs beyond stereo.
-  for (int channel = 2; channel < nOut; ++channel)
-    std::memcpy(outputs[channel], outputs[channel & 1], static_cast<size_t>(nFrames) * sizeof(sample));
 }
 #endif
 
@@ -514,9 +543,27 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   }
   startPos = UnserializeParams(chunk, startPos);
   GetParam(kCharacter)->Set(0.0);
+  // Start valid configured workers on state restore, while output stays original.
+  std::string error;
+  if (ValidateConfiguration(error)) GetParam(kEngine)->Set(1.0);
   SyncParametersToWorker();
   UpdateFileLabels();
   return startPos;
+}
+
+void RVCRealtime::SyncVoiceParameters()
+{
+  const int ids[kVoiceCount][3] = {
+    {kPitch, kIndexRate, kRmsMix},
+    {kPitchD, kIndexD, kRmsD},
+    {kPitchRussell, kIndexRussell, kRmsRussell},
+    {kPitchJoyca, kIndexJoyca, kRmsJoyca}
+  };
+  for (int slot = 0; slot < kVoiceCount; ++slot) {
+    mWorkers[slot].setParameter(rvc::kParamPitch, static_cast<float>(GetParam(ids[slot][0])->Value()));
+    mWorkers[slot].setParameter(rvc::kParamIndexRate, static_cast<float>(GetParam(ids[slot][1])->Value()));
+    mWorkers[slot].setParameter(rvc::kParamRmsMix, static_cast<float>(GetParam(ids[slot][2])->Value()));
+  }
 }
 
 void RVCRealtime::SyncParametersToWorker()
@@ -537,12 +584,10 @@ void RVCRealtime::ResizeBuffers(const int blockSize, const double sampleRate)
 {
   const size_t scratch = static_cast<size_t>(std::max(blockSize, 131072));
   mMonoInput.assign(scratch, 0.0f);
-  mWetOutput.assign(scratch, 0.0f);
-  mDiscardOutput.assign(scratch, 0.0f);
+  for (auto& output : mVoiceOutputs) output.assign(scratch, 0.0f);
   mActiveSlot = 0;
   mDryDelay.assign(static_cast<size_t>(std::max(1.0, sampleRate * 4.0)) * 2, 0.0f);
   mDryWritePosition = 0;
-  mActiveBlend = 0.0f;
 }
 
 void RVCRealtime::ChooseRvcRoot(IGraphics* graphics)

@@ -27,6 +27,9 @@ enum EParams {
   kDryWet,
   kOutputGain,
   kCharacter,
+  kPitchD, kIndexD, kRmsD,
+  kPitchRussell, kIndexRussell, kRmsRussell,
+  kPitchJoyca, kIndexJoyca, kRmsJoyca,
   kNumParams
 };
 
@@ -60,6 +63,7 @@ public:
 
 private:
   void SyncParametersToWorker();
+  void SyncVoiceParameters();
   int CalculateLatencyFrames(double blockMs) const;
   void ResizeBuffers(int blockSize, double sampleRate);
   void ChooseRvcRoot(IGraphics* graphics);
@@ -82,13 +86,12 @@ private:
   std::atomic<int> mRequestedSlot {0};
   int mActiveSlot = 0; // audio callback only; 0 is original
   int mDisplayedSlot = -1; // editor only
-  std::vector<float> mDiscardOutput;
+  std::array<std::vector<float>, kVoiceCount> mVoiceOutputs;
   std::vector<float> mMonoInput;
-  std::vector<float> mWetOutput;
   std::vector<float> mDryDelay;
   int mDryWritePosition = 0;
   std::atomic<int> mTargetDelayFrames {12480};
-  float mActiveBlend = 0.0f;
+  bool mInitialReset = true; // host lifecycle, not character selection
 
   mutable std::mutex mStateMutex;
   std::array<WDL_String, kVoiceCount> mModelPaths;

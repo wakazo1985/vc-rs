@@ -1,8 +1,8 @@
-name: Official RVC Stage 04 actual plugin selection tests
+name: Official RVC Stage 04 corrected per-character settings and routing tests
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage04-switch-test-20261201
+      - clean-build/official-rvc-stage04-corrected-20261201
 permissions:
   contents: read
 jobs:
@@ -19,11 +19,12 @@ jobs:
           Set-Location RVC-Official
           git checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
           git submodule update --init --recursive
-      - name: Apply existing Stage 04 candidate and extended test
+      - name: Apply corrected Stage 04 candidate and extended test
         shell: powershell
         run: |
           Copy-Item -LiteralPath integration/src/RVCRealtime.cpp -Destination RVC-Official/RVCRealtimeVST/src/RVCRealtime.cpp
           Copy-Item -LiteralPath integration/src/RVCRealtime.h -Destination RVC-Official/RVCRealtimeVST/src/RVCRealtime.h
+          Copy-Item -LiteralPath integration/config.h -Destination RVC-Official/RVCRealtimeVST/config.h
           Copy-Item -LiteralPath integration/tools/vst2_smoke.cpp -Destination RVC-Official/RVCRealtimeVST/tools/vst2_smoke.cpp
           Set-Location RVC-Official
           git diff --exit-code -- RVCRealtimeVST/worker RVCRealtimeVST/src/WorkerClient.cpp RVCRealtimeVST/src/WorkerClient.hpp infer configs
@@ -106,10 +107,17 @@ jobs:
           git submodule status --recursive
           git diff --exit-code -- RVCRealtimeVST/worker RVCRealtimeVST/src/WorkerClient.cpp RVCRealtimeVST/src/WorkerClient.hpp infer configs
           if ($LASTEXITCODE -ne 0) { throw 'Worker or inference changed' }
+      - name: Locate official worker logs
+        if: always()
+        shell: powershell
+        run: |
+          $logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'RVCRealtime\logs'
+          "RVC_LOG_DIR=$logDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if (Test-Path -LiteralPath $logDir) { Get-ChildItem -LiteralPath $logDir }
       - name: Upload worker logs for verification
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Stage04-Switch-Test-Logs
-          path: ${{ runner.temp }}/RVCRealtime/logs/
+          path: ${{ env.RVC_LOG_DIR }}
           if-no-files-found: warn
