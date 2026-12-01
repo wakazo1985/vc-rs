@@ -1,8 +1,8 @@
-name: Official RVC Stage 03 pitch sample tests
+name: Official RVC Stage 03 recorded candidate parameter recheck
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage03-pitch-20261201
+      - clean-build/official-rvc-stage03-parameter-reaudit-20261201
 permissions:
   contents: read
 jobs:
@@ -15,6 +15,8 @@ jobs:
         include:
           - model_name: Russell
             test_pitch: '-12'
+            test_index: '0.00'
+            test_rms: '1.00'
             repo: Rokkonrol/RVC_models
             repo_type: dataset
             archive: 'Russell Archey [Explore With Us (EWU)].zip'
@@ -24,6 +26,8 @@ jobs:
             index_sha: c5949511df6ae940dd1919c0fb2847e2a50aa2e40a64af6f047393ab42720112
           - model_name: Joyca
             test_pitch: '-16'
+            test_index: '0.00'
+            test_rms: '1.00'
             repo: rayzox57/Joyca_High_RVC
             repo_type: model
             archive: Joyca_High_Voice_v2_600e.zip
@@ -31,17 +35,10 @@ jobs:
             index: added_IVF82_Flat_nprobe_1_Joyca_High_Voice_v2.index
             pth_sha: d0ea3825eeebaef3531a8eb928ab001908ab7147499f818cfac820bd35074d86
             index_sha: 7fec5ee43d97e4688895de25bc265e2d9429770329c2141f203fc82f52bc19ed
-          - model_name: Roo
-            test_pitch: '12'
-            repo: VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2
-            repo_type: model
-            archive: 'roo-NH(WinnieThePooh).zip'
-            pth: ''
-            index: ''
-            pth_sha: d04640a69cf0d9f868044c7b4f758403c99557b07945f02b4f17f6255fb98015
-            index_sha: 94001083790305013917952e089c171f977cf8f7dba1d947669bbadd9462098d
           - model_name: D
             test_pitch: '15'
+            test_index: '1.00'
+            test_rms: '0.25'
             repo: ttttdiva/rvc_okiba
             repo_type: model
             archive: ''
@@ -52,6 +49,8 @@ jobs:
     env:
       PYTHONIOENCODING: utf-8
       TEST_PITCH: ${{ matrix.test_pitch }}
+      TEST_INDEX: ${{ matrix.test_index }}
+      TEST_RMS: ${{ matrix.test_rms }}
       MODEL_NAME: ${{ matrix.model_name }}
       MODEL_REPO: ${{ matrix.repo }}
       MODEL_REPO_TYPE: ${{ matrix.repo_type }}
@@ -86,6 +85,8 @@ jobs:
         run: |
           hf download lj1995/VoiceConversionWebUI --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --include "hubert_base/*" --local-dir assets
           hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --local-dir assets/rmvpe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem assets/hubert_base,assets/rmvpe -Recurse -File | Where-Object { $_.Extension -in '.pt','.bin','.safetensors' } | Get-FileHash -Algorithm SHA256 | Format-List
           if ($env:MODEL_NAME -eq "D") {
             hf download ttttdiva/rvc_okiba models/D/D.pth models/D/D.index --revision 43c1ecb --local-dir .model-downloads/original
           } elseif ($env:MODEL_NAME -eq "Roo") {
@@ -122,7 +123,7 @@ jobs:
           $sample = python -c "import librosa; print(librosa.example('libri1'))"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path speech-results | Out-Null
-          python -m infer.cli --model $model.FullName --index $index.FullName --pitch $env:TEST_PITCH --input $sample --output "speech-results/$env:MODEL_NAME.wav"
+          python -m infer.cli --model $model.FullName --index $index.FullName --pitch $env:TEST_PITCH --index-rate $env:TEST_INDEX --rms-mix-rate $env:TEST_RMS --input $sample --output "speech-results/$env:MODEL_NAME.wav"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash -Algorithm SHA256 -LiteralPath "speech-results/$env:MODEL_NAME.wav"
       - name: Inspect official tracked source after tests
@@ -132,10 +133,12 @@ jobs:
         run: |
           git status --short --untracked-files=no
           git diff --stat
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'Official tracked source changed' }
           git submodule status --recursive
       - name: Upload converted speech
         uses: actions/upload-artifact@v4
         with:
-          name: Official-RVC-Pitch-${{ matrix.model_name }}
+          name: Stage03-Recorded-Candidate-${{ matrix.model_name }}
           path: RVC-Official/speech-results/${{ matrix.model_name }}.wav
           if-no-files-found: error
