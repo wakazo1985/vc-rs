@@ -46,6 +46,7 @@ jobs:
             pth_sha: bc0191b5447a8a1e884198b9465db54fb4da91b07f25a684d43f39688a6c8343
             index_sha: a7912aa4f47471a3d133425416dcb157541f5b68473644589be7f5207ba12cbd
     env:
+      PYTHONIOENCODING: utf-8
       MODEL_NAME: ${{ matrix.model_name }}
       MODEL_REPO: ${{ matrix.repo }}
       MODEL_REPO_TYPE: ${{ matrix.repo_type }}
@@ -89,6 +90,13 @@ jobs:
             hf download $env:MODEL_REPO $env:MODEL_ARCHIVE --repo-type $env:MODEL_REPO_TYPE --revision main --local-dir .model-downloads
             Expand-Archive -LiteralPath (Join-Path ".model-downloads" $env:MODEL_ARCHIVE) -DestinationPath ".model-downloads/original"
           }
+      - name: Install FFmpeg for official audio loader
+        shell: powershell
+        run: |
+          choco install ffmpeg --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ffmpeg -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Execute official offline speech test
         shell: powershell
         working-directory: RVC-Official
