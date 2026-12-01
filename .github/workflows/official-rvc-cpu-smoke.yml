@@ -1,8 +1,8 @@
-name: Official RVC Stage 03 low pitch input comparison
+name: Official RVC Stage 03 low pitch comparison with recorded index and RMS
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage03-low-f0-check-20261201
+      - clean-build/official-rvc-stage03-low-f0-recorded-20261201
 permissions:
   contents: read
 jobs:
@@ -108,13 +108,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath $male -Destination "speech-results/libri2.ogg"
           Copy-Item -LiteralPath $female -Destination "speech-results/libri3.ogg"
-          python -m infer.cli --model $model.FullName --index $index.FullName --pitch 0 --input $male --output "speech-results/libri2-base.wav"
+          python -m infer.cli --model $model.FullName --index $index.FullName --index-rate 0.00 --rms-mix-rate 1.00 --pitch 0 --input $male --output "speech-results/libri2-base.wav"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m infer.cli --model $model.FullName --index $index.FullName --pitch $env:TEST_PITCH --input $male --output "speech-results/libri2-shift.wav"
+          python -m infer.cli --model $model.FullName --index $index.FullName --index-rate 0.00 --rms-mix-rate 1.00 --pitch $env:TEST_PITCH --input $male --output "speech-results/libri2-shift.wav"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m infer.cli --model $model.FullName --index $index.FullName --pitch 0 --input $female --output "speech-results/libri3-base.wav"
+          python -m infer.cli --model $model.FullName --index $index.FullName --index-rate 0.00 --rms-mix-rate 1.00 --pitch 0 --input $female --output "speech-results/libri3-base.wav"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m infer.cli --model $model.FullName --index $index.FullName --pitch $env:TEST_PITCH --input $female --output "speech-results/libri3-shift.wav"
+          python -m infer.cli --model $model.FullName --index $index.FullName --index-rate 0.00 --rms-mix-rate 1.00 --pitch $env:TEST_PITCH --input $female --output "speech-results/libri3-shift.wav"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem -LiteralPath speech-results -File | Get-FileHash -Algorithm SHA256
       - name: Inspect official tracked source after tests
@@ -124,10 +124,12 @@ jobs:
         run: |
           git status --short --untracked-files=no
           git diff --stat
+          git diff --exit-code
+          if ($LASTEXITCODE -ne 0) { throw 'Official tracked source changed' }
           git submodule status --recursive
       - name: Upload converted speech
         uses: actions/upload-artifact@v4
         with:
-          name: Official-RVC-LowF0-${{ matrix.model_name }}
+          name: Stage03-LowF0-Recorded-${{ matrix.model_name }}
           path: RVC-Official/speech-results/
           if-no-files-found: error
