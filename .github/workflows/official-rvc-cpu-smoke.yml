@@ -1,8 +1,8 @@
-name: Official RVC Stage 03 four-model multi-block test
+name: Official RVC Stage 03 offline speech test
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage03-multiblock-20261201
+      - clean-build/official-rvc-stage03-speech-20261201
 permissions:
   contents: read
 jobs:
@@ -89,7 +89,7 @@ jobs:
             hf download $env:MODEL_REPO $env:MODEL_ARCHIVE --repo-type $env:MODEL_REPO_TYPE --revision main --local-dir .model-downloads
             Expand-Archive -LiteralPath (Join-Path ".model-downloads" $env:MODEL_ARCHIVE) -DestinationPath ".model-downloads/original"
           }
-      - name: Execute official worker test
+      - name: Execute official offline speech test
         shell: powershell
         working-directory: RVC-Official
         run: |
@@ -106,10 +106,12 @@ jobs:
           Get-FileHash -Algorithm SHA256 -LiteralPath $model.FullName,$index.FullName
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath $model.FullName).Hash -ne $env:PTH_SHA) { throw "PTH does not match recorded original hash" }
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath $index.FullName).Hash -ne $env:INDEX_SHA) { throw "INDEX does not match recorded original hash" }
-          powershell -ExecutionPolicy Bypass -File .\RVCRealtimeVST\scripts\test-worker.ps1 -RvcRoot (Get-Location).Path -Python (Get-Command python).Source -Model $model.FullName -Index $index.FullName
+          $sample = python -c "import librosa; print(librosa.example('libri1'))"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & .\RVCRealtimeVST\build\Release\rvc-worker-smoke.exe (Get-Location).Path (Get-Command python).Source $model.FullName $index.FullName 130 80 10
+          New-Item -ItemType Directory -Force -Path speech-results | Out-Null
+          python -m infer.cli --model $model.FullName --index $index.FullName --input $sample --output "speech-results/$env:MODEL_NAME.wav"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash -Algorithm SHA256 -LiteralPath "speech-results/$env:MODEL_NAME.wav"
       - name: Inspect official tracked source after tests
         if: always()
         shell: powershell
@@ -118,3 +120,9 @@ jobs:
           git status --short --untracked-files=no
           git diff --stat
           git submodule status --recursive
+      - name: Upload converted speech
+        uses: actions/upload-artifact@v4
+        with:
+          name: Official-RVC-Speech-${{ matrix.model_name }}
+          path: RVC-Official/speech-results/${{ matrix.model_name }}.wav
+          if-no-files-found: error
