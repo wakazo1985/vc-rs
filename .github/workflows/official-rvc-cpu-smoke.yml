@@ -77,6 +77,7 @@ jobs:
             $err = Join-Path $root ($m.Name + '-stderr.log')
             $workerArgs = @('"' + $root + '"','"' + $python + '"','"' + $m.ModelFile + '"','"' + $m.IndexFile + '"','130','80','10')
             $p = Start-Process -FilePath $exe -ArgumentList $workerArgs -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
+            $null = $p.Handle
             Write-Host "Started $($m.Name) PID=$($p.Id) at $([DateTime]::UtcNow.ToString('o'))"
             [pscustomobject]@{Name=$m.Name;Process=$p;Out=$out;Err=$err}
           }
@@ -87,7 +88,7 @@ jobs:
             Write-Host "$($j.Name) exit=$($j.Process.ExitCode)"
             Get-Content -LiteralPath $j.Out
             Get-Content -LiteralPath $j.Err
-            if ($j.Process.ExitCode -ne 0) { $failed = $true }
+            if ($null -eq $j.Process.ExitCode -or $j.Process.ExitCode -ne 0) { $failed = $true }
           }
           if ($failed) { throw 'Concurrent official worker tests failed' }
       - name: Inspect official tracked source after tests
