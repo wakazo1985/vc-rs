@@ -1,0 +1,54 @@
+name: Official RVC Stage 04 selection integration candidate
+on:
+  push:
+    branches:
+      - clean-build/official-rvc-stage04-selection-integration-20261201
+permissions:
+  contents: read
+jobs:
+  windows-build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - name: Checkout only integration files
+        uses: actions/checkout@v4
+      - name: Retrieve pinned official source
+        shell: powershell
+        run: |
+          git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
+          Set-Location RVC-Official
+          git checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          git submodule update --init --recursive
+          git status --short --untracked-files=no
+      - name: Apply Stage 04 integration only
+        shell: powershell
+        run: |
+          Copy-Item -LiteralPath integration/src/RVCRealtime.cpp -Destination RVC-Official/RVCRealtimeVST/src/RVCRealtime.cpp
+          Copy-Item -LiteralPath integration/src/RVCRealtime.h -Destination RVC-Official/RVCRealtimeVST/src/RVCRealtime.h
+          Copy-Item -LiteralPath integration/tools/vst2_smoke.cpp -Destination RVC-Official/RVCRealtimeVST/tools/vst2_smoke.cpp
+          Set-Location RVC-Official
+          git diff --stat
+          git diff --exit-code -- RVCRealtimeVST/worker RVCRealtimeVST/src/WorkerClient.cpp RVCRealtimeVST/src/WorkerClient.hpp infer configs
+          if ($LASTEXITCODE -ne 0) { throw "Official worker or inference code changed" }
+      - name: Run official Windows build and format tests
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\RVCRealtimeVST\scripts\test-all.ps1 -SkipWorker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Inspect source and dependencies
+        if: always()
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          git status --short --untracked-files=no
+          git diff --stat
+          git submodule status --recursive
+          git diff --exit-code -- RVCRealtimeVST/worker RVCRealtimeVST/src/WorkerClient.cpp RVCRealtimeVST/src/WorkerClient.hpp infer configs
+          if ($LASTEXITCODE -ne 0) { throw "Official worker or inference code changed" }
+      - name: Upload candidate for inspection only
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stage04-Selection-Integration-Candidate
+          path: RVC-Official/RVCRealtimeVST/dist/RVCRealtime-Win64.zip
+          if-no-files-found: error
