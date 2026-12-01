@@ -1,17 +1,59 @@
-name: Official RVC Stage 03 girl CPU model test
+name: Official RVC Stage 03 four-model multi-block test
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage03-girl-20261201
+      - clean-build/official-rvc-stage03-multiblock-20261201
 permissions:
   contents: read
 jobs:
   official-cpu-test:
     runs-on: windows-2022
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model_name: Russell
+            repo: Rokkonrol/RVC_models
+            repo_type: dataset
+            archive: 'Russell Archey [Explore With Us (EWU)].zip'
+            pth: 'Russell Archey [Explore With Us (EWU)]/Russell Archey [Explore With Us (EWU)].pth'
+            index: 'Russell Archey [Explore With Us (EWU)]/added_IVF1849_Flat_nprobe_1_Russell Archey [Explore With Us (EWU)]_v2.index'
+            pth_sha: df8f49d094e57b0abe726d8650de5d865546bce4d893ec59841c51ee0777a08b
+            index_sha: c5949511df6ae940dd1919c0fb2847e2a50aa2e40a64af6f047393ab42720112
+          - model_name: Joyca
+            repo: rayzox57/Joyca_High_RVC
+            repo_type: model
+            archive: Joyca_High_Voice_v2_600e.zip
+            pth: Joyca_High_Voice.pth
+            index: added_IVF82_Flat_nprobe_1_Joyca_High_Voice_v2.index
+            pth_sha: d0ea3825eeebaef3531a8eb928ab001908ab7147499f818cfac820bd35074d86
+            index_sha: 7fec5ee43d97e4688895de25bc265e2d9429770329c2141f203fc82f52bc19ed
+          - model_name: Roo
+            repo: VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2
+            repo_type: model
+            archive: 'roo-NH(WinnieThePooh).zip'
+            pth: ''
+            index: ''
+            pth_sha: d04640a69cf0d9f868044c7b4f758403c99557b07945f02b4f17f6255fb98015
+            index_sha: 94001083790305013917952e089c171f977cf8f7dba1d947669bbadd9462098d
+          - model_name: D
+            repo: ttttdiva/rvc_okiba
+            repo_type: model
+            archive: ''
+            pth: models/D/D.pth
+            index: models/D/D.index
+            pth_sha: bc0191b5447a8a1e884198b9465db54fb4da91b07f25a684d43f39688a6c8343
+            index_sha: a7912aa4f47471a3d133425416dcb157541f5b68473644589be7f5207ba12cbd
     env:
-      PTH_SHA: bc0191b5447a8a1e884198b9465db54fb4da91b07f25a684d43f39688a6c8343
-      INDEX_SHA: a7912aa4f47471a3d133425416dcb157541f5b68473644589be7f5207ba12cbd
+      MODEL_NAME: ${{ matrix.model_name }}
+      MODEL_REPO: ${{ matrix.repo }}
+      MODEL_REPO_TYPE: ${{ matrix.repo_type }}
+      MODEL_ARCHIVE: ${{ matrix.archive }}
+      MODEL_PTH: ${{ matrix.pth }}
+      MODEL_INDEX: ${{ matrix.index }}
+      PTH_SHA: ${{ matrix.pth_sha }}
+      INDEX_SHA: ${{ matrix.index_sha }}
     steps:
       - name: Retrieve official source
         shell: powershell
@@ -38,14 +80,41 @@ jobs:
         run: |
           hf download lj1995/VoiceConversionWebUI --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --include "hubert_base/*" --local-dir assets
           hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --local-dir assets/rmvpe
-          hf download ttttdiva/rvc_okiba models/D/D.pth models/D/D.index --revision 43c1ecb --local-dir .model-downloads/original
+          if ($env:MODEL_NAME -eq "D") {
+            hf download ttttdiva/rvc_okiba models/D/D.pth models/D/D.index --revision 43c1ecb --local-dir .model-downloads/original
+          } elseif ($env:MODEL_NAME -eq "Roo") {
+            hf download VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2 "roo-NH(WinnieThePooh).zip" --revision 0141f41 --local-dir .model-downloads
+            Expand-Archive -LiteralPath (Join-Path ".model-downloads" $env:MODEL_ARCHIVE) -DestinationPath ".model-downloads/original"
+          } else {
+            hf download $env:MODEL_REPO $env:MODEL_ARCHIVE --repo-type $env:MODEL_REPO_TYPE --revision main --local-dir .model-downloads
+            Expand-Archive -LiteralPath (Join-Path ".model-downloads" $env:MODEL_ARCHIVE) -DestinationPath ".model-downloads/original"
+          }
       - name: Execute official worker test
         shell: powershell
         working-directory: RVC-Official
         run: |
-          $model = Get-Item -LiteralPath (".model-downloads/original/models/D/D.pth")
-          $index = Get-Item -LiteralPath (".model-downloads/original/models/D/D.index")
+          if ($env:MODEL_NAME -eq "Roo") {
+            $models = @(Get-ChildItem -LiteralPath ".model-downloads/original" -Recurse -File -Filter "*.pth")
+            $indices = @(Get-ChildItem -LiteralPath ".model-downloads/original" -Recurse -File -Filter "*.index")
+            if ($models.Count -ne 1 -or $indices.Count -ne 1) { throw "Expected one PTH and one INDEX" }
+            $model = $models[0]
+            $index = $indices[0]
+          } else {
+            $model = Get-Item -LiteralPath (Join-Path ".model-downloads/original" $env:MODEL_PTH)
+            $index = Get-Item -LiteralPath (Join-Path ".model-downloads/original" $env:MODEL_INDEX)
+          }
           Get-FileHash -Algorithm SHA256 -LiteralPath $model.FullName,$index.FullName
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath $model.FullName).Hash -ne $env:PTH_SHA) { throw "PTH does not match recorded original hash" }
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath $index.FullName).Hash -ne $env:INDEX_SHA) { throw "INDEX does not match recorded original hash" }
           powershell -ExecutionPolicy Bypass -File .\RVCRealtimeVST\scripts\test-worker.ps1 -RvcRoot (Get-Location).Path -Python (Get-Command python).Source -Model $model.FullName -Index $index.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\RVCRealtimeVST\build\Release\rvc-worker-smoke.exe (Get-Location).Path (Get-Command python).Source $model.FullName $index.FullName 130 80 10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Inspect official tracked source after tests
+        if: always()
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          git status --short --untracked-files=no
+          git diff --stat
+          git submodule status --recursive
