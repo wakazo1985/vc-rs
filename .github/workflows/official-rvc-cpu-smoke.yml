@@ -1,8 +1,8 @@
-name: Official RVC Stage 03 offline speech test
+name: Official RVC Stage 03 pitch sample tests
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage03-speech-20261201
+      - clean-build/official-rvc-stage03-pitch-20261201
 permissions:
   contents: read
 jobs:
@@ -14,6 +14,7 @@ jobs:
       matrix:
         include:
           - model_name: Russell
+            test_pitch: '-12'
             repo: Rokkonrol/RVC_models
             repo_type: dataset
             archive: 'Russell Archey [Explore With Us (EWU)].zip'
@@ -22,6 +23,7 @@ jobs:
             pth_sha: df8f49d094e57b0abe726d8650de5d865546bce4d893ec59841c51ee0777a08b
             index_sha: c5949511df6ae940dd1919c0fb2847e2a50aa2e40a64af6f047393ab42720112
           - model_name: Joyca
+            test_pitch: '-16'
             repo: rayzox57/Joyca_High_RVC
             repo_type: model
             archive: Joyca_High_Voice_v2_600e.zip
@@ -30,6 +32,7 @@ jobs:
             pth_sha: d0ea3825eeebaef3531a8eb928ab001908ab7147499f818cfac820bd35074d86
             index_sha: 7fec5ee43d97e4688895de25bc265e2d9429770329c2141f203fc82f52bc19ed
           - model_name: Roo
+            test_pitch: '12'
             repo: VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2
             repo_type: model
             archive: 'roo-NH(WinnieThePooh).zip'
@@ -38,6 +41,7 @@ jobs:
             pth_sha: d04640a69cf0d9f868044c7b4f758403c99557b07945f02b4f17f6255fb98015
             index_sha: 94001083790305013917952e089c171f977cf8f7dba1d947669bbadd9462098d
           - model_name: D
+            test_pitch: '15'
             repo: ttttdiva/rvc_okiba
             repo_type: model
             archive: ''
@@ -47,6 +51,7 @@ jobs:
             index_sha: a7912aa4f47471a3d133425416dcb157541f5b68473644589be7f5207ba12cbd
     env:
       PYTHONIOENCODING: utf-8
+      TEST_PITCH: ${{ matrix.test_pitch }}
       MODEL_NAME: ${{ matrix.model_name }}
       MODEL_REPO: ${{ matrix.repo }}
       MODEL_REPO_TYPE: ${{ matrix.repo_type }}
@@ -117,7 +122,7 @@ jobs:
           $sample = python -c "import librosa; print(librosa.example('libri1'))"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path speech-results | Out-Null
-          python -m infer.cli --model $model.FullName --index $index.FullName --input $sample --output "speech-results/$env:MODEL_NAME.wav"
+          python -m infer.cli --model $model.FullName --index $index.FullName --pitch $env:TEST_PITCH --input $sample --output "speech-results/$env:MODEL_NAME.wav"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash -Algorithm SHA256 -LiteralPath "speech-results/$env:MODEL_NAME.wav"
       - name: Inspect official tracked source after tests
@@ -131,6 +136,6 @@ jobs:
       - name: Upload converted speech
         uses: actions/upload-artifact@v4
         with:
-          name: Official-RVC-Speech-${{ matrix.model_name }}
+          name: Official-RVC-Pitch-${{ matrix.model_name }}
           path: RVC-Official/speech-results/${{ matrix.model_name }}.wav
           if-no-files-found: error
