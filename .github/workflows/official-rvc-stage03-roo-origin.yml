@@ -1,0 +1,37 @@
+name: Stage 03 Roo original archive verification
+on:
+  push:
+    branches:
+      - clean-build/official-rvc-stage03-roo-origin-20261201
+permissions:
+  contents: read
+jobs:
+  verify-original:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install official Hugging Face CLI
+        shell: powershell
+        run: |
+          python -m pip install huggingface_hub
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify recorded public archive and extracted members
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          hf download VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2 "roo-NH(WinnieThePooh).zip" --revision 0141f41 --local-dir originals
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = Get-Item -LiteralPath "originals/roo-NH(WinnieThePooh).zip"
+          Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName | Format-List
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash -ne '365154ba20977d2fe9a4ef5f22b4cff5b2596261746e4529a7f01a98deb65ae3') { throw 'Archive differs from previously recorded publisher SHA256' }
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath originals/unpacked
+          $p = @(Get-ChildItem -LiteralPath originals/unpacked -File -Recurse -Filter '*.pth')
+          $i = @(Get-ChildItem -LiteralPath originals/unpacked -File -Recurse -Filter '*.index')
+          if ($p.Count -ne 1 -or $i.Count -ne 1) { throw 'Unexpected PTH or INDEX count' }
+          Get-FileHash -Algorithm SHA256 -LiteralPath $p[0].FullName,$i[0].FullName | Format-List
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $p[0].FullName).Hash -ne 'd04640a69cf0d9f868044c7b4f758403c99557b07945f02b4f17f6255fb98015') { throw 'PTH differs from earlier CPU test' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $i[0].FullName).Hash -ne '94001083790305013917952e089c171f977cf8f7dba1d947669bbadd9462098d') { throw 'INDEX differs from earlier CPU test' }
+          Write-Host 'Archive, PTH and INDEX match recorded hashes'
