@@ -1,0 +1,77 @@
+name: Stage 03 Worker fault injection (audit only, no package)
+on:
+  push:
+    branches:
+      - audit/stage03-worker-faults-20261203
+permissions:
+  contents: read
+jobs:
+  faults:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Verify exact product and retrieve pinned headers
+        shell: powershell
+        run: |
+          git fetch --no-tags --depth=1 origin d53d3fe01dd2df73297ea1c1b2aba846d116a189
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $changed = @(git diff --name-only d53d3fe01dd2df73297ea1c1b2aba846d116a189 HEAD | Where-Object { $_ -notlike 'audit-only/*' -and $_ -notlike '.github/workflows/audit-stage03-worker-faults.yml' })
+          if ($changed.Count -ne 0) { throw "Product changed: $changed" }
+          git init upstream
+          git -C upstream fetch --depth=1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C upstream checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force fault-build, fault-build/RVCRealtime.resources/worker | Out-Null
+          Copy-Item integration/src/WorkerClient.cpp,integration/src/WorkerClient.hpp,integration/config.h fault-build
+          Copy-Item upstream/RVCRealtimeVST/src/SpscRing.hpp,upstream/RVCRealtimeVST/src/RvcParameters.hpp fault-build
+          Copy-Item audit-only/worker_faults.cpp fault-build
+          Copy-Item integration/worker/rvc_worker.py fault-build/RVCRealtime.resources/worker/original_worker.py
+          Copy-Item audit-only/fault_worker.py fault-build/RVCRealtime.resources/worker/rvc_worker.py
+          foreach ($f in @('WorkerClient.cpp','WorkerClient.hpp')) {
+            if ((Get-FileHash "fault-build/$f").Hash -ne (Get-FileHash "integration/src/$f").Hash) { throw 'Product copy mismatch' }
+          }
+      - name: Compile exact WorkerClient with test harness
+        shell: powershell
+        working-directory: fault-build
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC unavailable' }
+          $dev = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          cmd.exe /d /s /c "`"`"$dev`" -arch=x64 -host_arch=x64 && cl /nologo /EHsc /std:c++17 /utf-8 /DNOMINMAX /DUNICODE /D_UNICODE /I. WorkerClient.cpp worker_faults.cpp /Fe:worker_faults.exe`""
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Inject startup, reload and paused faults
+        shell: powershell
+        working-directory: fault-build
+        run: |
+          $python = (Get-Command python).Source
+          & .\worker_faults.exe (Join-Path (Get-Location).Path 'test-data') $python
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Kill host and verify Worker exit
+        shell: powershell
+        working-directory: fault-build
+        run: |
+          $python = (Get-Command python).Source
+          $root = Join-Path (Get-Location).Path 'crash-data'
+          $hostProcess = Start-Process -FilePath (Join-Path (Get-Location).Path 'worker_faults.exe') -ArgumentList @("`"$root`"","`"$python`"",'--parent-crash') -PassThru
+          $child = $null
+          try {
+            $marker = Join-Path $root 'parent-crash/host-ready.pid'
+            $deadline = (Get-Date).AddSeconds(20)
+            do { Start-Sleep -Milliseconds 100 } until ((Test-Path $marker) -or (Get-Date) -gt $deadline -or $hostProcess.HasExited)
+            if (!(Test-Path $marker)) { throw 'Host did not reach ready' }
+            $child = Get-Process -Id ([int](Get-Content $marker))
+            $null = $child.Handle
+            Stop-Process -Id $hostProcess.Id -Force
+            if (!$hostProcess.WaitForExit(5000)) { throw 'Host still alive' }
+            if (!$child.WaitForExit(10000)) { throw 'Worker survived host exit' }
+            Write-Host 'HOST_CRASH_CLEANUP_PASS'
+          } finally {
+            if (!$hostProcess.HasExited) { Stop-Process -Id $hostProcess.Id -Force }
+            if ($child -and !$child.HasExited) { Stop-Process -Id $child.Id -Force }
+          }
