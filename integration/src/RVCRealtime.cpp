@@ -93,6 +93,44 @@ std::string ParentDirectory(const std::string& filePath)
   return separator == std::string::npos ? std::string() : filePath.substr(0, separator);
 }
 
+
+std::string BundledRvcRoot()
+{
+  // Resolve the DLL's actual location, not the Wave Link executable or CWD.
+  static int moduleAnchor = 0;
+  HMODULE module = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                          GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&moduleAnchor), &module))
+    return {};
+  std::vector<wchar_t> buffer(32768, L'\0');
+  const DWORD length = GetModuleFileNameW(module, buffer.data(), static_cast<DWORD>(buffer.size()));
+  if (!length || length >= buffer.size()) return {};
+  const std::string directory = ParentDirectory(UTF16AsUTF8(buffer.data()).Get());
+  const char* candidates[] = {"..\\Resources\\RVC", RVC_VST2_RESOURCES_DIR "\\RVC"};
+  for (const char* relative : candidates) {
+    const std::string path = JoinPath(directory, relative);
+    const DWORD n = GetFullPathNameW(UTF8AsUTF16(path.c_str()).Get(),
+                                    static_cast<DWORD>(buffer.size()), buffer.data(), nullptr);
+    if (!n || n >= buffer.size()) continue;
+    const std::string root = UTF16AsUTF8(buffer.data()).Get();
+    if (!PathIsFile(JoinPath(root, "infer\\rtrvc.py")) ||
+        !PathIsFile(JoinPath(root, "configs\\config.py")) ||
+        !PathIsFile(JoinPath(root, "runtime\\python.exe")) ||
+        !PathIsFile(JoinPath(root, "assets\\hubert_base\\pytorch_model.bin")) ||
+        !PathIsFile(JoinPath(root, "assets\\rmvpe\\rmvpe.pt"))) continue;
+    const char* names[] = {"Roo", "D", "Russell", "Joyca"};
+    bool complete = true;
+    for (const char* name : names) {
+      const auto model = JoinPath(JoinPath(root, "models"), name);
+      if (!PathIsFile(JoinPath(model, "model.pth")) ||
+          !PathIsFile(JoinPath(model, "model.index"))) { complete = false; break; }
+    }
+    if (complete) return root;
+  }
+  return {};
+}
+
 bool Is64BitExecutable(const std::string& path)
 {
   DWORD binaryType = 0;
@@ -173,7 +211,7 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kIndexJoyca)->InitDouble("Joyca Index", 0.0, 0.0, 1.0, 0.001);
   GetParam(kRmsJoyca)->InitDouble("Joyca RMS Mix", 1.0, 0.0, 1.0, 0.001);
 
-  LoadUserConfiguration();
+  if (!LoadBundledConfiguration()) LoadUserConfiguration();
   LoadHotkeyMapping();
   if (mPythonPath.GetLength() == 0 && mRvcRoot.GetLength() > 0) {
     const std::string detected = JoinPath(mRvcRoot.Get(), "runtime\\python.exe");
@@ -687,7 +725,9 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   if (startPos < 0) return startPos;
   startPos = chunk.GetStr(python, startPos);
   if (startPos < 0) return startPos;
-  {
+  // Older host presets can contain obsolete absolute paths. The complete
+  // bundled runtime takes precedence; never overwrite saved hotkeys.
+  if (!LoadBundledConfiguration()) {
     std::lock_guard<std::mutex> lock(mStateMutex);
     for (int slot = 0; slot < kVoiceCount; ++slot) {
       mModelPaths[slot].Set(models[slot].Get());
@@ -886,6 +926,22 @@ bool RVCRealtime::ValidateConfiguration(std::string& error) const
     if (!PathIsFile(indices[slot])) { error = "Select an INDEX for every character."; return false; }
   }
   error.clear();
+  return true;
+}
+
+bool RVCRealtime::LoadBundledConfiguration()
+{
+  const std::string root = BundledRvcRoot();
+  if (root.empty()) return false;
+  const char* names[] = {"Roo", "D", "Russell", "Joyca"};
+  std::lock_guard<std::mutex> lock(mStateMutex);
+  mRvcRoot.Set(root.c_str());
+  mPythonPath.Set(JoinPath(root, "runtime\\python.exe").c_str());
+  for (int slot = 0; slot < kVoiceCount; ++slot) {
+    const auto model = JoinPath(JoinPath(root, "models"), names[slot]);
+    mModelPaths[slot].Set(JoinPath(model, "model.pth").c_str());
+    mIndexPaths[slot].Set(JoinPath(model, "model.index").c_str());
+  }
   return true;
 }
 

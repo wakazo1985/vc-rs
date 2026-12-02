@@ -1,8 +1,8 @@
-name: Official last_rvc persistent Worker regression
+name: No terminal bundled RVC regression
 on:
   push:
     branches:
-      - clean-build/official-rvc-last-rvc-20261202
+      - clean-build/official-rvc-no-terminal-20261202
 permissions:
   contents: read
 jobs:
@@ -126,16 +126,39 @@ jobs:
           }
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/hubert_base/pytorch_model.bin').Hash -ne 'cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5') { throw 'HuBERT original mismatch' }
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/rmvpe/rmvpe.pt').Hash -ne '6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193') { throw 'RMVPE original mismatch' }
+          # Test the same relative layout used by the VST3 package, without
+          # creating any Paths entries for the real runtime.
+          $bundle = Join-Path $root 'RVCRealtimeVST\dist\RVCRealtime.resources\RVC'
+          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+          $archive = Join-Path $env:RUNNER_TEMP 'bundled-cpu-source.zip'
+          git archive --format=zip --output=$archive HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'CPU source archive failed' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $bundle
+          New-Item -ItemType Directory -Force -Path (Join-Path $bundle 'assets\hubert_base'),(Join-Path $bundle 'assets\rmvpe') | Out-Null
+          Copy-Item assets/hubert_base/* (Join-Path $bundle 'assets\hubert_base') -Recurse -Force
+          Copy-Item assets/rmvpe/rmvpe.pt (Join-Path $bundle 'assets\rmvpe\rmvpe.pt') -Force
+          New-Item -ItemType Junction -Path (Join-Path $bundle 'runtime') -Target (Split-Path -Parent $python) | Out-Null
+          foreach ($m in $models) {
+            $dest = Join-Path $bundle ("models\" + $m.Name)
+            New-Item -ItemType Directory -Force -Path $dest | Out-Null
+            Copy-Item -LiteralPath $m.ModelFile -Destination (Join-Path $dest 'model.pth')
+            Copy-Item -LiteralPath $m.IndexFile -Destination (Join-Path $dest 'model.index')
+            $m.ModelFile = Join-Path $dest 'model.pth'
+            $m.IndexFile = Join-Path $dest 'model.index'
+          }
           $dir = Join-Path $env:LOCALAPPDATA 'RVCRealtime'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          $ini = @('[Paths]', "RvcRoot=$root", "PythonPath=$python")
-          for ($slot=0; $slot -lt $models.Count; $slot++) {
-            $ini += "ModelPath$($slot+1)=$($models[$slot].ModelFile)"
-            $ini += "IndexPath$($slot+1)=$($models[$slot].IndexFile)"
-          }
-          Set-Content -LiteralPath (Join-Path $dir 'settings.ini') -Value $ini -Encoding Ascii
+          $settings = Join-Path $dir 'settings.ini'
+          # A stale Paths section must never override the new bundled runtime.
+          # Existing shortcuts must not be reset by automatic setup.
+          $keys = @('Original=1','Child=2','Girl=3','LowMale=4','Robot=5','Echo=6')
+          Set-Content -LiteralPath $settings -Value (@('[Paths]','RvcRoot=C:\missing-old-runtime','PythonPath=C:\missing-old-python.exe','[Hotkeys]') + $keys) -Encoding Ascii
           & .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe (Join-Path $root 'RVCRealtimeVST\dist\RVC Realtime.dll') --switch
           if ($LASTEXITCODE -ne 0) { throw 'Plugin selection test failed' }
+          foreach ($key in $keys) {
+            if ($key -notin (Get-Content -LiteralPath $settings)) { throw "Shortcut lost: $key" }
+          }
+          Write-Host 'Bundled relative paths override stale settings and preserve shortcut entries'
           $logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'RVCRealtime\logs'
           $lines = @(Get-ChildItem -LiteralPath $logDir -Filter '*.process.log' | Get-Content | Where-Object { $_ -match '^LAST_RVC_(START|RELOAD) ' })
           $records = @($lines | ForEach-Object { ($_ -replace '^LAST_RVC_(START|RELOAD) ', '') | ConvertFrom-Json })

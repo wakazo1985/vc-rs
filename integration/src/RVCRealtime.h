@@ -107,6 +107,7 @@ private:
   void UpdateFileLabels();
   void StopEngineForPathChange();
   bool ValidateConfiguration(std::string& error) const;
+  bool LoadBundledConfiguration();
   void LoadUserConfiguration();
   void SaveUserConfiguration() const;
 
