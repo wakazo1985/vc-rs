@@ -1,10 +1,16 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <atomic>
+#if defined(_WIN32)
+#include <windows.h>
+#include <future>
+#include <thread>
+#include <utility>
+#endif
 
 namespace voicebank {
-// Integration state only. Windows key state is obtained through GetAsyncKeyState
-// on the existing iPlug2 OnIdle timer. No input hook or new timer is installed.
+// Only six configured function keys are handled. No keyboard text is stored.
 using HotkeyMapping = std::array<int, 6>; // F-key numbers, not virtual-key codes.
 inline constexpr HotkeyMapping kDefaultHotkeys{7,8,9,10,11,12};
 inline bool ValidHotkeys(const HotkeyMapping& keys) noexcept {
@@ -14,20 +20,120 @@ inline bool ValidHotkeys(const HotkeyMapping& keys) noexcept {
   }
   return true;
 }
-struct KeyResult { int character=-1; bool echo=false; };
-class HotkeyState {
-  unsigned previous=0;
+// Single producer (message thread), single consumer (host idle); last selection
+// wins if multiple character presses precede a host idle. Echo level is separate.
+class HotkeyEvents {
+  unsigned down_=0;
+  std::atomic<int> pending_{-1};
+  std::atomic<bool> echo_{false};
 public:
-  // A key held during startup/remapping must first be released.
-  void Reset(unsigned down) noexcept { previous=down; }
-  KeyResult Update(unsigned down, int selected) noexcept {
-    const unsigned pressed=down & ~previous;
-    previous=down;
-    KeyResult r;
-    for(int i=0;i<5;++i)
-      if((pressed & (1u<<i)) && i!=selected) r.character=i;
-    r.echo=(down & (1u<<5))!=0;
-    return r;
+  void Reset(unsigned down=0) noexcept {
+    down_=down; pending_.store(-1); echo_.store(false);
   }
+  void Event(unsigned slot, bool pressed) noexcept {
+    if (slot>=6) return;
+    const unsigned bit=1u<<slot;
+    if (!pressed) {
+      down_ &= ~bit;
+      if (slot==5) echo_.store(false);
+      return;
+    }
+    if (down_ & bit) return; // auto-repeat or held during start/remap
+    down_ |= bit;
+    if (slot==5) echo_.store(true);
+    else pending_.store(static_cast<int>(slot));
+  }
+  int TakeSelection() noexcept { return pending_.exchange(-1); }
+  bool EchoHeld() const noexcept { return echo_.load(); }
 };
+
+#if defined(_WIN32)
+// Windows low-level keyboard events run on a dedicated message thread.
+// The callback does not suppress events, log keys, allocate or perform I/O.
+// Raw Input registration is deliberately avoided inside a plugin DLL.
+class HotkeyCapture {
+  HotkeyEvents events_;
+  HotkeyMapping keys_=kDefaultHotkeys;
+  std::thread thread_;
+  std::atomic<DWORD> threadId_{0};
+  std::atomic<bool> active_{false};
+  std::atomic<DWORD> error_{0};
+  static inline thread_local HotkeyCapture* instance_=nullptr;
+
+  static LRESULT CALLBACK Hook(int code, WPARAM message, LPARAM data) noexcept {
+    if (code==HC_ACTION && instance_) {
+      const auto* key=reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
+      if (message==WM_KEYDOWN || message==WM_SYSKEYDOWN ||
+          message==WM_KEYUP || message==WM_SYSKEYUP) {
+        for (unsigned i=0;i<instance_->keys_.size();++i) {
+          if (key->vkCode==static_cast<DWORD>(VK_F1+instance_->keys_[i]-1)) {
+            instance_->events_.Event(i,message==WM_KEYDOWN || message==WM_SYSKEYDOWN);
+            break;
+          }
+        }
+      }
+    }
+    return CallNextHookEx(nullptr,code,message,data);
+  }
+  void Run(std::promise<bool> initialized) {
+    MSG msg{};
+    PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE); // ensure thread message queue exists
+    threadId_.store(GetCurrentThreadId());
+    HMODULE module=nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&Hook), &module)) {
+      error_.store(GetLastError()); initialized.set_value(false); return;
+    }
+    instance_=this;
+    const HHOOK hook=SetWindowsHookExW(WH_KEYBOARD_LL,&Hook,module,0);
+    if (!hook) {
+      error_.store(GetLastError()); instance_=nullptr;
+      initialized.set_value(false); return;
+    }
+    unsigned down=0;
+    for (unsigned i=0;i<keys_.size();++i)
+      if (GetAsyncKeyState(VK_F1+keys_[i]-1)&0x8000) down|=1u<<i;
+    events_.Reset(down);
+    active_.store(true);
+    initialized.set_value(true);
+    BOOL result;
+    while ((result=GetMessageW(&msg,nullptr,0,0))>0) {
+      TranslateMessage(&msg); DispatchMessageW(&msg);
+    }
+    if (result==-1) error_.store(GetLastError());
+    UnhookWindowsHookEx(hook);
+    instance_=nullptr;
+    active_.store(false);
+    events_.Reset();
+  }
+public:
+  HotkeyCapture()=default;
+  HotkeyCapture(const HotkeyCapture&)=delete;
+  HotkeyCapture& operator=(const HotkeyCapture&)=delete;
+  ~HotkeyCapture(){Stop();}
+  bool Start(const HotkeyMapping& keys) {
+    Stop();
+    if (!ValidHotkeys(keys)) return false;
+    keys_=keys; error_.store(0);
+    std::promise<bool> initialized; auto ready=initialized.get_future();
+    try { thread_=std::thread(&HotkeyCapture::Run,this,std::move(initialized)); }
+    catch (...) { error_.store(ERROR_NOT_ENOUGH_MEMORY); return false; }
+    const bool ok=ready.get();
+    if (!ok) Stop();
+    return ok;
+  }
+  void Stop() noexcept {
+    if (thread_.joinable()) {
+      if (active_.load()) PostThreadMessageW(threadId_.load(),WM_QUIT,0,0);
+      thread_.join();
+    }
+    active_.store(false); threadId_.store(0); events_.Reset();
+  }
+  bool Active() const noexcept { return active_.load(); }
+  DWORD Error() const noexcept { return error_.load(); }
+  int TakeSelection() noexcept { return events_.TakeSelection(); }
+  bool EchoHeld() const noexcept { return active_.load() && events_.EchoHeld(); }
+};
+#endif
 }

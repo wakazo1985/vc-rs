@@ -18,3 +18,7 @@ if(WIN32)
   target_link_libraries(local_control_test PRIVATE ws2_32)
 endif()
 add_test(NAME local_control COMMAND local_control_test)
+
+if(WIN32)
+  target_link_libraries(hotkey_state_test PRIVATE user32)
+endif()

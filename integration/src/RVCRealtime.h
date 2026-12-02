@@ -87,11 +87,9 @@ private:
  #endif
   std::atomic<int> mAudibleSlot {-1};
   void LoadHotkeyMapping();
-  unsigned ReadHotkeyBits() const;
   voicebank::HotkeyMapping mHotkeys = voicebank::kDefaultHotkeys;
-  voicebank::HotkeyState mHotkeyState;
+  voicebank::HotkeyCapture mHotkeyCapture;
   bool mHotkeysPrimed = false;
-  std::atomic<bool> mEchoHeld {false};
   void SyncParametersToWorker();
   void SyncVoiceParameters();
   int CalculateLatencyFrames(double blockMs) const;

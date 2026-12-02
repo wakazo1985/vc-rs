@@ -375,7 +375,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   ProcessVoiceBlock(inputs, outputs, nFrames);
   mAudibleSlot.store(mOutputSource, std::memory_order_release);
   if (!mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) return;
-  const bool held = mEchoHeld.load(std::memory_order_relaxed);
+  const bool held = mHotkeyCapture.EchoHeld();
   if (!held || NInChansConnected() <= 0) {
     if (mEchoWasHeld) mHoldEcho->reset();
     mEchoWasHeld = false;
@@ -486,17 +486,6 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
 }
 #endif
 
-unsigned RVCRealtime::ReadHotkeyBits() const
-{
-  unsigned down = 0;
-  // Win32 documented high bit means currently down. Only six configured
-  // function keys are queried, never general keyboard text.
-  for (unsigned i = 0; i < mHotkeys.size(); ++i)
-    if ((GetAsyncKeyState(VK_F1 + mHotkeys[i] - 1) & 0x8000) != 0)
-      down |= 1u << i;
-  return down;
-}
-
 void RVCRealtime::LoadHotkeyMapping()
 {
   const auto path = SettingsFilePath(false);
@@ -506,8 +495,8 @@ void RVCRealtime::LoadHotkeyMapping()
     keys[i] = static_cast<int>(GetPrivateProfileIntW(L"Hotkeys", names[i], keys[i], path.c_str()));
   if (voicebank::ValidHotkeys(keys))
     mHotkeys = keys;
+  mHotkeyCapture.Stop();
   mHotkeysPrimed = false;
-  mEchoHeld.store(false, std::memory_order_relaxed);
 }
 
 bool RVCRealtime::SetHotkeyMapping(const voicebank::HotkeyMapping& keys)
@@ -528,30 +517,25 @@ bool RVCRealtime::SetHotkeyMapping(const voicebank::HotkeyMapping& keys)
   if (!WritePrivateProfileSectionW(L"Hotkeys", section.c_str(), path.c_str()))
     return false;
   mHotkeys = keys;
+  mHotkeyCapture.Stop();
   mHotkeysPrimed = false;
-  mEchoHeld.store(false, std::memory_order_relaxed);
   return true;
 }
 
 void RVCRealtime::PollHotkeys()
 {
-  const unsigned down = ReadHotkeyBits();
   if (!mHotkeysPrimed) {
-    mHotkeyState.Reset(down);
     mHotkeysPrimed = true;
-    return;
+    mHotkeyCapture.Start(mHotkeys);
   }
-  const auto result = mHotkeyState.Update(down, mRequestedSlot.load(std::memory_order_relaxed));
-  if (result.character >= 0) {
-    // Existing iPlug2 API: SetParameterValue invokes OnParamChange.
-    // Stage 04 kCharacter is the only target; never change Worker paths.
-    SetParameterValue(kCharacter, static_cast<double>(result.character) / kVoiceCount);
-  }
-  mEchoHeld.store(result.echo, std::memory_order_relaxed);
+  const int selected = mHotkeyCapture.TakeSelection();
+  if (selected >= 0 && selected != mRequestedSlot.load(std::memory_order_relaxed))
+    SetParameterValue(kCharacter, static_cast<double>(selected) / kVoiceCount);
 }
 
 RVCRealtime::~RVCRealtime()
 {
+  mHotkeyCapture.Stop();
   mLocalControl.reset(); // close listener and join before Worker destruction
 }
 
@@ -573,7 +557,7 @@ void RVCRealtime::ServiceLocalControl()
   }
   const int selected = mRequestedSlot.load(std::memory_order_acquire);
   const int audible = mAudibleSlot.load(std::memory_order_acquire);
-  mLocalControl->Publish(selected, mEchoHeld.load(std::memory_order_relaxed), mHotkeys, result,
+  mLocalControl->Publish(selected, mHotkeyCapture.EchoHeld(), mHotkeys, result,
                          audible, GetParam(kEngine)->Bool() && selected > 0 && audible != selected,
                          mWorker.status() == rvc::kStatusError);
 }
@@ -648,8 +632,11 @@ void RVCRealtime::OnIdle()
   }
   if (auto* status = GetUI()->GetControlWithTag(kCtrlStatus))
     status->As<ITextControl>()->SetStr(validationMessage.empty() ? StatusName(mWorker.status()) : "CONFIG ERROR");
-  if (auto* detail = GetUI()->GetControlWithTag(kCtrlStatusDetail))
-    detail->As<ITextControl>()->SetStr(validationMessage.empty() ? mWorker.statusText().c_str() : validationMessage.c_str());
+  if (auto* detail = GetUI()->GetControlWithTag(kCtrlStatusDetail)) {
+    std::string message = validationMessage.empty() ? mWorker.statusText() : validationMessage;
+    if (!mHotkeyCapture.Active()) message += " / Hotkey error " + std::to_string(mHotkeyCapture.Error());
+    detail->As<ITextControl>()->SetStr(message.c_str());
+  }
   if (auto* performance = GetUI()->GetControlWithTag(kCtrlPerformance))
     performance->As<ITextControl>()->SetStrFmt(80, "%.0f ms / %.0f drop", mWorker.inferMs(), mWorker.droppedBlocks());
 #endif

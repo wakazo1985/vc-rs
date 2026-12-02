@@ -7,22 +7,27 @@ int main(){
   CHECK(!ValidHotkeys({7,8,9,10,11,11}));
   CHECK(!ValidHotkeys({0,8,9,10,11,12}));
   CHECK(ValidHotkeys({1,2,3,4,5,24}));
-  HotkeyState state;
-  int slot=0;
-  for(int i=1;i<5;++i){
-    auto r=state.Update(1u<<i,slot); CHECK(r.character==i); slot=i;
-    CHECK(state.Update(1u<<i,slot).character==-1);
-    CHECK(state.Update(0,slot).character==-1);
-    CHECK(state.Update(1u<<i,slot).character==-1);
-    state.Update(0,slot);
+  HotkeyEvents events;
+  for (unsigned slot=0;slot<5;++slot) {
+    events.Reset(); events.Event(slot,true); events.Event(slot,false);
+    CHECK(events.TakeSelection()==static_cast<int>(slot));
+    CHECK(events.TakeSelection()==-1);
   }
-  CHECK(state.Update(1,slot).character==0);
-  CHECK(state.Update(32,0).echo);
-  CHECK(state.Update(32,0).echo);
-  auto r=state.Update(32|4,0); CHECK(r.echo && r.character==2);
-  CHECK(!state.Update(4,2).echo);
-  CHECK(state.Update(0,2).character==-1);
-  state.Reset(2); CHECK(state.Update(2,0).character==-1);
-  state.Update(0,0); CHECK(state.Update(2,0).character==1);
-  std::cout << "Hotkey state tests passed (synthetic key states only)\n";
+  events.Reset();
+  events.Event(1,true); events.Event(1,false);
+  CHECK(events.TakeSelection()==1); // full press/release between host polls
+  CHECK(events.TakeSelection()==-1);
+  events.Event(2,true); CHECK(events.TakeSelection()==2);
+  events.Event(2,true); CHECK(events.TakeSelection()==-1);
+  events.Event(2,false); events.Event(2,true); CHECK(events.TakeSelection()==2);
+  events.Event(5,true); CHECK(events.EchoHeld());
+  events.Event(3,true); events.Event(3,false); CHECK(events.TakeSelection()==3);
+  CHECK(events.EchoHeld()); events.Event(5,false); CHECK(!events.EchoHeld());
+  events.Reset(1u<<5); events.Event(5,true); CHECK(!events.EchoHeld());
+  events.Event(5,false); events.Event(5,true); CHECK(events.EchoHeld());
+  events.Reset(1u<<1); events.Event(1,true); CHECK(events.TakeSelection()==-1);
+  events.Event(1,false); events.Event(1,true); CHECK(events.TakeSelection()==1);
+  events.Event(3,true); events.Event(4,true); CHECK(events.TakeSelection()==4);
+  events.Event(6,true); CHECK(events.TakeSelection()==-1);
+  std::cout << "Hotkey state and event delivery tests passed\n";
 }
