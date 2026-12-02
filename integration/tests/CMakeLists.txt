@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(Stage05HotkeyState LANGUAGES CXX)
+enable_testing()
+add_executable(hotkey_state_test hotkey_state_test.cpp)
+target_include_directories(hotkey_state_test PRIVATE ../src)
+target_compile_features(hotkey_state_test PRIVATE cxx_std_17)
+add_test(NAME hotkey_state COMMAND hotkey_state_test)

@@ -4,6 +4,7 @@
 
 #include "RvcParameters.hpp"
 #include "WorkerClient.hpp"
+#include "HotkeyState.hpp"
 
 #include <array>
 #include <atomic>
@@ -58,10 +59,19 @@ public:
 
   void OnIdle() override;
   void OnUIOpen() override;
+  // Called on the main thread; future HTML controls use the same validated mapping.
+  bool SetHotkeyMapping(const voicebank::HotkeyMapping& keys);
   bool SerializeState(IByteChunk& chunk) const override;
   int UnserializeState(const IByteChunk& chunk, int startPos) override;
 
 private:
+  void PollHotkeys();
+  void LoadHotkeyMapping();
+  unsigned ReadHotkeyBits() const;
+  voicebank::HotkeyMapping mHotkeys = voicebank::kDefaultHotkeys;
+  voicebank::HotkeyState mHotkeyState;
+  bool mHotkeysPrimed = false;
+  std::atomic<bool> mEchoHeld {false}; // control state only; echo DSP not implemented here
   void SyncParametersToWorker();
   void SyncVoiceParameters();
   int CalculateLatencyFrames(double blockMs) const;

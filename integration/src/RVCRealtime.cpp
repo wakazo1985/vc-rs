@@ -170,6 +170,7 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kRmsJoyca)->InitDouble("Joyca RMS Mix", 1.0, 0.0, 1.0, 0.001);
 
   LoadUserConfiguration();
+  LoadHotkeyMapping();
   if (mPythonPath.GetLength() == 0 && mRvcRoot.GetLength() > 0) {
     const std::string detected = JoinPath(mRvcRoot.Get(), "runtime\\python.exe");
     if (PathIsFile(detected))
@@ -470,8 +471,73 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
 }
 #endif
 
+unsigned RVCRealtime::ReadHotkeyBits() const
+{
+  unsigned down = 0;
+  // Win32 documented high bit means currently down. Only six configured
+  // function keys are queried, never general keyboard text.
+  for (unsigned i = 0; i < mHotkeys.size(); ++i)
+    if ((GetAsyncKeyState(VK_F1 + mHotkeys[i] - 1) & 0x8000) != 0)
+      down |= 1u << i;
+  return down;
+}
+
+void RVCRealtime::LoadHotkeyMapping()
+{
+  const auto path = SettingsFilePath(false);
+  const wchar_t* names[] = {L"Original", L"Child", L"Girl", L"LowMale", L"Robot", L"Echo"};
+  auto keys = voicebank::kDefaultHotkeys;
+  for (unsigned i = 0; i < keys.size(); ++i)
+    keys[i] = static_cast<int>(GetPrivateProfileIntW(L"Hotkeys", names[i], keys[i], path.c_str()));
+  if (voicebank::ValidHotkeys(keys))
+    mHotkeys = keys;
+  mHotkeysPrimed = false;
+  mEchoHeld.store(false, std::memory_order_relaxed);
+}
+
+bool RVCRealtime::SetHotkeyMapping(const voicebank::HotkeyMapping& keys)
+{
+  if (!voicebank::ValidHotkeys(keys))
+    return false;
+  const auto path = SettingsFilePath(true);
+  const wchar_t* names[] = {L"Original", L"Child", L"Girl", L"LowMale", L"Robot", L"Echo"};
+  // Save all six entries together using the Win32 section API.
+  std::wstring section;
+  for (unsigned i = 0; i < keys.size(); ++i) {
+    section += names[i];
+    section += L"=";
+    section += std::to_wstring(keys[i]);
+    section.push_back(L'\0');
+  }
+  section.push_back(L'\0');
+  if (!WritePrivateProfileSectionW(L"Hotkeys", section.c_str(), path.c_str()))
+    return false;
+  mHotkeys = keys;
+  mHotkeysPrimed = false;
+  mEchoHeld.store(false, std::memory_order_relaxed);
+  return true;
+}
+
+void RVCRealtime::PollHotkeys()
+{
+  const unsigned down = ReadHotkeyBits();
+  if (!mHotkeysPrimed) {
+    mHotkeyState.Reset(down);
+    mHotkeysPrimed = true;
+    return;
+  }
+  const auto result = mHotkeyState.Update(down, mRequestedSlot.load(std::memory_order_relaxed));
+  if (result.character >= 0) {
+    // Existing iPlug2 API: SetParameterValue invokes OnParamChange.
+    // Stage 04 kCharacter is the only target; never change Worker paths.
+    SetParameterValue(kCharacter, static_cast<double>(result.character) / kVoiceCount);
+  }
+  mEchoHeld.store(result.echo, std::memory_order_relaxed);
+}
+
 void RVCRealtime::OnIdle()
 {
+  PollHotkeys(); // before the editor-closed early return
 #if IPLUG_EDITOR
   if (GetUI() == nullptr)
     return;
