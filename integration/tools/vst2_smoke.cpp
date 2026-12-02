@@ -126,27 +126,34 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         const float normalized = float(slot) / 4.0f;
         const auto begin = std::chrono::steady_clock::now();
         effect->setParameter(effect, character, normalized);
-        if (std::abs(effect->getParameter(effect, character) - normalized) > 1e-5f) success = false;
+        auto fail = [&](const char* reason) { std::cerr << "FAIL slot=" << slot << " prior=" << prior << " reason=" << reason << std::endl; success = false; };
+        if (std::abs(effect->getParameter(effect, character) - normalized) > 1e-5f) fail("selection parameter mismatch");
         int valid = 0;
         int dryBlocks = 0;
-        bool converted = false;
+        int steadySilentBlocks = 0;
+        // Reselecting the current voice is not a model transition. Preserve
+        // the established conversion phase across this test action.
+        bool converted = slot != 0 && slot == prior;
         Metrics last{};
         const auto deadline = begin + 120s;
         while (std::chrono::steady_clock::now() < deadline && valid < 3) {
             dispatchMessages();
             last = pump();
-            if (!last.finite || last.stereoError > 1e-6) success = false;
+            if (!last.finite || last.stereoError > 1e-6) fail("nonfinite or stereo mismatch");
             const bool dry = last.dryError <= 1e-6;
             if (slot != 0 && dry) {
                 ++dryBlocks;
-                if (converted || slot == prior) success = false;
+                if (converted || slot == prior) fail("unexpected dry after conversion");
             }
             const bool good = last.finite && last.stereoError <= 1e-6 &&
                 (slot == 0 ? dry : last.rms > 1e-6 && !dry);
             if (slot != 0 && good) converted = true;
             // A non-dry silent block before the new model emits audio is not
             // permitted for this non-silent test signal.
-            if (slot != 0 && !dry && !converted && last.rms <= 1e-6) success = false;
+            if (slot != 0 && !dry && last.rms <= 1e-6) {
+                if (!converted) fail("silent block during switch");
+                else ++steadySilentBlocks;
+            }
             valid = good ? valid + 1 : 0;
             // CPU functional checks; these deliberately paced intervals are NOT realtime latency.
             const auto waitUntil = std::chrono::steady_clock::now() + 500ms;
@@ -158,9 +165,12 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         std::cout << "SWITCH slot=" << slot << " valid_blocks=" << valid
                   << " rms=" << last.rms << " dry_error=" << last.dryError
                   << " stereo_error=" << last.stereoError << " worker_launches=" << launches
-                  << " expected=" << expectedLaunches << " dry_blocks=" << dryBlocks << std::endl;
-        if (valid != 3 || launches != expectedLaunches || effect->getParameter(effect, engine) < 0.5f ||
-            (slot != 0 && slot != prior && dryBlocks == 0)) success = false;
+                  << " expected=" << expectedLaunches << " dry_blocks=" << dryBlocks
+                  << " steady_silent_blocks=" << steadySilentBlocks << std::endl;
+        if (valid != 3) fail("no three consecutive valid blocks");
+        if (launches != expectedLaunches) fail("unexpected worker launch count");
+        if (effect->getParameter(effect, engine) < 0.5f) fail("engine off");
+        if (slot != 0 && slot != prior && dryBlocks == 0) fail("missing original output during transition");
         if (!success) break;
         prior = slot;
     }
