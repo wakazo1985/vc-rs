@@ -1,0 +1,28 @@
+name: Residual audit - old source line and token comparison
+on:
+  push:
+    branches:
+      - clean-build/official-rvc-single-worker-audit-20261202
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch exact old and candidate snapshots
+        run: |
+          git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
+          git fetch --no-tags --depth=1 origin f46c62f98b9e308b14c51fd52509e41f7c9b3a4a
+      - name: Compare all source text lines and tokens
+        run: python3 integration/audit/compare_sources.py f0165e99b7ebb330d3bf313547c5287947f6bc44 f46c62f98b9e308b14c51fd52509e41f7c9b3a4a
+      - name: Separate low-information matches and print all remaining candidates
+        run: python3 integration/audit/filter_matches.py
+      - name: Upload complete comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Single-Worker-Source-Comparison
+          path: audit-results/
+          if-no-files-found: error
