@@ -599,9 +599,11 @@ bool WorkerClient::processOneBlock()
         return false;
     }
 
+    // Public recovery patch: AutoGavy/RVC, 9e18532, WorkerClient.cpp:607-611.
     if (readAt<uint32_t>(ipc_->view, 16) != sequence) {
         droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
-        return true;
+        setStatus(kStatusError, "RVC response sequence mismatch");
+        return false;
     }
 
     if (!isCurrentGeneration(generation)) return true; // discard superseded output
