@@ -128,15 +128,25 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         effect->setParameter(effect, character, normalized);
         if (std::abs(effect->getParameter(effect, character) - normalized) > 1e-5f) success = false;
         int valid = 0;
+        int dryBlocks = 0;
+        bool converted = false;
         Metrics last{};
         const auto deadline = begin + 120s;
         while (std::chrono::steady_clock::now() < deadline && valid < 3) {
             dispatchMessages();
             last = pump();
-            if (!last.finite || last.stereoError > 1e-6 ||
-                (slot != 0 && last.dryError <= 1e-6)) success = false;
+            if (!last.finite || last.stereoError > 1e-6) success = false;
+            const bool dry = last.dryError <= 1e-6;
+            if (slot != 0 && dry) {
+                ++dryBlocks;
+                if (converted || slot == prior) success = false;
+            }
             const bool good = last.finite && last.stereoError <= 1e-6 &&
-                (slot == 0 ? last.dryError <= 1e-6 : last.rms > 1e-6 && last.dryError > 1e-5);
+                (slot == 0 ? dry : last.rms > 1e-6 && !dry);
+            if (slot != 0 && good) converted = true;
+            // A non-dry silent block before the new model emits audio is not
+            // permitted for this non-silent test signal.
+            if (slot != 0 && !dry && !converted && last.rms <= 1e-6) success = false;
             valid = good ? valid + 1 : 0;
             // CPU functional checks; these deliberately paced intervals are NOT realtime latency.
             const auto waitUntil = std::chrono::steady_clock::now() + 500ms;
@@ -148,8 +158,9 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         std::cout << "SWITCH slot=" << slot << " valid_blocks=" << valid
                   << " rms=" << last.rms << " dry_error=" << last.dryError
                   << " stereo_error=" << last.stereoError << " worker_launches=" << launches
-                  << " expected=" << expectedLaunches << std::endl;
-        if (valid != 3 || launches != expectedLaunches || effect->getParameter(effect, engine) < 0.5f) success = false;
+                  << " expected=" << expectedLaunches << " dry_blocks=" << dryBlocks << std::endl;
+        if (valid != 3 || launches != expectedLaunches || effect->getParameter(effect, engine) < 0.5f ||
+            (slot != 0 && slot != prior && dryBlocks == 0)) success = false;
         if (!success) break;
         prior = slot;
     }

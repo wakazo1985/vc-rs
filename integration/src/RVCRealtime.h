@@ -115,6 +115,10 @@ private:
   bool mStoppingWorker = false; // main-thread lifecycle only
   std::atomic<int> mRequestedSlot {0};
   int mDisplayedSlot = -1; // editor only
+  // Audio-thread state for the initial zero-filled output ring.
+  int mPrimingSlot = 0;
+  std::size_t mPrimeRemaining = 0;
+  bool mConversionStarted = false;
   std::vector<float> mWetOutput;
   std::vector<float> mMonoInput;
   std::vector<float> mDryDelay;

@@ -417,6 +417,8 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
 
   const bool requested = GetParam(kEngine)->Bool();
   if (!requested) {
+    mPrimingSlot = 0;
+    mConversionStarted = false;
     if (target == 0) passthrough(); else silence();
     return;
   }
@@ -429,10 +431,24 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   size_t wetRead = 0;
   const bool selectedReady = target > 0 &&
     mRunningSlot.load(std::memory_order_acquire) == target && mWorker.isReady();
-  if (selectedReady) {
+  if (!selectedReady) {
+    mPrimingSlot = 0;
+    mConversionStarted = false;
+  } else {
+    if (mPrimingSlot != target) {
+      mPrimingSlot = target;
+      // The unchanged upstream WorkerClient preloads latencyFrames() zeros.
+      // Do not treat those initial samples as completed model inference.
+      mPrimeRemaining = mWorker.latencyFrames();
+      mConversionStarted = false;
+    }
     mWorker.pushInput(mMonoInput.data(), static_cast<size_t>(nFrames));
     wetRead = mWorker.popOutput(mWetOutput.data(), static_cast<size_t>(nFrames));
-    // Official upstream zero-fill of unread wet samples, not dry microphone fallback.
+    const size_t priming = std::min(mPrimeRemaining, wetRead);
+    mPrimeRemaining -= priming;
+    if (!mConversionStarted && priming == 0 &&
+        wetRead == static_cast<size_t>(nFrames))
+      mConversionStarted = true;
     std::fill(mWetOutput.begin() + static_cast<ptrdiff_t>(wetRead),
               mWetOutput.begin() + nFrames, 0.0f);
   }
@@ -453,10 +469,11 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     return;
   }
 
-  // Do not emit raw microphone or the previous model during a model reload.
-  if (!selectedReady) {
+  // User-requested dry output during model switching, including ring priming.
+  // Resume wet output only after a full non-priming block from the new worker.
+  if (!selectedReady || !mConversionStarted) {
     mDryWritePosition = (mDryWritePosition + nFrames) % maxDelay;
-    silence();
+    passthrough();
     return;
   }
 
@@ -721,6 +738,9 @@ void RVCRealtime::ResizeBuffers(const int blockSize, const double sampleRate)
   const size_t scratch = static_cast<size_t>(std::max(blockSize, 131072));
   mMonoInput.assign(scratch, 0.0f);
   mWetOutput.assign(scratch, 0.0f);
+  mPrimingSlot = 0;
+  mPrimeRemaining = 0;
+  mConversionStarted = false;
   mDryDelay.assign(static_cast<size_t>(std::max(1.0, sampleRate * 4.0)) * 2, 0.0f);
   mDryWritePosition = 0;
 }
