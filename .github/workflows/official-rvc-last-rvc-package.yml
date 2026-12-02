@@ -165,6 +165,7 @@ jobs:
           Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/package/Configure-Paths.ps1","$env:GITHUB_WORKSPACE/integration/package/README-JA.md" -Destination $package
           Copy-Item -LiteralPath 'RVCRealtimeVST/LICENSE.txt' -Destination (Join-Path $package 'Licenses\RVCRealtime-LICENSE.txt')
           Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/src/echo/LICENSE" -Destination (Join-Path $package 'Licenses\Audio-DSP-Delay-LICENSE.txt')
+          Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/package/CPython-LICENSE.txt" -Destination (Join-Path $package 'Licenses\CPython-LICENSE.txt')
           Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/src/http/httplib-LICENSE" -Destination (Join-Path $package 'Licenses\cpp-httplib-LICENSE.txt')
           Copy-Item -LiteralPath 'RVCRealtimeVST/third_party/licenses' -Destination (Join-Path $package 'Licenses\third-party') -Recurse
           if (Test-Path 'RVCRealtimeVST/THIRD_PARTY_NOTICES.md') { Copy-Item 'RVCRealtimeVST/THIRD_PARTY_NOTICES.md' (Join-Path $package 'Licenses') }

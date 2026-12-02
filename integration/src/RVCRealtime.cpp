@@ -724,7 +724,14 @@ int RVCRealtime::CalculateLatencyFrames(const double blockMs) const
 {
   const double sampleRate = GetSampleRate() > 0.0 ? GetSampleRate() : 48000.0;
   const double zc = std::max(1.0, std::floor(sampleRate / 100.0));
-  const int block = static_cast<int>(std::round(blockMs / 1000.0 * sampleRate / zc) * zc);
+  // CPython 3.12.10 Objects/floatobject.c:1087-1094 (PSF license).
+  // Adapted only for C++ std:: qualification and the existing frame calculation.
+  // See CPython-LICENSE.txt in the distribution Licenses directory.
+  const double x = blockMs / 1000.0 * sampleRate / zc;
+  double rounded = std::round(x);
+  if (std::fabs(x-rounded) == 0.5)
+      rounded = 2.0*std::round(x/2.0);
+  const int block = static_cast<int>(rounded * zc);
   return block * 2;
 }
 

@@ -356,7 +356,14 @@ uint32_t WorkerClient::calculateBlockFrames() const noexcept
     const double sampleRate = sampleRate_.load(std::memory_order_relaxed);
     const double zc = std::max(1.0, std::floor(sampleRate / 100.0));
     const double seconds = parameters_[kParamBlockMs].load(std::memory_order_relaxed) / 1000.0;
-    const auto frames = static_cast<uint32_t>(std::round(seconds * sampleRate / zc) * zc);
+    // CPython 3.12.10 Objects/floatobject.c:1087-1094 (PSF license).
+    // Adapted only for C++ std:: qualification and the existing frame calculation.
+    // See CPython-LICENSE.txt in the distribution Licenses directory.
+    const double x = seconds * sampleRate / zc;
+    double rounded = std::round(x);
+    if (std::fabs(x-rounded) == 0.5)
+        rounded = 2.0*std::round(x/2.0);
+    const auto frames = static_cast<uint32_t>(rounded * zc);
     return std::clamp<uint32_t>(frames, static_cast<uint32_t>(zc), kMaxFrames);
 }
 
@@ -368,10 +375,13 @@ std::string WorkerClient::writeWorkerConfig(const Paths& paths, std::string& err
         return {};
 
     std::wostringstream name;
-    name << logDirectory << L"\\instance_" << pid << L"_" << GetTickCount64() << L".json";
+    // Reuse the instance-counter naming pattern from the official launchWorker.
+    static std::atomic<uint32_t> instanceCounter {0};
+    const uint32_t instance = instanceCounter.fetch_add(1);
+    name << logDirectory << L"\\instance_" << pid << L"_" << instance << L"_" << GetTickCount64() << L".json";
     const std::wstring configPath = overridePath.empty() ? name.str() : overridePath;
     HANDLE file = CreateFileW(configPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+                              overridePath.empty() ? CREATE_NEW : CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         error = "Cannot create " + wideToUtf8(configPath) + " (Windows error "
             + std::to_string(GetLastError()) + ")";
@@ -522,7 +532,11 @@ bool WorkerClient::reloadModel(const Paths& paths, uint64_t configVersion)
     writeAt<uint32_t>(ipc_->view, 12, sequence);
     writeAt<uint32_t>(ipc_->view, kCommandOffset, kCommandReload);
     setStatus(kStatusLoading, "Switching RVC model");
-    SetEvent(ipc_->requestEvent);
+    // Microsoft Using Event Objects: check SetEvent and report GetLastError.
+    if (!SetEvent(ipc_->requestEvent)) {
+        setStatus(kStatusError, "SetEvent failed (Windows error " + std::to_string(GetLastError()) + ")");
+        return false;
+    }
     while (!stopRequested_.load(std::memory_order_acquire) && enabled_.load(std::memory_order_acquire) &&
            configVersion_.load(std::memory_order_acquire) == configVersion) {
         const DWORD wait = WaitForSingleObject(ipc_->responseEvent, 20);
@@ -566,7 +580,11 @@ bool WorkerClient::processOneBlock()
     writeAt<float>(ipc_->view, 48, parameters_[kParamThreshold].load(std::memory_order_relaxed));
     writeAt<uint32_t>(ipc_->view, 64, static_cast<uint32_t>(std::round(parameters_[kParamF0Method].load(std::memory_order_relaxed))));
     std::memcpy(static_cast<unsigned char*>(ipc_->view) + kInputOffset, requestBuffer_.data(), frames * sizeof(float));
-    SetEvent(ipc_->requestEvent);
+    // Microsoft Using Event Objects: check SetEvent and report GetLastError.
+    if (!SetEvent(ipc_->requestEvent)) {
+        setStatus(kStatusError, "SetEvent failed (Windows error " + std::to_string(GetLastError()) + ")");
+        return false;
+    }
 
     const DWORD timeout = std::max<DWORD>(5000, static_cast<DWORD>(parameters_[kParamBlockMs].load() * 8.0f));
     const DWORD wait = WaitForSingleObject(ipc_->responseEvent, timeout);
@@ -574,16 +592,16 @@ bool WorkerClient::processOneBlock()
         setStatus(kStatusError, "RVC inference timed out");
         return false;
     }
-    if (readAt<uint32_t>(ipc_->view, 16) != sequence) {
-        droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
-        return true;
-    }
-
     const int workerState = readAt<int32_t>(ipc_->view, 8);
     if (workerState < 0) {
         const char* const text = reinterpret_cast<const char*>(static_cast<unsigned char*>(ipc_->view) + kStatusTextOffset);
         setStatus(kStatusError, text[0] != '\0' ? text : "Worker error");
         return false;
+    }
+
+    if (readAt<uint32_t>(ipc_->view, 16) != sequence) {
+        droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
+        return true;
     }
 
     if (!isCurrentGeneration(generation)) return true; // discard superseded output
