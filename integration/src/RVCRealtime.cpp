@@ -403,7 +403,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     return;
   }
 
-  // Original/fallback: identical L/R, no conversion or gain.
+  // Explicit original only: identical L/R, no conversion or gain.
   auto passthrough = [&]() {
     mOutputSource = 0;
     for (int frame = 0; frame < nFrames; ++frame) {
@@ -413,16 +413,20 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
         outputs[channel][frame] = mono;
     }
   };
-  const int target = std::clamp(mRequestedSlot.load(std::memory_order_acquire), 0, kVoiceCount);
+  auto silence = [&]() {
+    for (int channel = 0; channel < nOut; ++channel)
+      std::memset(outputs[channel], 0, static_cast<size_t>(nFrames) * sizeof(sample));
+  };
+  const int target = std::clamp(mRequestedSlot.load(std::memory_order_relaxed), 0, kVoiceCount);
 
   if (nFrames > static_cast<int>(mMonoInput.size())) {
-    passthrough();
+    if (target == 0) passthrough(); else silence();
     return;
   }
 
   const bool requested = GetParam(kEngine)->Bool();
   if (!requested) {
-    passthrough();
+    if (target == 0) passthrough(); else silence();
     return;
   }
 
@@ -440,6 +444,8 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
         mConfiguredSlot.load(std::memory_order_acquire) != target ||
         mWorkerGeneration.load(std::memory_order_acquire) != generation ||
         !mWorker.isCurrentGeneration(generation)) audio = {};
+    std::fill(mWetOutput.begin() + static_cast<ptrdiff_t>(audio.read),
+              mWetOutput.begin() + nFrames, 0.0f);
   }
 
   // Maintain the upstream dry delay continuously for intentional Mix changes.
@@ -458,9 +464,9 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     return;
   }
 
-  // During model switching/priming or transport underrun, use the whole
-  // original block. Never output stale or zero-padded incomplete wet data.
-  if (!audio.converted || audio.read != static_cast<size_t>(nFrames)) {
+  // User-requested dry output during model switching, including ring priming.
+  // Resume wet output only after a full non-priming block from the new worker.
+  if (!audio.converted) {
     mDryWritePosition = (mDryWritePosition + nFrames) % maxDelay;
     passthrough();
     return;

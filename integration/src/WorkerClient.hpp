@@ -30,7 +30,6 @@ public:
     uint64_t selectModel(const char* model, const char* index);
     void pauseModel() noexcept;
     // Nonblocking audio transaction. A generation mismatch cannot expose old audio.
-    // converted describes THIS callback, never a previous successful callback.
     struct AudioResult { std::size_t read=0; bool converted=false; };
     AudioResult transferAudio(uint64_t generation, const float* input, float* output, std::size_t count) noexcept;
 
@@ -75,6 +74,7 @@ private:
     std::atomic<bool> paused_ {false};
     std::mutex audioResetMutex_;
     std::size_t primeRemaining_ = 0;
+    bool converted_ = false;
     Paths pathsSnapshot() const;
     void setStatus(int status, const std::string& text);
     uint32_t calculateBlockFrames() const noexcept;

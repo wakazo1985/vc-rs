@@ -131,7 +131,6 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         int valid = 0;
         int dryBlocks = 0;
         int steadySilentBlocks = 0;
-        int steadyFallbackBlocks = 0;
         // Reselecting the current voice is not a model transition. Preserve
         // the established conversion phase across this test action.
         bool converted = slot != 0 && slot == prior;
@@ -144,9 +143,7 @@ bool testSelection(AEffect* effect, std::size_t startCount)
             const bool dry = last.dryError <= 1e-6;
             if (slot != 0 && dry) {
                 ++dryBlocks;
-                // CPU transport can underrun. Report the fallback separately;
-                // this functional test is not a realtime continuity claim.
-                if (converted || slot == prior) ++steadyFallbackBlocks;
+                if (converted || slot == prior) fail("unexpected dry after conversion");
             }
             const bool good = last.finite && last.stereoError <= 1e-6 &&
                 (slot == 0 ? dry : last.rms > 1e-6 && !dry);
@@ -169,8 +166,7 @@ bool testSelection(AEffect* effect, std::size_t startCount)
                   << " rms=" << last.rms << " dry_error=" << last.dryError
                   << " stereo_error=" << last.stereoError << " worker_launches=" << launches
                   << " expected=" << expectedLaunches << " dry_blocks=" << dryBlocks
-                  << " steady_silent_blocks=" << steadySilentBlocks
-                  << " steady_fallback_blocks=" << steadyFallbackBlocks << std::endl;
+                  << " steady_silent_blocks=" << steadySilentBlocks << std::endl;
         if (valid != 3) fail("no three consecutive valid blocks");
         if (launches != expectedLaunches) fail("unexpected worker launch count");
         if (effect->getParameter(effect, engine) < 0.5f) fail("engine off");
@@ -179,15 +175,6 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         prior = slot;
     }
     effect->setParameter(effect, engine, 0.0f);
-    effect->setParameter(effect, character, 0.25f);
-    dispatchMessages();
-    const auto disabled = pump();
-    if (!disabled.finite || disabled.dryError > 1e-6 || disabled.stereoError > 1e-6) {
-        std::cerr << "FAIL engine-disabled fallback must be original" << std::endl;
-        success = false;
-    }
-    effect->setParameter(effect, character, 0.0f);
-    std::cout << "ENGINE_DISABLED_DRY_ERROR " << disabled.dryError << std::endl;
     return success;
 }
 
