@@ -1,0 +1,154 @@
+name: HTML setup Windows integration and source audit (no package)
+on:
+  push:
+    branches:
+      - audit/html-settings-20261202
+permissions:
+  contents: read
+jobs:
+  windows-build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 26872f7ca63a2d95ee70de72aa089dcb3dd4aafd
+      - name: Retrieve pinned HTTP original
+        shell: powershell
+        run: |
+          git clone https://github.com/yhirose/cpp-httplib.git httplib-original
+          git -C httplib-original checkout --detach 22a57ffeba9f319d529ae8a1380773eaee591678
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $header = git hash-object httplib-original/httplib.h
+          $license = git hash-object httplib-original/LICENSE
+          if ($header -ne '91b7beec7969c4789085d789aee4d513e2f715b7' -or $license -ne '3e5ed359a2bb16f52c383745c25f14bb7a81c9e4') { throw 'HTTP source hash mismatch' }
+          Copy-Item httplib-original/httplib.h integration/src/http/
+          Copy-Item httplib-original/LICENSE integration/src/http/httplib-LICENSE
+      - name: Test key state, echo and actual loopback HTTP
+        env:
+          CL: /utf-8
+        shell: powershell
+        run: |
+          cmake -S integration/tests -B hotkey-test -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build hotkey-test --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir hotkey-test -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retrieve unchanged official source
+        id: official-source
+        shell: powershell
+        run: |
+          git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
+          Set-Location RVC-Official
+          git checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          git submodule update --init --recursive
+      - name: Apply candidate
+        shell: powershell
+        run: |
+          Copy-Item integration/src/RVCRealtime.cpp RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/RVCRealtime.h RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/WorkerClient.cpp RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/WorkerClient.hpp RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/worker/rvc_worker.py RVC-Official/RVCRealtimeVST/worker/
+          Copy-Item integration/src/HotkeyState.hpp RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/echo RVC-Official/RVCRealtimeVST/src/ -Recurse
+          Copy-Item integration/src/http RVC-Official/RVCRealtimeVST/src/ -Recurse
+          Copy-Item integration/config.h RVC-Official/RVCRealtimeVST/config.h
+          Copy-Item integration/tools/vst2_smoke.cpp RVC-Official/RVCRealtimeVST/tools/
+          Set-Location RVC-Official
+          git diff --exit-code -- infer configs tools/cuda_graph.py RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/SpscRing.hpp
+          if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }
+          $allowed = @('RVCRealtimeVST/config.h','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/tools/vst2_smoke.cpp')
+          $unexpected = @(git diff --name-only | Where-Object { $_ -notin $allowed })
+          if ($unexpected.Count -gt 0) { throw "Unexpected tracked source change: $unexpected" }
+          foreach ($file in $allowed) {
+            $relative = $file.Substring('RVCRealtimeVST/'.Length)
+            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
+          }
+      - name: Windows VST build and format tests
+        env:
+          CL: /utf-8
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\RVCRealtimeVST\scripts\test-all.ps1 -SkipWorker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Set up official Python version
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Fresh HTML settings and restart persistence (no models or inference)
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          $root = (Get-Location).Path
+          $python = (Get-Command python).Source
+          $settings = Join-Path $env:LOCALAPPDATA 'RVCRealtime\settings.ini'
+          if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings }
+          $test = Join-Path $root 'RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe'
+          $plugin = Join-Path $root 'RVCRealtimeVST\dist\RVC Realtime.dll'
+          & $test $plugin --html-settings $root $python
+          if ($LASTEXITCODE -ne 0) { throw 'Fresh HTML setup failed' }
+          & $test $plugin --html-restore $root $python
+          if ($LASTEXITCODE -ne 0) { throw 'HTML restore failed' }
+          if (!(Test-Path -LiteralPath $settings)) { throw 'No settings.ini persisted' }
+          Write-Host 'HTML settings tests completed, no model or Worker launch'
+      - name: Verify original inference and prewarm AST
+        shell: powershell
+        run: |
+          python integration/tests/audit_last_rvc.py RVC-Official
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Audit official source
+        if: ${{ always() && steps.official-source.outcome == 'success' }}
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          git status --short
+          git diff --stat
+          git diff --exit-code -- infer configs tools/cuda_graph.py RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/SpscRing.hpp
+          if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }
+          $allowed = @('RVCRealtimeVST/config.h','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/tools/vst2_smoke.cpp')
+          $unexpected = @(git diff --name-only | Where-Object { $_ -notin $allowed })
+          if ($unexpected.Count -gt 0) { throw "Unexpected tracked source change: $unexpected" }
+          foreach ($file in $allowed) {
+            $relative = $file.Substring('RVCRealtimeVST/'.Length)
+            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
+          }
+      - name: Locate official worker logs
+        if: always()
+        shell: powershell
+        run: |
+          $logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'RVCRealtime\logs'
+          "RVC_LOG_DIR=$logDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if (Test-Path -LiteralPath $logDir) { Get-ChildItem -LiteralPath $logDir }
+      - name: Upload worker logs for verification
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hotkey-Event-Switch-Test-Logs
+          path: ${{ env.RVC_LOG_DIR }}
+          if-no-files-found: warn
+  source-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 26872f7ca63a2d95ee70de72aa089dcb3dd4aafd
+      - name: Fetch retired code snapshot
+        run: git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
+      - name: Compare all tracked source lines and token runs
+        run: python3 integration/audit/compare_sources.py f0165e99b7ebb330d3bf313547c5287947f6bc44 HEAD
+      - name: Classify possible retired code matches
+        run: python3 integration/audit/filter_matches.py
+      - name: Upload comparison evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hotkey-Event-Source-Audit
+          path: audit-results/
+          if-no-files-found: error
