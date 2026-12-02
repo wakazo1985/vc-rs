@@ -21,6 +21,18 @@ int main(){
     control.Publish(cmd.slot,false,voicebank::kDefaultHotkeys,"selected",0,true,false);
     auto status=client.Get("/status");if(!status||status->body.find("\"selected\":2")==std::string::npos||
       status->body.find("\"output_slot\":0")==std::string::npos||status->body.find("\"switching\":true")==std::string::npos)return 7;
+    control.PublishSettings({{"root","C:\\日本語 & RVC"},{"p6","130"}});
+    auto settings=client.Get("/settings");
+    if(!settings||settings->status!=200||settings->body.find("p6=130")==std::string::npos||settings->body.find("%26")==std::string::npos)return 15;
+    auto rejected=client.Post("/settings","root=C%3A%5CRVC","application/x-www-form-urlencoded");
+    if(!rejected||rejected->status!=403)return 16;
+    auto queued=client.Post("/settings",httplib::Headers{{"Origin","http://127.0.0.1:18765"}},"root=C%3A%5CRVC&p6=130","application/x-www-form-urlencoded");
+    if(!queued||queued->status!=202||queued->body!="1")return 17;
+    cmd=control.Take();
+    if(cmd.kind!=voicebank::ControlCommand::SaveSettings||cmd.settings.find("root")==cmd.settings.end()||cmd.settings.find("root")->second!="C:\\RVC")return 18;
+    control.Publish(2,false,voicebank::kDefaultHotkeys,"settings_saved",0,true,false);
+    settings=client.Get("/settings");
+    if(!settings||settings->body.find("save_id=1")==std::string::npos||settings->body.find("save_state=settings_saved")==std::string::npos)return 19;
     auto invalid=client.Post("/keys","k0=1&k1=1&k2=3&k3=4&k4=5&k5=6","application/x-www-form-urlencoded");if(!invalid||invalid->status!=400)return 8;
     auto saved=client.Post("/keys","k0=1&k1=2&k2=3&k3=4&k4=5&k5=6","application/x-www-form-urlencoded");if(!saved||saved->status!=202)return 9;
     cmd=control.Take();if(cmd.kind!=voicebank::ControlCommand::SaveKeys||cmd.keys!=voicebank::HotkeyMapping{1,2,3,4,5,6})return 10;

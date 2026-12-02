@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace voicebank { class LocalControl; }
+namespace voicebank { class LocalControl; struct ControlCommand; }
 
 const int kNumPresets = 1;
 
@@ -74,6 +74,8 @@ public:
 private:
   void PollHotkeys();
   void ServiceLocalControl();
+  bool ApplyHtmlSettings(const voicebank::ControlCommand& command);
+  void LoadHtmlSettings();
   void ServiceWorkerSelection();
   void ApplyVoiceParameters(int slot);
   std::unique_ptr<voicebank::LocalControl> mLocalControl;

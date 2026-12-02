@@ -8,6 +8,9 @@
 #endif
 
 #include <algorithm>
+#include <charconv>
+#include <filesystem>
+#include <iterator>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -39,6 +42,22 @@ std::wstring SettingsFilePath(const bool createDirectory)
   std::wstring result(directoryWide.Get());
   result += L"\\settings.ini";
   return result;
+}
+
+bool EnsureSettingsFile(const std::wstring& path)
+{
+  if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+  HANDLE file = CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  const wchar_t bom = 0xFEFF;
+  DWORD count = 0;
+  const BOOL written = WriteFile(file,&bom,sizeof(bom),&count,nullptr);
+  CloseHandle(file);
+  if (!written || count != sizeof(bom)) {
+    DeleteFileW(path.c_str());
+    return false;
+  }
+  return true;
 }
 
 std::string ReadSetting(const wchar_t* key)
@@ -174,6 +193,7 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kRmsJoyca)->InitDouble("Joyca RMS Mix", 1.0, 0.0, 1.0, 0.001);
 
   LoadUserConfiguration();
+  LoadHtmlSettings();
   LoadHotkeyMapping();
   if (mPythonPath.GetLength() == 0 && mRvcRoot.GetLength() > 0) {
     const std::string detected = JoinPath(mRvcRoot.Get(), "runtime\\python.exe");
@@ -504,6 +524,7 @@ bool RVCRealtime::SetHotkeyMapping(const voicebank::HotkeyMapping& keys)
   if (!voicebank::ValidHotkeys(keys))
     return false;
   const auto path = SettingsFilePath(true);
+  if (!EnsureSettingsFile(path)) return false;
   const wchar_t* names[] = {L"Original", L"Child", L"Girl", L"LowMale", L"Robot", L"Echo"};
   // Save all six entries together using the Win32 section API.
   std::wstring section;
@@ -554,7 +575,23 @@ void RVCRealtime::ServiceLocalControl()
     result = "selected";
   } else if (command.kind == voicebank::ControlCommand::SaveKeys) {
     result = SetHotkeyMapping(command.keys) ? "saved" : "save_failed";
+  } else if (command.kind == voicebank::ControlCommand::SaveSettings) {
+    result = ApplyHtmlSettings(command) ? "settings_saved" : "settings_failed";
   }
+  httplib::Params settings;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    settings.emplace("root", mRvcRoot.Get());
+    settings.emplace("python", mPythonPath.Get());
+    for (int i = 0; i < kVoiceCount; ++i) {
+      settings.emplace("model"+std::to_string(i), mModelPaths[i].Get());
+      settings.emplace("index"+std::to_string(i), mIndexPaths[i].Get());
+    }
+    settings.emplace("detail", mValidationMessage.Get());
+  }
+  for (int i = 0; i < kNumParams; ++i)
+    if (i != kCharacter) settings.emplace("p"+std::to_string(i), std::to_string(GetParam(i)->Value()));
+  mLocalControl->PublishSettings(std::move(settings));
   const int selected = mRequestedSlot.load(std::memory_order_acquire);
   const int audible = mAudibleSlot.load(std::memory_order_acquire);
   mLocalControl->Publish(selected, mHotkeyCapture.EchoHeld(), mHotkeys, result,
@@ -686,6 +723,9 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   mWorkerGeneration.store(0, std::memory_order_release);
   mConfigurationDirty.store(true, std::memory_order_release);
   startPos = UnserializeParams(chunk, startPos);
+  if (startPos < 0) return startPos;
+  // Explicit HTML settings are persistent, even when the host restores an older chunk.
+  LoadHtmlSettings();
   GetParam(kCharacter)->Set(0.0);
   // Arm the engine; original output does not require a Python worker.
   std::string error;
@@ -883,6 +923,132 @@ bool RVCRealtime::ValidateConfiguration(std::string& error) const
   return true;
 }
 
+// Browser settings use the same IParam constraints and Win32 INI section API
+// as the existing plugin and hotkey configuration.
+namespace {
+bool ReadHtmlNumber(const std::string& value, double& result)
+{
+  const auto parsed = std::from_chars(value.data(), value.data()+value.size(), result);
+  return parsed.ec == std::errc{} && parsed.ptr == value.data()+value.size() && std::isfinite(result);
+}
+bool HtmlPath(const std::string& path)
+{
+  if (path.empty() || path.size() > 2048) return false;
+  if (std::any_of(path.begin(), path.end(), [](unsigned char c){return c < 32 || c == '"';})) return false;
+  return std::filesystem::path(UTF8AsUTF16(path.c_str()).Get()).is_absolute();
+}
+}
+
+void RVCRealtime::LoadHtmlSettings()
+{
+  if (ReadSetting(L"HtmlSaved") != "1") return;
+  LoadUserConfiguration();
+  for (int i = 0; i < kNumParams; ++i) {
+    if (i == kCharacter || i == kEngine) continue;
+    const auto key = L"Param" + std::to_wstring(i);
+    double value = 0;
+    if (ReadHtmlNumber(ReadSetting(key.c_str()), value) &&
+        value >= GetParam(i)->GetMin() && value <= GetParam(i)->GetMax())
+      GetParam(i)->Set(value);
+  }
+}
+
+bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
+{
+  const auto fail = [this](const char* message) {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mValidationMessage.Set(message);
+    return false;
+  };
+  const auto get = [&](const std::string& key) -> std::string {
+    const auto range = command.settings.equal_range(key);
+    if (range.first == range.second || std::next(range.first) != range.second) return {};
+    return range.first->second;
+  };
+  const std::string root = TrimTrailingSeparators(get("root"));
+  std::string python = get("python");
+  if (python.empty()) python = JoinPath(root, "runtime\\python.exe");
+  std::array<std::string,kVoiceCount> models, indices;
+  std::array<double,kNumParams> values{};
+  if (!HtmlPath(root) || !PathIsDirectory(root) ||
+      !PathIsFile(JoinPath(root,"infer\\rtrvc.py")) ||
+      !PathIsFile(JoinPath(root,"configs\\config.py")))
+    return fail("Invalid RVC package folder.");
+  if (!HtmlPath(python) || !PathIsFile(python) || !Is64BitExecutable(python))
+    return fail("Invalid 64-bit Python executable.");
+  for (int i = 0; i < kVoiceCount; ++i) {
+    models[i] = get("model"+std::to_string(i));
+    indices[i] = get("index"+std::to_string(i));
+    if (!HtmlPath(models[i]) || !HtmlPath(indices[i]) ||
+        !PathIsFile(models[i]) || !PathIsFile(indices[i]))
+      return fail("PTH or INDEX file missing; check all four characters.");
+  }
+  for (int i = 0; i < kNumParams; ++i) {
+    if (i == kCharacter) continue;
+    if (!ReadHtmlNumber(get("p"+std::to_string(i)),values[i]) ||
+        values[i] < GetParam(i)->GetMin() || values[i] > GetParam(i)->GetMax())
+      return fail("Parameter value outside the existing plugin range.");
+  }
+  // Save the known Paths section as a single operation. Hotkeys and other
+  // sections are preserved. The explicit HTML marker selects these saved settings.
+  const auto settingsPath = SettingsFilePath(true);
+  if (!EnsureSettingsFile(settingsPath)) return fail("Cannot initialize settings.ini.");
+  std::wstring section;
+  const auto add = [&](const std::wstring& key, const std::string& value) {
+    section += key; section += L"=";
+    section += UTF8AsUTF16(value.c_str()).Get(); section.push_back(L'\0');
+  };
+  add(L"RvcRoot",root); add(L"PythonPath",python);
+  for (int i = 0; i < kVoiceCount; ++i) {
+    add(L"ModelPath"+std::to_wstring(i+1),models[i]);
+    add(L"IndexPath"+std::to_wstring(i+1),indices[i]);
+  }
+  for (int i = 0; i < kNumParams; ++i)
+    if (i != kCharacter && i != kEngine) add(L"Param"+std::to_wstring(i),std::to_string(values[i]));
+  add(L"HtmlSaved","1");
+  section.push_back(L'\0');
+  if (section.size() > 32767 || !WritePrivateProfileSectionW(L"Paths",section.c_str(),settingsPath.c_str()))
+    return fail("Cannot save settings.ini.");
+  if (ReadSetting(L"RvcRoot") != root || ReadSetting(L"PythonPath") != python || ReadSetting(L"HtmlSaved") != "1")
+    return fail("Saved paths could not be read back.");
+  for (int i = 0; i < kVoiceCount; ++i)
+    if (ReadSetting((L"ModelPath"+std::to_wstring(i+1)).c_str()) != models[i] ||
+        ReadSetting((L"IndexPath"+std::to_wstring(i+1)).c_str()) != indices[i])
+      return fail("Saved model paths could not be read back.");
+  for (int i = 0; i < kNumParams; ++i)
+    if (i != kCharacter && i != kEngine && ReadSetting((L"Param"+std::to_wstring(i)).c_str()) != std::to_string(values[i]))
+      return fail("Saved parameter values could not be read back.");
+  bool pathsChanged = false;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    pathsChanged = root != mRvcRoot.Get() || python != mPythonPath.Get();
+    for (int i = 0; i < kVoiceCount; ++i)
+      pathsChanged = pathsChanged || models[i] != mModelPaths[i].Get() || indices[i] != mIndexPaths[i].Get();
+    mRvcRoot.Set(root.c_str()); mPythonPath.Set(python.c_str());
+    for (int i = 0; i < kVoiceCount; ++i) {
+      mModelPaths[i].Set(models[i].c_str()); mIndexPaths[i].Set(indices[i].c_str());
+    }
+    mModelBrowseDirectory.Set(root.c_str()); mIndexBrowseDirectory.Set(root.c_str());
+    mValidationMessage.Set("");
+  }
+  if (pathsChanged) {
+    // Reuse the existing path-change lifecycle, starting again in original mode.
+    SetParameterValue(kCharacter,0.0);
+    StopEngineForPathChange();
+  }
+  for (int i = 1; i < kNumParams; ++i) {
+    if (i == kCharacter || GetParam(i)->Value() == values[i]) continue;
+    SetParameterValue(i,GetParam(i)->ToNormalized(values[i]));
+    SendParameterValueFromAPI(i,GetParam(i)->Value(),false);
+  }
+  if (GetParam(kEngine)->Bool() != (values[kEngine] >= 0.5)) {
+    SetParameterValue(kEngine,values[kEngine]);
+    SendParameterValueFromAPI(kEngine,GetParam(kEngine)->Value(),false);
+  }
+  UpdateFileLabels();
+  return true;
+}
+
 void RVCRealtime::LoadUserConfiguration()
 {
   const std::string root = ReadSetting(L"RvcRoot");
@@ -911,6 +1077,7 @@ void RVCRealtime::SaveUserConfiguration() const
     }
   }
   const std::wstring settingsPath = SettingsFilePath(true);
+  if (!EnsureSettingsFile(settingsPath)) return;
   WriteSetting(settingsPath, L"RvcRoot", root);
   WriteSetting(settingsPath, L"PythonPath", python);
   for (int slot = 0; slot < kVoiceCount; ++slot) {

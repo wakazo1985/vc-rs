@@ -10,9 +10,10 @@
 namespace voicebank {
 inline constexpr int kControlPort = 18765;
 struct ControlCommand {
-  enum Kind { None, Select, SaveKeys } kind=None;
+  enum Kind { None, Select, SaveKeys, SaveSettings } kind=None;
   int slot=0;
   HotkeyMapping keys=kDefaultHotkeys;
+  httplib::Params settings;
 };
 class LocalControl {
   httplib::Server server;
@@ -25,6 +26,10 @@ class LocalControl {
   bool echo=false;
   HotkeyMapping keys=kDefaultHotkeys;
   std::string result="ready";
+  httplib::Params settings;
+  bool settingsPublished=false;
+  uint64_t settingsId=0;
+  std::string settingsOutcome="idle";
   int port=-1;
   bool socketOptionsOk=false;
   static bool ParseNumber(const std::string& s,int lo,int hi,int& out) {
@@ -35,12 +40,14 @@ class LocalControl {
   void Queue(ControlCommand cmd,httplib::Response& res){
     std::lock_guard<std::mutex> lock(mutex);
     if(pending.kind!=ControlCommand::None||applying){res.status=409;res.set_content("busy","text/plain");return;}
-    pending=cmd;result="pending";res.status=202;res.set_content("accepted","text/plain");
+    pending=std::move(cmd);result="pending";res.status=202;
+    if(pending.kind==ControlCommand::SaveSettings){++settingsId;settingsOutcome="pending";res.set_content(std::to_string(settingsId),"text/plain");}
+    else res.set_content("accepted","text/plain");
   }
 public:
   LocalControl() {
     server.set_default_headers({{"Cache-Control","no-store"},{"X-Content-Type-Options","nosniff"},{"X-Frame-Options","DENY"}});
-    server.set_payload_max_length(4096);
+    server.set_payload_max_length(65536); // URL-encoded local paths and parameter values
     server.set_pre_routing_handler([this](const httplib::Request& req,httplib::Response& res){
       const std::string host="127.0.0.1:"+std::to_string(port);
       const auto origin=req.get_header_value("Origin");
@@ -70,6 +77,20 @@ public:
       for(unsigned i=0;i<c.keys.size();++i){auto name="k"+std::to_string(i);if(!req.has_param(name)||!ParseNumber(req.get_param_value(name),1,24,c.keys[i])){res.status=400;return;}}
       if(!ValidHotkeys(c.keys)){res.status=400;return;}Queue(c,res);
     });
+    // Use the same pinned httplib form encoding as its Client::Post implementation.
+    server.Get("/settings",[this](const auto&,auto& res){
+      std::lock_guard<std::mutex> lock(mutex);
+      if(!settingsPublished){res.status=503;return;}
+      auto values=settings;values.emplace("save_id",std::to_string(settingsId));values.emplace("save_state",settingsOutcome);
+      res.set_content(httplib::detail::params_to_query_str(values),"application/x-www-form-urlencoded");
+    });
+    server.Post("/settings",[this](const auto& req,auto& res){
+      // Unlike the existing Tanuesa select endpoint, settings can change executable
+      // paths. Accept only same-origin browser requests, not cross-site forms.
+      if(req.get_header_value("Origin")!="http://127.0.0.1:"+std::to_string(port)){res.status=403;return;}
+      ControlCommand c;c.kind=ControlCommand::SaveSettings;c.settings=req.params;
+      Queue(std::move(c),res);
+    });
     // Never silently fall back to another port. On Windows do not allow
     // another listener to take over the local control endpoint.
     server.set_socket_options([this](socket_t sock){
@@ -97,7 +118,13 @@ public:
                int audible=-1,bool transitioning=false,bool failed=false){
     std::lock_guard<std::mutex> lock(mutex);
     selected=slot;echo=held;keys=mapping;outputSlot=audible;switching=transitioning;workerError=failed;
-    if(outcome){result=outcome;applying=false;}
+    if(outcome){result=outcome;applying=false;
+      if(result=="settings_saved"||result=="settings_failed")settingsOutcome=result;
+    }
+  }
+  void PublishSettings(httplib::Params values){
+    std::lock_guard<std::mutex> lock(mutex);
+    settings=std::move(values);settingsPublished=true;
   }
   LocalControl(const LocalControl&)=delete;
   LocalControl& operator=(const LocalControl&)=delete;

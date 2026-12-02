@@ -1,4 +1,7 @@
+#include "../src/http/httplib.h" // Winsock before Windows.h
 #include <windows.h>
+#pragma comment(lib, "ws2_32.lib")
+#include <fstream>
 
 #include "aeffectx.h"
 
@@ -178,12 +181,96 @@ bool testSelection(AEffect* effect, std::size_t startCount)
     return success;
 }
 
+// Integration test only: dummy files are used to validate setup and persistence.
+// No character is selected and no dummy model is loaded by the worker.
+bool testHtmlSettings(AEffect* effect,const char* root,const char* python,bool restore)
+{
+    using namespace std::chrono_literals;
+    httplib::Client client("127.0.0.1",18765);
+    client.set_connection_timeout(1,0);
+    client.set_read_timeout(2,0);
+    const httplib::Headers origin{{"Origin","http://127.0.0.1:18765"}};
+    auto pump=[](){
+        MSG msg{};
+        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
+        std::this_thread::sleep_for(20ms);
+    };
+    auto get=[&](){
+        httplib::Params values;
+        if(auto res=client.Get("/settings");res&&res->status==200)
+            httplib::detail::parse_query_text(res->body,values);
+        return values;
+    };
+    auto value=[](const httplib::Params& values,const std::string& key){
+        const auto it=values.find(key);return it==values.end()?std::string{}:it->second;
+    };
+    auto put=[](httplib::Params& values,const std::string& key,const std::string& v){
+        values.erase(key);values.emplace(key,v);
+    };
+    httplib::Params values;
+    for(int i=0;i<250&&values.empty();++i){pump();values=get();}
+    if(values.empty()){std::cerr<<"HTML settings endpoint not available\n";return false;}
+    const auto folder=std::filesystem::u8path(root)/std::filesystem::u8path("HTML test 日本語 &");
+    const auto model=(folder/"model.pth").u8string();
+    const auto index=(folder/"model.index").u8string();
+    if(!restore){
+        if(!value(values,"root").empty()){std::cerr<<"Fresh setup unexpectedly has a root\n";return false;}
+        std::filesystem::create_directories(folder);
+        std::ofstream(folder/"model.pth")<<"test fixture only";
+        std::ofstream(folder/"model.index")<<"test fixture only";
+        auto key=client.Post("/keys","k0=1&k1=2&k2=3&k3=4&k4=5&k5=6","application/x-www-form-urlencoded");
+        if(!key||key->status!=202)return false;
+        bool keysSaved=false;
+        for(int i=0;i<250&&!keysSaved;++i){
+            pump();auto st=client.Get("/status");
+            keysSaved=st&&st->body.find("\"result\":\"saved\"")!=std::string::npos;
+        }
+        if(!keysSaved)return false;
+        put(values,"root",root);put(values,"python",python);
+        for(int i=0;i<4;++i){put(values,"model"+std::to_string(i),model);put(values,"index"+std::to_string(i),index);}
+        put(values,"p0","1");put(values,"p13","16");
+        for(const char* field:{"detail","save_id","save_state"})values.erase(field);
+        auto waitSave=[&](const httplib::Params& submitted,const char* outcome){
+            auto res=client.Post("/settings",origin,httplib::detail::params_to_query_str(submitted),"application/x-www-form-urlencoded");
+            if(!res||res->status!=202)return false;
+            const std::string id=res->body;
+            for(int i=0;i<250;++i){
+                pump();auto state=get();
+                if(value(state,"save_id")==id&&value(state,"save_state")!="pending"){
+                    if(value(state,"save_state")!=outcome)
+                        std::cerr<<"HTML save result "<<value(state,"save_state")<<": "<<value(state,"detail")<<"\n";
+                    return value(state,"save_state")==outcome;
+                }
+            }
+            return false;
+        };
+        auto invalid=values;put(invalid,"model0",model+".missing");
+        if(!waitSave(invalid,"settings_failed")||!value(get(),"root").empty()){
+            std::cerr<<"Invalid path was not rejected without changing runtime state\n";return false;
+        }
+        if(!waitSave(values,"settings_saved"))return false;
+    }
+    auto state=get();
+    if(value(state,"root")!=root||value(state,"python")!=python||
+       value(state,"model0")!=model||value(state,"index3")!=index||
+       std::abs(std::stod(value(state,"p13"))-16.0)>1e-6||
+       std::abs(effect->getParameter(effect,13)-40.f/48.f)>1e-5||
+       effect->getParameter(effect,0)<0.5f||effect->getParameter(effect,12)>1e-5f){
+        std::cerr<<"HTML configuration readback or plugin parameter mismatch\n";return false;
+    }
+    auto status=client.Get("/status");
+    if(!status||status->body.find("\"keys\":[1,2,3,4,5,6]")==std::string::npos)return false;
+    std::cout<<(restore?"HTML_RESTORE_PASS":"HTML_SETUP_PASS")<<" original mode, Unicode paths, parameter and key persistence\n";
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     const bool switchTest = argc == 3 && std::string(argv[2]) == "--switch";
-    if (argc != 2 && !switchTest) {
+    const bool htmlTest = argc == 5 && (std::string(argv[2]) == "--html-settings" || std::string(argv[2]) == "--html-restore");
+    if (argc != 2 && !switchTest && !htmlTest) {
         std::cerr << "Usage: rvc-vst2-smoke <plugin.dll>\n";
         return EXIT_FAILURE;
     }
@@ -238,7 +325,8 @@ int main(int argc, char** argv)
         maxError = std::max(maxError, std::abs(outputRight[index] - mono));
     }
 
-    const bool selectionOk = !switchTest || testSelection(effect, launchBaseline);
+    const bool selectionOk = (!switchTest || testSelection(effect, launchBaseline)) &&
+        (!htmlTest || (testHtmlSettings(effect,argv[3],argv[4],std::string(argv[2])=="--html-restore") && workerLaunchCount()==launchBaseline));
     const VstInt32 inputsCount = effect->numInputs;
     const VstInt32 outputsCount = effect->numOutputs;
     const VstInt32 paramsCount = effect->numParams;

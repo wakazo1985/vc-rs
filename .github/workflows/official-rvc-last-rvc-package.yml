@@ -162,7 +162,7 @@ jobs:
           & $portable -I -c "import sys,torch,torchaudio,faiss,librosa,transformers; assert torch.__version__=='2.7.1+cu128'; assert torch.version.cuda=='12.8'; print(sys.executable,sys.prefix,torch.__version__)"
           if ($LASTEXITCODE -ne 0) { throw 'Portable runtime import failed' }
           Copy-Item -LiteralPath 'RVCRealtimeVST/dist/RVCRealtime.vst3' -Destination (Join-Path $package 'VST3') -Recurse
-          Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/package/Configure-Paths.ps1","$env:GITHUB_WORKSPACE/integration/package/README-JA.md" -Destination $package
+          Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/package/README-JA.md","${env:GITHUB_WORKSPACE}/integration/package/Control.url" -Destination $package
           Copy-Item -LiteralPath 'RVCRealtimeVST/LICENSE.txt' -Destination (Join-Path $package 'Licenses\RVCRealtime-LICENSE.txt')
           Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/src/echo/LICENSE" -Destination (Join-Path $package 'Licenses\Audio-DSP-Delay-LICENSE.txt')
           Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/package/CPython-LICENSE.txt" -Destination (Join-Path $package 'Licenses\CPython-LICENSE.txt')
