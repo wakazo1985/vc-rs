@@ -306,6 +306,8 @@ void RVCRealtime::OnReset()
   // Upstream example values for candidate test; not approved final tuning.
   mHoldEcho = std::make_unique<Sherbert::Delay>(500, 0.6f, static_cast<float>(sampleRate));
   mEchoWasHeld = false;
+  mLastEchoSource = -1;
+  mAudibleSlot.store(-1, std::memory_order_release);
   if (mInitialReset) {
     mInitialReset = false;
     GetParam(kCharacter)->Set(0.0);
@@ -369,7 +371,9 @@ void RVCRealtime::OnParamChange(const int paramIdx)
 
 void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFrames)
 {
+  mOutputSource = -1;
   ProcessVoiceBlock(inputs, outputs, nFrames);
+  mAudibleSlot.store(mOutputSource, std::memory_order_release);
   if (!mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) return;
   const bool held = mEchoHeld.load(std::memory_order_relaxed);
   if (!held || NInChansConnected() <= 0) {
@@ -377,6 +381,8 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
     mEchoWasHeld = false;
     return;
   }
+  if (mEchoWasHeld && mLastEchoSource != mOutputSource) mHoldEcho->reset();
+  mLastEchoSource = mOutputSource;
   mEchoWasHeld = true;
   for (int i = 0; i < nFrames; ++i) {
     const sample mono = static_cast<sample>(mHoldEcho->ProcessSample(static_cast<float>(outputs[0][i])));
@@ -399,6 +405,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
 
   // Explicit original only: identical L/R, no conversion or gain.
   auto passthrough = [&]() {
+    mOutputSource = 0;
     for (int frame = 0; frame < nFrames; ++frame) {
       const sample mono = nIn == 1 ? inputs[0][frame] :
         static_cast<sample>(0.5 * (inputs[0][frame] + inputs[1][frame]));
@@ -433,6 +440,10 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     const auto generation = mWorkerGeneration.load(std::memory_order_acquire);
     audio = mWorker.transferAudio(generation, mMonoInput.data(), mWetOutput.data(),
                                   static_cast<size_t>(nFrames));
+    if (mRequestedSlot.load(std::memory_order_acquire) != target ||
+        mConfiguredSlot.load(std::memory_order_acquire) != target ||
+        mWorkerGeneration.load(std::memory_order_acquire) != generation ||
+        !mWorker.isCurrentGeneration(generation)) audio = {};
     std::fill(mWetOutput.begin() + static_cast<ptrdiff_t>(audio.read),
               mWetOutput.begin() + nFrames, 0.0f);
   }
@@ -461,6 +472,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     return;
   }
 
+  mOutputSource = target;
   const float mix = static_cast<float>(GetParam(kDryWet)->Value() / 100.0);
   const float gain = static_cast<float>(std::pow(10.0, GetParam(kOutputGain)->Value() / 20.0));
   for (int frame = 0; frame < nFrames; ++frame) {
@@ -559,8 +571,11 @@ void RVCRealtime::ServiceLocalControl()
   } else if (command.kind == voicebank::ControlCommand::SaveKeys) {
     result = SetHotkeyMapping(command.keys) ? "saved" : "save_failed";
   }
-  mLocalControl->Publish(mRequestedSlot.load(std::memory_order_relaxed),
-                         mEchoHeld.load(std::memory_order_relaxed), mHotkeys, result);
+  const int selected = mRequestedSlot.load(std::memory_order_acquire);
+  const int audible = mAudibleSlot.load(std::memory_order_acquire);
+  mLocalControl->Publish(selected, mEchoHeld.load(std::memory_order_relaxed), mHotkeys, result,
+                         audible, GetParam(kEngine)->Bool() && selected > 0 && audible != selected,
+                         mWorker.status() == rvc::kStatusError);
 }
 
 // One persistent Python process; reuse the official last_rvc constructor

@@ -88,7 +88,8 @@ class RVCStreamEngine:
     def __init__(self, cfg: dict, previous=None):
         self.root = Path(cfg["rvc_root"]).resolve()
         os.chdir(self.root)
-        sys.path.insert(0, str(self.root))
+        if not sys.path or sys.path[0] != str(self.root):
+            sys.path.insert(0, str(self.root))
         os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
         os.environ.setdefault("OMP_NUM_THREADS", "4")
 
@@ -307,16 +308,21 @@ def run(args: argparse.Namespace) -> int:
                 for attr in ("model_rmvpe", "model_fcpe"):
                     if hasattr(engine.rvc, attr) and getattr(replacement.rvc, attr, None) is not getattr(engine.rvc, attr):
                         raise RuntimeError(f"{attr} was not reused")
+                reused_net = replacement.rvc.net_g is engine.rvc.net_g
+                if (replacement.rvc.pth_path == engine.rvc.pth_path) != reused_net:
+                    raise RuntimeError("Unexpected synthesizer reuse")
                 engine = replacement
                 del replacement
                 engine.torch.cuda.empty_cache()
                 engine.prewarm()
-                print("LAST_RVC_RELOAD " + json.dumps({"pid": os.getpid(), "model": next_cfg["model_path"], "index": next_cfg["index_path"], "hubert_reused": True}, ensure_ascii=True), flush=True)
+                print("LAST_RVC_RELOAD " + json.dumps({"pid": os.getpid(), "model": next_cfg["model_path"], "index": next_cfg["index_path"], "hubert_reused": True, "net_reused": reused_net}, ensure_ascii=True), flush=True)
                 write_value(shared, 16, "I", sequence)
                 last_sequence = sequence
                 write_status(shared, STATUS_READY, f"Ready (actual CF {engine.effective_crossfade_ms:.0f} ms)")
                 response_event.set()
                 continue
+            if read_value(shared, COMMAND_OFFSET, "I") != 0:
+                raise RuntimeError("Unknown IPC command")
             frames = read_value(shared, 20, "I")
             if frames <= 0 or frames > MAX_FRAMES:
                 raise ValueError(f"invalid frame count: {frames}")

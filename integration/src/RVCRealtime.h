@@ -82,7 +82,10 @@ private:
   void ProcessVoiceBlock(sample** inputs, sample** outputs, int nFrames);
   std::unique_ptr<Sherbert::Delay> mHoldEcho;
   bool mEchoWasHeld = false;
-#endif
+  int mOutputSource = -1;
+  int mLastEchoSource = -1;
+ #endif
+  std::atomic<int> mAudibleSlot {-1};
   void LoadHotkeyMapping();
   unsigned ReadHotkeyBits() const;
   voicebank::HotkeyMapping mHotkeys = voicebank::kDefaultHotkeys;

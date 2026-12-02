@@ -19,7 +19,8 @@ class LocalControl {
   std::mutex mutex;
   ControlCommand pending;
   bool applying=false;
-  int selected=0;
+  int selected=0, outputSlot=-1;
+  bool switching=false, workerError=false;
   bool echo=false;
   HotkeyMapping keys=kDefaultHotkeys;
   std::string result="ready";
@@ -53,6 +54,8 @@ public:
       std::string json="{\"selected\":"+std::to_string(selected)+",\"echo\":"+(echo?"true":"false")+",\"keys\":[";
       for(unsigned i=0;i<keys.size();++i){if(i)json+=",";json+=std::to_string(keys[i]);}
       json+="],\"pending\":";json+=(pending.kind!=ControlCommand::None||applying)?"true":"false";
+      json+=",\"output_slot\":"+std::to_string(outputSlot)+",\"switching\":"+(switching?"true":"false");
+      json+=",\"worker_error\":";json+=(workerError?"true":"false");
       json+=",\"result\":\""+result+"\"}";res.set_content(json,"application/json");
     });
     server.Post("/select",[this](const auto& req,auto& res){
@@ -75,9 +78,11 @@ public:
     std::lock_guard<std::mutex> lock(mutex);
     auto c=pending;pending={};applying=c.kind!=ControlCommand::None;return c;
   }
-  void Publish(int slot,bool held,const HotkeyMapping& mapping,const char* outcome){
+  void Publish(int slot,bool held,const HotkeyMapping& mapping,const char* outcome,
+               int audible=-1,bool transitioning=false,bool failed=false){
     std::lock_guard<std::mutex> lock(mutex);
-    selected=slot;echo=held;keys=mapping;if(outcome){result=outcome;applying=false;}
+    selected=slot;echo=held;keys=mapping;outputSlot=audible;switching=transitioning;workerError=failed;
+    if(outcome){result=outcome;applying=false;}
   }
   LocalControl(const LocalControl&)=delete;
   LocalControl& operator=(const LocalControl&)=delete;

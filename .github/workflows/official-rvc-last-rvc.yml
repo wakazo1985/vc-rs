@@ -56,6 +56,14 @@ jobs:
           Set-Location RVC-Official
           git diff --exit-code -- infer configs tools/cuda_graph.py RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/SpscRing.hpp
           if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }
+          $allowed = @('RVCRealtimeVST/config.h','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/tools/vst2_smoke.cpp')
+          $unexpected = @(git diff --name-only | Where-Object { $_ -notin $allowed })
+          if ($unexpected.Count -gt 0) { throw "Unexpected tracked source change: $unexpected" }
+          foreach ($file in $allowed) {
+            $relative = $file.Substring('RVCRealtimeVST/'.Length)
+            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
+          }
       - name: Windows VST build and format tests
         env:
           CL: /utf-8
@@ -138,6 +146,7 @@ jobs:
             $m = $models[$expectedSlots[$i]]
             if ($records[$i].model -ne $m.ModelFile -or $records[$i].index -ne $m.IndexFile) { throw "Model/index mismatch at $i" }
             if ($i -gt 0 -and !$records[$i].hubert_reused) { throw 'HuBERT not reused' }
+            if ($i -gt 0 -and [bool]$records[$i].net_reused -ne ($i -eq 4)) { throw 'Unexpected synthesizer reuse' }
           }
           $lines | Write-Host
           Write-Host 'One Python process, correct model/index sequence, HuBERT reuse verified'
@@ -155,6 +164,14 @@ jobs:
           git diff --stat
           git diff --exit-code -- infer configs tools/cuda_graph.py RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/SpscRing.hpp
           if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }
+          $allowed = @('RVCRealtimeVST/config.h','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/tools/vst2_smoke.cpp')
+          $unexpected = @(git diff --name-only | Where-Object { $_ -notin $allowed })
+          if ($unexpected.Count -gt 0) { throw "Unexpected tracked source change: $unexpected" }
+          foreach ($file in $allowed) {
+            $relative = $file.Substring('RVCRealtimeVST/'.Length)
+            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
+          }
       - name: Locate official worker logs
         if: always()
         shell: powershell
@@ -169,3 +186,24 @@ jobs:
           name: Last-RVC-Switch-Test-Logs
           path: ${{ env.RVC_LOG_DIR }}
           if-no-files-found: warn
+  source-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch retired code snapshot
+        run: git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
+      - name: Compare all tracked source lines and token runs
+        run: python3 integration/audit/compare_sources.py f0165e99b7ebb330d3bf313547c5287947f6bc44 HEAD
+      - name: Classify possible retired code matches
+        run: python3 integration/audit/filter_matches.py
+      - name: Upload comparison evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Last-RVC-Source-Audit
+          path: audit-results/
+          if-no-files-found: error
+  windows-package:
+    needs: [windows-build, source-audit]
+    uses: ./.github/workflows/official-rvc-last-rvc-package.yml

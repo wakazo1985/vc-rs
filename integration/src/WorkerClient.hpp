@@ -37,6 +37,13 @@ public:
     std::size_t popOutput(float* samples, std::size_t count) noexcept;
 
     bool isReady() const noexcept { return ready_.load(std::memory_order_acquire); }
+    bool isCurrentGeneration(uint64_t generation) const noexcept {
+        return generation != 0 && enabled_.load(std::memory_order_acquire) &&
+            !paused_.load(std::memory_order_acquire) && isReady() &&
+            readyModelVersion_.load(std::memory_order_acquire) == generation &&
+            modelVersion_.load(std::memory_order_acquire) == generation &&
+            readyConfigVersion_.load(std::memory_order_acquire) == configVersion_.load(std::memory_order_acquire);
+    }
     int status() const noexcept { return status_.load(std::memory_order_acquire); }
     float inferMs() const noexcept { return inferMs_.load(std::memory_order_relaxed); }
     float droppedBlocks() const noexcept { return static_cast<float>(droppedBlocks_.load(std::memory_order_relaxed)); }
@@ -58,11 +65,12 @@ private:
     bool launchWorker(const Paths& paths, uint64_t version);
     void stopWorker();
     bool processOneBlock();
-    bool reloadModel(const Paths& paths);
-    void resetAudio(uint64_t generation);
+    bool reloadModel(const Paths& paths, uint64_t configVersion);
+    void resetAudio(uint64_t generation, uint64_t configVersion);
     void invalidateAudio() noexcept;
     std::atomic<uint64_t> modelVersion_ {1};
     std::atomic<uint64_t> readyModelVersion_ {0};
+    std::atomic<uint64_t> readyConfigVersion_ {0};
     std::atomic<bool> paused_ {false};
     std::mutex audioResetMutex_;
     std::size_t primeRemaining_ = 0;

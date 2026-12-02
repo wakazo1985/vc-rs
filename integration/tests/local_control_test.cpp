@@ -11,13 +11,15 @@ int main(){
     auto forbidden=client.Post("/select",httplib::Headers{{"Origin","https://example.com"}},"slot=2","application/x-www-form-urlencoded");if(!forbidden||forbidden->status!=403)return 4;
     auto accepted=client.Post("/select","slot=2","application/x-www-form-urlencoded");if(!accepted||accepted->status!=202)return 5;
     auto cmd=control.Take();if(cmd.kind!=voicebank::ControlCommand::Select||cmd.slot!=2)return 6;
-    control.Publish(cmd.slot,false,voicebank::kDefaultHotkeys,"selected");
-    auto status=client.Get("/status");if(!status||status->body.find("\"selected\":2")==std::string::npos)return 7;
+    control.Publish(cmd.slot,false,voicebank::kDefaultHotkeys,"selected",0,true,false);
+    auto status=client.Get("/status");if(!status||status->body.find("\"selected\":2")==std::string::npos||
+      status->body.find("\"output_slot\":0")==std::string::npos||status->body.find("\"switching\":true")==std::string::npos)return 7;
     auto invalid=client.Post("/keys","k0=1&k1=1&k2=3&k3=4&k4=5&k5=6","application/x-www-form-urlencoded");if(!invalid||invalid->status!=400)return 8;
     auto saved=client.Post("/keys","k0=1&k1=2&k2=3&k3=4&k4=5&k5=6","application/x-www-form-urlencoded");if(!saved||saved->status!=202)return 9;
     cmd=control.Take();if(cmd.kind!=voicebank::ControlCommand::SaveKeys||cmd.keys!=voicebank::HotkeyMapping{1,2,3,4,5,6})return 10;
-    control.Publish(2,true,cmd.keys,"saved");
-    status=client.Get("/status");if(!status||status->body.find("\"echo\":true")==std::string::npos||status->body.find("\"keys\":[1,2,3,4,5,6]")==std::string::npos)return 11;
+    control.Publish(2,true,cmd.keys,"saved",2,false,false);
+    status=client.Get("/status");if(!status||status->body.find("\"echo\":true")==std::string::npos||status->body.find("\"keys\":[1,2,3,4,5,6]")==std::string::npos||
+      status->body.find("\"output_slot\":2")==std::string::npos||status->body.find("\"switching\":false")==std::string::npos)return 11;
   }
   httplib::Client stopped("127.0.0.1",port);stopped.set_connection_timeout(1,0);
   if(stopped.Get("/status"))return 12;

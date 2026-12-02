@@ -286,29 +286,30 @@ void WorkerClient::pauseModel() noexcept
     paused_.store(true, std::memory_order_release);
     invalidateAudio();
 }
-void WorkerClient::resetAudio(uint64_t generation)
+void WorkerClient::resetAudio(uint64_t generation, uint64_t configVersion)
 {
     std::lock_guard<std::mutex> lock(audioResetMutex_);
     inputRing_.resetUnsafe();
     outputRing_.resetUnsafe();
     primeRemaining_ = outputRing_.pushZeros(latencyFrames_.load(std::memory_order_relaxed));
     converted_ = false;
+    readyConfigVersion_.store(configVersion, std::memory_order_release);
     if (!paused_.load(std::memory_order_acquire) &&
-        generation == modelVersion_.load(std::memory_order_acquire))
+        generation == modelVersion_.load(std::memory_order_acquire) &&
+        configVersion == configVersion_.load(std::memory_order_acquire))
         readyModelVersion_.store(generation, std::memory_order_release);
 }
 WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const float* input, float* output, std::size_t count) noexcept
 {
     std::unique_lock<std::mutex> lock(audioResetMutex_, std::try_to_lock);
-    if (!lock || generation == 0 || paused_.load(std::memory_order_acquire) ||
-        !isReady() || readyModelVersion_.load(std::memory_order_acquire) != generation ||
-        modelVersion_.load(std::memory_order_acquire) != generation) return {};
+    if (!lock || !isCurrentGeneration(generation)) return {};
     if (inputRing_.push(input, count) != count)
         droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
     const size_t got = outputRing_.pop(output, count);
     const size_t priming = std::min(primeRemaining_, got);
     primeRemaining_ -= priming;
     if (!converted_ && priming == 0 && got == count) converted_ = true;
+    if (!isCurrentGeneration(generation)) return {};
     return {got, converted_};
 }
 
@@ -507,7 +508,7 @@ void WorkerClient::stopWorker()
     ipc_.reset();
 }
 
-bool WorkerClient::reloadModel(const Paths& paths)
+bool WorkerClient::reloadModel(const Paths& paths, uint64_t configVersion)
 {
     // Same IPC process; the official Python RVC constructor receives last_rvc.
     invalidateAudio();
@@ -522,7 +523,8 @@ bool WorkerClient::reloadModel(const Paths& paths)
     writeAt<uint32_t>(ipc_->view, kCommandOffset, kCommandReload);
     setStatus(kStatusLoading, "Switching RVC model");
     SetEvent(ipc_->requestEvent);
-    while (!stopRequested_.load(std::memory_order_acquire) && enabled_.load(std::memory_order_acquire)) {
+    while (!stopRequested_.load(std::memory_order_acquire) && enabled_.load(std::memory_order_acquire) &&
+           configVersion_.load(std::memory_order_acquire) == configVersion) {
         const DWORD wait = WaitForSingleObject(ipc_->responseEvent, 20);
         if (wait == WAIT_OBJECT_0) {
             if (readAt<int32_t>(ipc_->view, 8) == kStatusReady && readAt<uint32_t>(ipc_->view, 16) == sequence)
@@ -540,6 +542,8 @@ bool WorkerClient::processOneBlock()
 {
     if (!ipc_ || !ipc_->view)
         return false;
+    const auto generation = readyModelVersion_.load(std::memory_order_acquire);
+    if (!isCurrentGeneration(generation)) return true;
     const uint32_t frames = blockFrames_.load(std::memory_order_relaxed);
     if (inputRing_.readable() < frames)
         return true;
@@ -582,6 +586,7 @@ bool WorkerClient::processOneBlock()
         return false;
     }
 
+    if (!isCurrentGeneration(generation)) return true; // discard superseded output
     inferMs_.store(readAt<float>(ipc_->view, 56), std::memory_order_relaxed);
     std::memcpy(responseBuffer_.data(), static_cast<unsigned char*>(ipc_->view) + kOutputOffset, frames * sizeof(float));
     if (outputRing_.push(responseBuffer_.data(), frames) != frames)
@@ -604,6 +609,12 @@ void WorkerClient::threadMain()
             continue;
         }
 
+        if (paused_.load(std::memory_order_acquire) && (!ipc_ || activeVersion != requestedVersion)) {
+            if (ipc_) stopWorker();
+            setStatus(kStatusOff, "Original (no inference)");
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
         if (!ipc_ || activeVersion != requestedVersion) {
             stopWorker();
             Paths paths;
@@ -628,7 +639,7 @@ void WorkerClient::threadMain()
             const int workerState = readAt<int32_t>(ipc_->view, 8);
             const char* const workerText = reinterpret_cast<const char*>(static_cast<unsigned char*>(ipc_->view) + kStatusTextOffset);
             if (workerState == kStatusReady) {
-                resetAudio(activeModel);
+                resetAudio(activeModel, activeVersion);
                 setStatus(kStatusReady, workerText[0] != '\0' ? workerText : "Ready");
                 ready_.store(true, std::memory_order_release);
             } else if (workerState < 0) {
@@ -661,13 +672,13 @@ void WorkerClient::threadMain()
             Paths paths;
             uint64_t nextModel;
             { std::lock_guard<std::mutex> lock(pathsMutex_); paths = paths_; nextModel = modelVersion_.load(std::memory_order_acquire); }
-            if (!reloadModel(paths)) {
+            if (!reloadModel(paths, activeVersion)) {
                 stopWorker();
                 std::this_thread::sleep_for(std::chrono::milliseconds(300));
                 continue;
             }
             activeModel = nextModel;
-            resetAudio(activeModel);
+            resetAudio(activeModel, activeVersion);
             setStatus(kStatusReady, "Model switched");
             ready_.store(true, std::memory_order_release);
             continue;

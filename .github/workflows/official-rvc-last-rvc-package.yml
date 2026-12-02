@@ -1,8 +1,6 @@
 name: Last RVC Windows CUDA candidate package
 on:
-  push:
-    branches:
-      - clean-build/official-rvc-last-rvc-package-20261202
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -56,6 +54,14 @@ jobs:
           Set-Location RVC-Official
           git diff --exit-code -- infer configs tools/cuda_graph.py RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/SpscRing.hpp
           if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }
+          $allowed = @('RVCRealtimeVST/config.h','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/tools/vst2_smoke.cpp')
+          $unexpected = @(git diff --name-only | Where-Object { $_ -notin $allowed })
+          if ($unexpected.Count -gt 0) { throw "Unexpected tracked source change: $unexpected" }
+          foreach ($file in $allowed) {
+            $relative = $file.Substring('RVCRealtimeVST/'.Length)
+            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
+          }
       - name: Windows VST build and format tests
         env:
           CL: /utf-8
@@ -127,13 +133,18 @@ jobs:
           }
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/hubert_base/pytorch_model.bin').Hash -ne 'cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5') { throw 'HuBERT original mismatch' }
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/rmvpe/rmvpe.pt').Hash -ne '6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193') { throw 'RMVPE original mismatch' }
-          $package = Join-Path $env:RUNNER_TEMP 'VoiceBank-WaveLink-Windows-x64-Candidate'
+          $package = Join-Path $env:RUNNER_TEMP 'VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate'
           $rvc = Join-Path $package 'RVC'
           New-Item -ItemType Directory -Force -Path $package,$rvc,(Join-Path $package 'VST3'),(Join-Path $package 'Licenses') | Out-Null
           $sourceArchive = Join-Path $env:RUNNER_TEMP 'official-rvc-source.zip'
           git archive --format=zip --output=$sourceArchive HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath $sourceArchive -DestinationPath $rvc
+          $vstSource = Join-Path $rvc 'RVCRealtimeVST'
+          Copy-Item -LiteralPath 'RVCRealtimeVST/config.h' -Destination $vstSource -Force
+          Copy-Item -Path "$env:GITHUB_WORKSPACE/integration/src/*" -Destination (Join-Path $vstSource 'src') -Recurse -Force
+          Copy-Item -LiteralPath 'RVCRealtimeVST/worker/rvc_worker.py' -Destination (Join-Path $vstSource 'worker') -Force
+          Copy-Item -LiteralPath 'RVCRealtimeVST/tools/vst2_smoke.cpp' -Destination (Join-Path $vstSource 'tools') -Force
           foreach ($m in $models) {
             $dest = Join-Path $rvc ("models\" + $m.Name)
             New-Item -ItemType Directory -Force -Path $dest | Out-Null
@@ -158,27 +169,19 @@ jobs:
           Copy-Item -LiteralPath 'RVCRealtimeVST/third_party/licenses' -Destination (Join-Path $package 'Licenses\third-party') -Recurse
           if (Test-Path 'RVCRealtimeVST/THIRD_PARTY_NOTICES.md') { Copy-Item 'RVCRealtimeVST/THIRD_PARTY_NOTICES.md' (Join-Path $package 'Licenses') }
           $worker = Join-Path $package 'VST3\RVCRealtime.vst3\Contents\Resources\worker\rvc_worker.py'
-          if ((Get-FileHash -LiteralPath $worker).Hash -ne (Get-FileHash -LiteralPath 'RVCRealtimeVST/worker/rvc_worker.py').Hash) { throw 'Packaged worker changed' }
+          if ((Get-FileHash -LiteralPath $worker).Hash -ne (Get-FileHash -LiteralPath "$env:GITHUB_WORKSPACE/integration/worker/rvc_worker.py").Hash) { throw 'Packaged worker differs from last_rvc candidate' }
+          if ((Get-FileHash -LiteralPath (Join-Path $vstSource 'worker/rvc_worker.py')).Hash -ne (Get-FileHash -LiteralPath $worker).Hash) { throw 'Packaged source and resource worker differ' }
           if (!(Test-Path (Join-Path $package 'VST3\RVCRealtime.vst3\Contents\x86_64-win\RVCRealtime.vst3') -PathType Leaf)) { throw 'Missing VST3 binary' }
           "PACKAGE_DIR=$package" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Create ZIP64 and verify content
         shell: powershell
         run: |
-          $zip = Join-Path $env:GITHUB_WORKSPACE 'VoiceBank-WaveLink-Windows-x64-Candidate.zip'
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip'
           python -c "import pathlib,zipfile,sys; p=pathlib.Path(sys.argv[1]); z=zipfile.ZipFile(sys.argv[2],'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1,allowZip64=True); [z.write(f,f.relative_to(p).as_posix()) for f in p.rglob('*') if f.is_file()]; z.close(); z=zipfile.ZipFile(sys.argv[2]); assert z.testzip() is None; print('ZIP entries:',len(z.namelist())); z.close()" "$env:PACKAGE_DIR" "$zip"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $zip
-          "$($hash.Hash)  VoiceBank-WaveLink-Windows-x64-Candidate.zip" | Set-Content -Encoding Ascii "$zip.sha256"
+          "$($hash.Hash)  VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip" | Set-Content -Encoding Ascii "$zip.sha256"
           Get-Item -LiteralPath $zip | Select-Object Name,Length
-      - name: Upload candidate ZIP
-        uses: actions/upload-artifact@v4
-        with:
-          name: VoiceBank-WaveLink-Windows-x64-Candidate
-          path: |
-            VoiceBank-WaveLink-Windows-x64-Candidate.zip
-            VoiceBank-WaveLink-Windows-x64-Candidate.zip.sha256
-          compression-level: 0
-          if-no-files-found: error
       - name: Verify original inference and prewarm AST
         shell: powershell
         run: |
@@ -193,3 +196,20 @@ jobs:
           git diff --stat
           git diff --exit-code -- infer configs tools/cuda_graph.py RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/SpscRing.hpp
           if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }
+          $allowed = @('RVCRealtimeVST/config.h','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/tools/vst2_smoke.cpp')
+          $unexpected = @(git diff --name-only | Where-Object { $_ -notin $allowed })
+          if ($unexpected.Count -gt 0) { throw "Unexpected tracked source change: $unexpected" }
+          foreach ($file in $allowed) {
+            $relative = $file.Substring('RVCRealtimeVST/'.Length)
+            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
+          }
+      - name: Upload candidate ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate
+          path: |
+            VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip
+            VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip.sha256
+          compression-level: 0
+          if-no-files-found: error
