@@ -1,4 +1,4 @@
-name: Stage 03 Worker fault injection (audit only, no package)
+name: Stage 03 deadline and finite retry evaluation (audit only)
 on:
   push:
     branches:
@@ -18,10 +18,16 @@ jobs:
       - name: Verify exact product and retrieve pinned headers
         shell: powershell
         run: |
-          git fetch --no-tags --depth=1 origin d53d3fe01dd2df73297ea1c1b2aba846d116a189
+          git fetch --no-tags --depth=1 origin e6fdf290f57aa74e53842cdca616340b6a0dd5e4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $changed = @(git diff --name-only d53d3fe01dd2df73297ea1c1b2aba846d116a189 HEAD | Where-Object { $_ -notlike 'audit-only/*' -and $_ -notlike '.github/workflows/audit-stage03-worker.yml' })
+          $changed = @(git diff --name-only e6fdf290f57aa74e53842cdca616340b6a0dd5e4 HEAD | Where-Object { $_ -notlike 'audit-only/*' -and $_ -notlike '.github/workflows/audit-stage03-worker.yml' })
           if ($changed.Count -ne 0) { throw "Product changed: $changed" }
+          git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python integration/audit/compare_sources.py f0165e99b7ebb330d3bf313547c5287947f6bc44 e6fdf290f57aa74e53842cdca616340b6a0dd5e4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python integration/audit/filter_matches.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git init upstream
           git -C upstream fetch --depth=1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 81eed5e8f68b6bed1789f682fe78cdd324495afc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -36,7 +42,7 @@ jobs:
           foreach ($f in @('WorkerClient.cpp','WorkerClient.hpp')) {
             if ((Get-FileHash "fault-build/$f").Hash -ne (Get-FileHash "integration/src/$f").Hash) { throw 'Product copy mismatch' }
           }
-      - name: Compile exact WorkerClient with test harness
+      - name: Compile evaluation WorkerClient with shortened test-only deadline
         shell: powershell
         working-directory: fault-build
         run: |

@@ -108,6 +108,40 @@ int main(int argc,char**argv){
             Process next(ready(worker,gen,root));require(starts(root).size()==2&&child.exited(),"reload recovery failed");off(worker,next);
             std::cout<<"RELOAD_HANG_CANCEL_PASS\n";
         }
+        {
+            auto root=base/"auto-startup-hang";rvc::WorkerClient worker;configure(worker,root,python);
+            auto gen=select(worker,root,"hang-once");worker.setEnabled(true);
+            until([&]{return readPid(root/"startup.pid")!=0;},"automatic hang injection missing");
+            Process first(readPid(root/"startup.pid"));
+            Process second(ready(worker,gen,root));
+            require(first.exited()&&starts(root).size()==2,"startup automatic recovery failed");
+            off(worker,second);std::cout<<"AUTO_STARTUP_HANG_PASS\n";
+        }
+        {
+            auto root=base/"auto-reload-hang";rvc::WorkerClient worker;configure(worker,root,python);
+            auto gen=select(worker,root,"ready");worker.setEnabled(true);
+            DWORD pid=ready(worker,gen,root);Process first(pid);
+            gen=select(worker,root,"hang-reload");
+            until([&]{return readPid(root/"reload.pid")==pid;},"automatic reload injection missing");
+            until([&]{return worker.isCurrentGeneration(gen)&&readPid(root/"ready.pid")!=pid;},"reload automatic recovery failed");
+            Process second(readPid(root/"ready.pid"));require(first.exited()&&starts(root).size()==2,"reload overlapped or restarted repeatedly");
+            off(worker,second);std::cout<<"AUTO_RELOAD_HANG_PASS\n";
+        }
+        {
+            auto root=base/"persistent-failure";rvc::WorkerClient worker;configure(worker,root,python);
+            select(worker,root,"always-fail");worker.setEnabled(true);
+            until([&]{return worker.statusText().find("Worker retry limit reached")!=std::string::npos;},"retry budget not enforced");
+            auto pids=starts(root);require(pids.size()==4&&!worker.isReady(),"expected one attempt plus three retries");
+            for(DWORD pid:pids){
+                HANDLE h=OpenProcess(SYNCHRONIZE,FALSE,pid);
+                if(h){bool exited=WaitForSingleObject(h,0)==WAIT_OBJECT_0;CloseHandle(h);require(exited,"failed worker survived");}
+            }
+            std::this_thread::sleep_for(2500ms);
+            require(starts(root).size()==4,"persistent retry loop");
+            auto gen=select(worker,root,"ready");Process next(ready(worker,gen,root));
+            require(starts(root).size()==5,"new selection failed to reset budget");
+            off(worker,next);std::cout<<"PERSISTENT_FAILURE_BUDGET_PASS\n";
+        }
         return 0;
     }catch(const std::exception& e){std::cerr<<"FAULT_TEST_FAIL "<<e.what()<<"\n";return 1;}
 }

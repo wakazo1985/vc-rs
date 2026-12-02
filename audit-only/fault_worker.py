@@ -26,10 +26,10 @@ try:
     assert read(shared, 0, "I") == api["MAGIC"]
     assert read(shared, 4, "I") == api["PROTOCOL_VERSION"]
     status(shared, api["STATUS_LOADING"], "audit fixture loading")
-    if mode == "hang-start":
+    if mode == "hang-start" or (mode == "hang-once" and not (root / "startup.pid").exists()):
         marker("startup.pid")
         hang()
-    if mode == "fail-once" and not (root / "failed.pid").exists():
+    if mode == "always-fail" or (mode == "fail-once" and not (root / "failed.pid").exists()):
         marker("failed.pid")
         status(shared, api["STATUS_ERROR"], "audit injected startup failure")
         response.set()
