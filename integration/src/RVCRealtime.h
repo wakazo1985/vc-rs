@@ -5,6 +5,9 @@
 #include "RvcParameters.hpp"
 #include "WorkerClient.hpp"
 #include "HotkeyState.hpp"
+#include <memory>
+#include <cstddef>
+#include "echo/Delay.h"
 
 #include <array>
 #include <atomic>
@@ -66,12 +69,17 @@ public:
 
 private:
   void PollHotkeys();
+#if IPLUG_DSP
+  void ProcessVoiceBlock(sample** inputs, sample** outputs, int nFrames);
+  std::unique_ptr<Sherbert::Delay> mHoldEcho;
+  bool mEchoWasHeld = false;
+#endif
   void LoadHotkeyMapping();
   unsigned ReadHotkeyBits() const;
   voicebank::HotkeyMapping mHotkeys = voicebank::kDefaultHotkeys;
   voicebank::HotkeyState mHotkeyState;
   bool mHotkeysPrimed = false;
-  std::atomic<bool> mEchoHeld {false}; // control state only; echo DSP not implemented here
+  std::atomic<bool> mEchoHeld {false};
   void SyncParametersToWorker();
   void SyncVoiceParameters();
   int CalculateLatencyFrames(double blockMs) const;

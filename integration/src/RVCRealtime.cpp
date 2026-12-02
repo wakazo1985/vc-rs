@@ -2,6 +2,9 @@
 #include "IPlug_include_in_plug_src.h"
 #include "IPlugPaths.h"
 #include "IControls.h"
+#if IPLUG_DSP
+#include "echo/Delay.cpp"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -306,6 +309,9 @@ void RVCRealtime::OnReset()
   for (auto& worker : mWorkers)
     worker.setSampleRate(sampleRate);
   ResizeBuffers(blockSize, sampleRate);
+  // Upstream example values for candidate test; not approved final tuning.
+  mHoldEcho = std::make_unique<Sherbert::Delay>(500, 0.6f, static_cast<float>(sampleRate));
+  mEchoWasHeld = false;
   if (mInitialReset) {
     mInitialReset = false;
     GetParam(kCharacter)->Set(0.0);
@@ -367,6 +373,23 @@ void RVCRealtime::OnParamChange(const int paramIdx)
 }
 
 void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFrames)
+{
+  ProcessVoiceBlock(inputs, outputs, nFrames);
+  if (!mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) return;
+  const bool held = mEchoHeld.load(std::memory_order_relaxed);
+  if (!held || NInChansConnected() <= 0) {
+    if (mEchoWasHeld) mHoldEcho->reset();
+    mEchoWasHeld = false;
+    return;
+  }
+  mEchoWasHeld = true;
+  for (int i = 0; i < nFrames; ++i) {
+    const sample mono = static_cast<sample>(mHoldEcho->ProcessSample(static_cast<float>(outputs[0][i])));
+    for (int ch = 0; ch < NOutChansConnected(); ++ch) outputs[ch][i] = mono;
+  }
+}
+
+void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int nFrames)
 {
   const int nIn = NInChansConnected();
   const int nOut = NOutChansConnected();
