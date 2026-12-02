@@ -122,7 +122,7 @@ bool testSelection(AEffect* effect, std::size_t startCount)
     int prior = 0;
     std::size_t expectedLaunches = 0;
     for (const int slot : sequence) {
-        if (slot != 0 && slot != prior) ++expectedLaunches;
+        if (slot != 0 && expectedLaunches == 0) ++expectedLaunches;
         const float normalized = float(slot) / 4.0f;
         const auto begin = std::chrono::steady_clock::now();
         effect->setParameter(effect, character, normalized);

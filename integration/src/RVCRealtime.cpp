@@ -345,7 +345,8 @@ void RVCRealtime::OnParamChange(const int paramIdx)
         }
         GetParam(kEngine)->Set(0.0);
         SendParameterValueFromAPI(kEngine, 0.0, false);
-        mRunningSlot.store(0, std::memory_order_release);
+        mWorkerGeneration.store(0, std::memory_order_release);
+        mConfigurationDirty.store(true, std::memory_order_release);
         return;
       }
       {
@@ -355,7 +356,8 @@ void RVCRealtime::OnParamChange(const int paramIdx)
       SaveUserConfiguration();
       // The single official WorkerClient is started by ServiceWorkerSelection.
     } else {
-      mRunningSlot.store(0, std::memory_order_release);
+      mWorkerGeneration.store(0, std::memory_order_release);
+      mConfigurationDirty.store(true, std::memory_order_release);
     }
   }
   if (paramIdx == kBlockMs) {
@@ -417,8 +419,6 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
 
   const bool requested = GetParam(kEngine)->Bool();
   if (!requested) {
-    mPrimingSlot = 0;
-    mConversionStarted = false;
     if (target == 0) passthrough(); else silence();
     return;
   }
@@ -428,28 +428,12 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   for (int frame = 0; frame < nFrames; ++frame)
     mMonoInput[static_cast<size_t>(frame)] = static_cast<float>(0.5 * (inL[frame] + inR[frame]));
 
-  size_t wetRead = 0;
-  const bool selectedReady = target > 0 &&
-    mRunningSlot.load(std::memory_order_acquire) == target && mWorker.isReady();
-  if (!selectedReady) {
-    mPrimingSlot = 0;
-    mConversionStarted = false;
-  } else {
-    if (mPrimingSlot != target) {
-      mPrimingSlot = target;
-      // The unchanged upstream WorkerClient preloads latencyFrames() zeros.
-      // Do not treat those initial samples as completed model inference.
-      mPrimeRemaining = mWorker.latencyFrames();
-      mConversionStarted = false;
-    }
-    mWorker.pushInput(mMonoInput.data(), static_cast<size_t>(nFrames));
-    wetRead = mWorker.popOutput(mWetOutput.data(), static_cast<size_t>(nFrames));
-    const size_t priming = std::min(mPrimeRemaining, wetRead);
-    mPrimeRemaining -= priming;
-    if (!mConversionStarted && priming == 0 &&
-        wetRead == static_cast<size_t>(nFrames))
-      mConversionStarted = true;
-    std::fill(mWetOutput.begin() + static_cast<ptrdiff_t>(wetRead),
+  rvc::WorkerClient::AudioResult audio;
+  if (target > 0 && mConfiguredSlot.load(std::memory_order_acquire) == target) {
+    const auto generation = mWorkerGeneration.load(std::memory_order_acquire);
+    audio = mWorker.transferAudio(generation, mMonoInput.data(), mWetOutput.data(),
+                                  static_cast<size_t>(nFrames));
+    std::fill(mWetOutput.begin() + static_cast<ptrdiff_t>(audio.read),
               mWetOutput.begin() + nFrames, 0.0f);
   }
 
@@ -471,7 +455,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
 
   // User-requested dry output during model switching, including ring priming.
   // Resume wet output only after a full non-priming block from the new worker.
-  if (!selectedReady || !mConversionStarted) {
+  if (!audio.converted) {
     mDryWritePosition = (mDryWritePosition + nFrames) % maxDelay;
     passthrough();
     return;
@@ -579,45 +563,53 @@ void RVCRealtime::ServiceLocalControl()
                          mEchoHeld.load(std::memory_order_relaxed), mHotkeys, result);
 }
 
-// Single official WorkerClient. Never launch another model until the existing
-// process has stopped and its status is Off. setPath and setEnabled use the
-// unchanged official WorkerClient lifecycle; its ready transition resets rings.
+// One persistent Python process; reuse the official last_rvc constructor
+// when changing PTH/INDEX, and publish an explicit audio generation.
 void RVCRealtime::ServiceWorkerSelection()
 {
-  const int target = GetParam(kEngine)->Bool() ?
-    std::clamp(mRequestedSlot.load(std::memory_order_acquire), 0, kVoiceCount) : 0;
-  const int current = mConfiguredSlot.load(std::memory_order_acquire);
-  if (mStoppingWorker) {
-    if (mWorker.isReady() || mWorker.status() != rvc::kStatusOff) return;
+  if (mConfigurationDirty.exchange(false, std::memory_order_acq_rel)) {
+    mWorkerGeneration.store(0, std::memory_order_release);
     mConfiguredSlot.store(0, std::memory_order_release);
-    mStoppingWorker = false;
+    mWorker.pauseModel();
+    mWorker.setEnabled(false);
+    mWorkerStarted = false;
+  }
+  const bool enabled = GetParam(kEngine)->Bool();
+  const int target = enabled ?
+    std::clamp(mRequestedSlot.load(std::memory_order_acquire), 0, kVoiceCount) : 0;
+  if (!enabled) {
+    if (mWorkerStarted) {
+      mWorkerGeneration.store(0, std::memory_order_release);
+      mConfiguredSlot.store(0, std::memory_order_release);
+      mWorker.pauseModel();
+      mWorker.setEnabled(false);
+      mWorkerStarted = false;
+    }
     return;
   }
-  if (current != target) {
-    mRunningSlot.store(0, std::memory_order_release);
-    if (current > 0) {
-      // If enable has just been issued, wait for the worker thread to observe
-      // it before treating Off as a completed stop acknowledgment.
-      if (!mWorker.isReady() && mWorker.status() == rvc::kStatusOff) return;
-      mWorker.setEnabled(false);
-      mStoppingWorker = true;
-      return;
-    }
-    if (target == 0) return;
-    {
-      std::lock_guard<std::mutex> lock(mStateMutex);
+  if (target == mConfiguredSlot.load(std::memory_order_acquire)) return;
+  mWorkerGeneration.store(0, std::memory_order_release);
+  mConfiguredSlot.store(0, std::memory_order_release);
+  if (target == 0) {
+    mWorker.pauseModel(); // retain loaded model; do not infer in original mode
+    return;
+  }
+  uint64_t generation;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    if (!mWorkerStarted) {
       mWorker.setPath(rvc::kStateRvcRoot, mRvcRoot.Get());
       mWorker.setPath(rvc::kStatePythonPath, mPythonPath.Get());
-      mWorker.setPath(rvc::kStateModelPath, mModelPaths[target - 1].Get());
-      mWorker.setPath(rvc::kStateIndexPath, mIndexPaths[target - 1].Get());
     }
-    mConfiguredSlot.store(target, std::memory_order_release);
     ApplyVoiceParameters(target - 1);
-    mWorker.setEnabled(true);
-    return;
+    generation = mWorker.selectModel(mModelPaths[target - 1].Get(), mIndexPaths[target - 1].Get());
   }
-  mRunningSlot.store(current > 0 && mWorker.isReady() ? current : 0,
-                     std::memory_order_release);
+  mWorkerGeneration.store(generation, std::memory_order_release);
+  mConfiguredSlot.store(target, std::memory_order_release);
+  if (!mWorkerStarted) {
+    mWorker.setEnabled(true);
+    mWorkerStarted = true;
+  }
 }
 
 void RVCRealtime::OnIdle()
@@ -689,7 +681,8 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
     mRvcRoot.Set(root.Get());
     mPythonPath.Set(python.Get());
   }
-  mRunningSlot.store(0, std::memory_order_release);
+  mWorkerGeneration.store(0, std::memory_order_release);
+  mConfigurationDirty.store(true, std::memory_order_release);
   startPos = UnserializeParams(chunk, startPos);
   GetParam(kCharacter)->Set(0.0);
   // Arm the engine; original output does not require a Python worker.
@@ -738,9 +731,6 @@ void RVCRealtime::ResizeBuffers(const int blockSize, const double sampleRate)
   const size_t scratch = static_cast<size_t>(std::max(blockSize, 131072));
   mMonoInput.assign(scratch, 0.0f);
   mWetOutput.assign(scratch, 0.0f);
-  mPrimingSlot = 0;
-  mPrimeRemaining = 0;
-  mConversionStarted = false;
   mDryDelay.assign(static_cast<size_t>(std::max(1.0, sampleRate * 4.0)) * 2, 0.0f);
   mDryWritePosition = 0;
 }
@@ -848,7 +838,8 @@ void RVCRealtime::SetIndexPath(const char* path)
 
 void RVCRealtime::StopEngineForPathChange()
 {
-  mRunningSlot.store(0, std::memory_order_release);
+  mWorkerGeneration.store(0, std::memory_order_release);
+  mConfigurationDirty.store(true, std::memory_order_release);
   if (GetParam(kEngine)->Bool()) {
     GetParam(kEngine)->Set(0.0);
     SendParameterValueFromAPI(kEngine, 0.0, false);

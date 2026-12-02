@@ -109,16 +109,13 @@ private:
 
   static constexpr int kVoiceCount = 4;
   int EditSlot() const noexcept { const int slot = mRequestedSlot.load(std::memory_order_relaxed); return slot > 0 ? slot - 1 : 0; }
-  rvc::WorkerClient mWorker; // unchanged upstream single-worker implementation
+  rvc::WorkerClient mWorker; // official WorkerClient with model reload transport
   std::atomic<int> mConfiguredSlot {0};
-  std::atomic<int> mRunningSlot {0};
-  bool mStoppingWorker = false; // main-thread lifecycle only
+  std::atomic<uint64_t> mWorkerGeneration {0};
+  std::atomic<bool> mConfigurationDirty {false};
+  bool mWorkerStarted = false; // main-thread lifecycle only
   std::atomic<int> mRequestedSlot {0};
   int mDisplayedSlot = -1; // editor only
-  // Audio-thread state for the initial zero-filled output ring.
-  int mPrimingSlot = 0;
-  std::size_t mPrimeRemaining = 0;
-  bool mConversionStarted = false;
   std::vector<float> mWetOutput;
   std::vector<float> mMonoInput;
   std::vector<float> mDryDelay;
