@@ -22,3 +22,8 @@ add_test(NAME local_control COMMAND local_control_test)
 if(WIN32)
   target_link_libraries(hotkey_state_test PRIVATE user32)
 endif()
+
+add_executable(audio_block_policy_test audio_block_policy_test.cpp)
+target_include_directories(audio_block_policy_test PRIVATE ../src)
+target_compile_features(audio_block_policy_test PRIVATE cxx_std_17)
+add_test(NAME audio_block_policy COMMAND audio_block_policy_test)

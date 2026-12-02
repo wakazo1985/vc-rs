@@ -1,4 +1,5 @@
 #include "WorkerClient.hpp"
+#include "AudioBlockPolicy.hpp"
 #include "config.h"
 
 #if !defined(_WIN32)
@@ -292,7 +293,6 @@ void WorkerClient::resetAudio(uint64_t generation, uint64_t configVersion)
     inputRing_.resetUnsafe();
     outputRing_.resetUnsafe();
     primeRemaining_ = outputRing_.pushZeros(latencyFrames_.load(std::memory_order_relaxed));
-    converted_ = false;
     readyConfigVersion_.store(configVersion, std::memory_order_release);
     if (!paused_.load(std::memory_order_acquire) &&
         generation == modelVersion_.load(std::memory_order_acquire) &&
@@ -306,11 +306,9 @@ WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const
     if (inputRing_.push(input, count) != count)
         droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
     const size_t got = outputRing_.pop(output, count);
-    const size_t priming = std::min(primeRemaining_, got);
-    primeRemaining_ -= priming;
-    if (!converted_ && priming == 0 && got == count) converted_ = true;
+    const bool complete = consumeConvertedBlock(count, got, primeRemaining_);
     if (!isCurrentGeneration(generation)) return {};
-    return {got, converted_};
+    return {got, complete};
 }
 
 std::size_t WorkerClient::pushInput(const float* const samples, const std::size_t count) noexcept
