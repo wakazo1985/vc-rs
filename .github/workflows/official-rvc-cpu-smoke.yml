@@ -1,8 +1,8 @@
-name: Official RVC Stage 03 robot pitch diagnostic sweep
+name: Official RVC Stage 03 robot index and F0 diagnostic
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage03-robot-pitch-sweep-20261201
+      - clean-build/official-rvc-stage03-robot-index-f0-20261202
 permissions:
   contents: read
 jobs:
@@ -99,10 +99,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath $male -Destination "speech-results/libri2.ogg"
           Copy-Item -LiteralPath $female -Destination "speech-results/libri3.ogg"
-          foreach ($pitch in @(0,-4,-8,-12,-16)) {
+          foreach ($case in @(@{index='0.00';method='rmvpe'},@{index='0.50';method='rmvpe'},@{index='1.00';method='rmvpe'},@{index='0.00';method='pm'})) {
             foreach ($sample in @(@{name='libri2';file=$male},@{name='libri3';file=$female})) {
-              $out = "speech-results/$($sample.name)-pitch-$pitch.wav"
-              python -m infer.cli --model $model.FullName --index $index.FullName --index-rate 0.00 --rms-mix-rate 1.00 --pitch $pitch --input $sample.file --output $out
+              $out = "speech-results/$($sample.name)-index-$($case.index)-f0-$($case.method).wav"
+              python -m infer.cli --model $model.FullName --index $index.FullName --index-rate $case.index --rms-mix-rate 1.00 --pitch -8 --f0-method $case.method --input $sample.file --output $out
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           }
@@ -120,6 +120,6 @@ jobs:
       - name: Upload converted speech
         uses: actions/upload-artifact@v4
         with:
-          name: Stage03-Robot-Pitch-Sweep
+          name: Stage03-Robot-Index-F0
           path: RVC-Official/speech-results/
           if-no-files-found: error
