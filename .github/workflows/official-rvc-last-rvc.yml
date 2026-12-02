@@ -128,6 +128,24 @@ jobs:
           Set-Content -LiteralPath (Join-Path $dir 'settings.ini') -Value $ini -Encoding Ascii
           & .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe (Join-Path $root 'RVCRealtimeVST\dist\RVC Realtime.dll') --switch
           if ($LASTEXITCODE -ne 0) { throw 'Plugin selection test failed' }
+          $logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'RVCRealtime\logs'
+          $lines = @(Get-ChildItem -LiteralPath $logDir -Filter '*.process.log' | Get-Content | Where-Object { $_ -match '^LAST_RVC_(START|RELOAD) ' })
+          $records = @($lines | ForEach-Object { ($_ -replace '^LAST_RVC_(START|RELOAD) ', '') | ConvertFrom-Json })
+          if ($records.Count -ne 6) { throw "Expected 1 start + 5 reloads, got $($records.Count)" }
+          if (@($records.pid | Sort-Object -Unique).Count -ne 1) { throw 'Python process changed' }
+          $expectedSlots = @(0,1,2,3,3,0)
+          for ($i=0; $i -lt $expectedSlots.Count; $i++) {
+            $m = $models[$expectedSlots[$i]]
+            if ($records[$i].model -ne $m.ModelFile -or $records[$i].index -ne $m.IndexFile) { throw "Model/index mismatch at $i" }
+            if ($i -gt 0 -and !$records[$i].hubert_reused) { throw 'HuBERT not reused' }
+          }
+          $lines | Write-Host
+          Write-Host 'One Python process, correct model/index sequence, HuBERT reuse verified'
+      - name: Verify original inference and prewarm AST
+        shell: powershell
+        run: |
+          python integration/tests/audit_last_rvc.py RVC-Official
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Audit official source
         if: always()
         shell: powershell

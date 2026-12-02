@@ -179,6 +179,11 @@ jobs:
             VoiceBank-WaveLink-Windows-x64-Candidate.zip.sha256
           compression-level: 0
           if-no-files-found: error
+      - name: Verify original inference and prewarm AST
+        shell: powershell
+        run: |
+          python integration/tests/audit_last_rvc.py RVC-Official
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Audit official source
         if: always()
         shell: powershell

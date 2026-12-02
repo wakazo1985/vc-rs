@@ -276,6 +276,7 @@ def run(args: argparse.Namespace) -> int:
         engine = RVCStreamEngine(cfg)
         write_status(shared, STATUS_LOADING, "Prewarming CUDA and F0")
         engine.prewarm()
+        print("LAST_RVC_START " + json.dumps({"pid": os.getpid(), "model": cfg["model_path"], "index": cfg["index_path"]}, ensure_ascii=True), flush=True)
         write_status(shared, STATUS_READY, f"Ready (actual CF {engine.effective_crossfade_ms:.0f} ms)")
 
         import numpy as np
@@ -301,10 +302,16 @@ def run(args: argparse.Namespace) -> int:
                 # Same construction pattern as official realtime_gui.py start_vc.
                 engine.torch.cuda.empty_cache()
                 replacement = RVCStreamEngine(next_cfg, previous=engine)
-                replacement.prewarm()
+                if replacement.rvc.model is not engine.rvc.model:
+                    raise RuntimeError("HuBERT was not reused")
+                for attr in ("model_rmvpe", "model_fcpe"):
+                    if hasattr(engine.rvc, attr) and getattr(replacement.rvc, attr, None) is not getattr(engine.rvc, attr):
+                        raise RuntimeError(f"{attr} was not reused")
                 engine = replacement
                 del replacement
                 engine.torch.cuda.empty_cache()
+                engine.prewarm()
+                print("LAST_RVC_RELOAD " + json.dumps({"pid": os.getpid(), "model": next_cfg["model_path"], "index": next_cfg["index_path"], "hubert_reused": True}, ensure_ascii=True), flush=True)
                 write_value(shared, 16, "I", sequence)
                 last_sequence = sequence
                 write_status(shared, STATUS_READY, f"Ready (actual CF {engine.effective_crossfade_ms:.0f} ms)")
