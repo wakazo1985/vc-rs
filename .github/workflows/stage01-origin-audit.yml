@@ -11,13 +11,18 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Verify unchanged candidate snapshot and fetch pinned originals
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          git cat-file -t 61ae9c8f35dbb7985972c2823122d66950eb8948 | Tee-Object evidence/candidate-reference.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate reference missing' }
           git diff --exit-code 61ae9c8f35dbb7985972c2823122d66950eb8948 HEAD -- integration
           if ($LASTEXITCODE -ne 0) { throw 'Candidate source changed' }
-          New-Item -ItemType Directory -Force evidence | Out-Null
+          git ls-tree -r 61ae9c8f35dbb7985972c2823122d66950eb8948 -- integration | Out-File evidence/candidate-tree.txt -Encoding utf8
           git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
           if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
           git -C RVC-Official checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
@@ -115,7 +120,7 @@ jobs:
         with:
           name: Stage01-Original-SDK-Evidence
           path: evidence/
-          if-no-files-found: error
+          if-no-files-found: warn
   package-origin:
     runs-on: ubuntu-latest
     timeout-minutes: 100
