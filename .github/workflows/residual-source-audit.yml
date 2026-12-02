@@ -2,7 +2,7 @@ name: Residual audit - old source line and token comparison
 on:
   push:
     branches:
-      - clean-build/official-rvc-residual-audit-20261202
+      - clean-build/official-rvc-residual-audit-filtered-20261202
 permissions:
   contents: read
 jobs:
@@ -17,6 +17,8 @@ jobs:
           git fetch --no-tags --depth=1 origin 633b975e2a0809c016806f11fd726598d742a6a0
       - name: Compare all source text lines and tokens
         run: python3 integration/audit/compare_sources.py f0165e99b7ebb330d3bf313547c5287947f6bc44 633b975e2a0809c016806f11fd726598d742a6a0
+      - name: Separate low-information matches and print all remaining candidates
+        run: python3 integration/audit/filter_matches.py
       - name: Upload complete comparison
         if: always()
         uses: actions/upload-artifact@v4
