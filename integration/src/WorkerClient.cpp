@@ -178,6 +178,8 @@ struct WorkerClient::Ipc {
     HANDLE responseEvent = nullptr;
     HANDLE process = nullptr;
     HANDLE processThread = nullptr;
+    HANDLE job = nullptr;
+    bool stopping = false;
     void* view = nullptr;
     std::string mapName;
     std::string requestName;
@@ -187,6 +189,8 @@ struct WorkerClient::Ipc {
 
     ~Ipc()
     {
+        if (job != nullptr)
+            CloseHandle(job); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         if (view != nullptr)
             UnmapViewOfFile(view);
         if (mapping != nullptr)
@@ -470,6 +474,18 @@ bool WorkerClient::launchWorker(const Paths& paths, const uint64_t)
     std::vector<wchar_t> commandBuffer(commandWide.begin(), commandWide.end());
     commandBuffer.push_back(L'\0');
 
+    // Microsoft Raymond Chen, The Old New Thing (2013-12-09):
+    // Destroying all child processes (and grandchildren) when the parent exits.
+    ipc_->job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = {};
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!ipc_->job || !SetInformationJobObject(ipc_->job, JobObjectExtendedLimitInformation,
+                                               &info, sizeof(info))) {
+        setStatus(kStatusError, "Worker job initialization failed (Windows error " + std::to_string(GetLastError()) + ")");
+        stopWorker();
+        return false;
+    }
+
     STARTUPINFOW startup {};
     startup.cb = sizeof(startup);
     SECURITY_ATTRIBUTES security {};
@@ -489,7 +505,7 @@ bool WorkerClient::launchWorker(const Paths& paths, const uint64_t)
     const BOOL inheritHandles = logFile != INVALID_HANDLE_VALUE;
     const std::wstring application = utf8ToWide(paths.python);
     const BOOL launched = CreateProcessW(application.c_str(), commandBuffer.data(), nullptr, nullptr, inheritHandles,
-                                         CREATE_NO_WINDOW, nullptr, cwd.c_str(), &startup, &process);
+                                         CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, cwd.c_str(), &startup, &process);
     if (logFile != INVALID_HANDLE_VALUE)
         CloseHandle(logFile);
     if (!launched) {
@@ -499,23 +515,40 @@ bool WorkerClient::launchWorker(const Paths& paths, const uint64_t)
     }
     ipc_->process = process.hProcess;
     ipc_->processThread = process.hThread;
+    // Same suspended-create / assign / resume sequence as Microsoft's example.
+    if (!AssignProcessToJobObject(ipc_->job, process.hProcess) ||
+        ResumeThread(process.hThread) == static_cast<DWORD>(-1)) {
+        setStatus(kStatusError, "Worker job assignment or resume failed (Windows error " + std::to_string(GetLastError()) + ")");
+        stopWorker();
+        return false;
+    }
     setStatus(kStatusLoading, "Loading RVC model");
     return true;
 }
 
-void WorkerClient::stopWorker()
+bool WorkerClient::stopWorker()
 {
     invalidateAudio();
     ready_.store(false, std::memory_order_release);
+    if (ipc_) ipc_->stopping = true;
     if (ipc_ && ipc_->view != nullptr && ipc_->requestEvent != nullptr) {
         writeAt<int32_t>(ipc_->view, 8, -2);
         SetEvent(ipc_->requestEvent);
     }
     if (ipc_ && ipc_->process != nullptr) {
-        if (WaitForSingleObject(ipc_->process, 1200) == WAIT_TIMEOUT)
+        // TerminateProcess is asynchronous; wait for confirmed process exit.
+        DWORD wait = WaitForSingleObject(ipc_->process, 1200);
+        if (wait == WAIT_TIMEOUT) {
             TerminateProcess(ipc_->process, 0);
+            wait = WaitForSingleObject(ipc_->process, 1200);
+        }
+        if (wait != WAIT_OBJECT_0) {
+            setStatus(kStatusError, "Worker termination not confirmed");
+            return false; // retain handles; do not start a second Worker
+        }
     }
     ipc_.reset();
+    return true;
 }
 
 bool WorkerClient::reloadModel(const Paths& paths, uint64_t configVersion)
@@ -621,22 +654,25 @@ void WorkerClient::threadMain()
     while (!stopRequested_.load(std::memory_order_acquire)) {
         const bool enabled = enabled_.load(std::memory_order_acquire);
         const uint64_t requestedVersion = configVersion_.load(std::memory_order_acquire);
+        if (ipc_ && ipc_->stopping) {
+            if (!stopWorker()) std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            continue;
+        }
         if (!enabled) {
-            if (ipc_)
-                stopWorker();
+            if (ipc_ && !stopWorker()) continue;
             setStatus(kStatusOff, "Off");
             std::this_thread::sleep_for(std::chrono::milliseconds(40));
             continue;
         }
 
         if (paused_.load(std::memory_order_acquire) && (!ipc_ || activeVersion != requestedVersion)) {
-            if (ipc_) stopWorker();
+            if (ipc_ && !stopWorker()) continue;
             setStatus(kStatusOff, "Original (no inference)");
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
         }
         if (!ipc_ || activeVersion != requestedVersion) {
-            stopWorker();
+            if (!stopWorker()) continue;
             Paths paths;
             { std::lock_guard<std::mutex> lock(pathsMutex_); paths = paths_; activeModel = modelVersion_.load(std::memory_order_acquire); }
             if (paths.model.empty() || paths.rvcRoot.empty() || paths.python.empty()) {
@@ -684,6 +720,15 @@ void WorkerClient::threadMain()
             continue;
         }
 
+        // Reuse official threadMain's process-exit check after readiness.
+        if (WaitForSingleObject(ipc_->process, 0) == WAIT_OBJECT_0) {
+            DWORD exitCode = 0;
+            GetExitCodeProcess(ipc_->process, &exitCode);
+            setStatus(kStatusError, "Python worker exited with code " + std::to_string(exitCode));
+            stopWorker();
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            continue;
+        }
         if (paused_.load(std::memory_order_acquire)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;

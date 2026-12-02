@@ -63,7 +63,7 @@ private:
 
     void threadMain();
     bool launchWorker(const Paths& paths, uint64_t version);
-    void stopWorker();
+    bool stopWorker();
     bool processOneBlock();
     bool reloadModel(const Paths& paths, uint64_t configVersion);
     void resetAudio(uint64_t generation, uint64_t configVersion);
