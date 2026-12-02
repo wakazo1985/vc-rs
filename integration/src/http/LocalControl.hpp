@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 namespace voicebank {
+inline constexpr int kControlPort = 18765;
 struct ControlCommand {
   enum Kind { None, Select, SaveKeys } kind=None;
   int slot=0;
@@ -25,6 +26,7 @@ class LocalControl {
   HotkeyMapping keys=kDefaultHotkeys;
   std::string result="ready";
   int port=-1;
+  bool socketOptionsOk=false;
   static bool ParseNumber(const std::string& s,int lo,int hi,int& out) {
     if(s.empty()||s.size()>2)return false;
     int n=0;for(char ch:s){if(ch<'0'||ch>'9')return false;n=n*10+ch-'0';}
@@ -68,11 +70,24 @@ public:
       for(unsigned i=0;i<c.keys.size();++i){auto name="k"+std::to_string(i);if(!req.has_param(name)||!ParseNumber(req.get_param_value(name),1,24,c.keys[i])){res.status=400;return;}}
       if(!ValidHotkeys(c.keys)){res.status=400;return;}Queue(c,res);
     });
-    port=server.bind_to_any_port("127.0.0.1");
-    if(port>0)listener=std::thread([this]{server.listen_after_bind();});
+    // Never silently fall back to another port. On Windows do not allow
+    // another listener to take over the local control endpoint.
+    server.set_socket_options([this](socket_t sock){
+#if defined(_WIN32)
+      socketOptionsOk=httplib::set_socket_opt(sock,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,1);
+#else
+      socketOptionsOk=httplib::set_socket_opt(sock,SOL_SOCKET,SO_REUSEADDR,1);
+#endif
+    });
+    if(server.bind_to_port("127.0.0.1",kControlPort) && socketOptionsOk){
+      port=kControlPort;
+      listener=std::thread([this]{server.listen_after_bind();});
+    }else{
+      server.stop();
+    }
   }
   ~LocalControl(){server.stop();if(listener.joinable())listener.join();}
-  std::string URL()const{return port>0?"http://127.0.0.1:"+std::to_string(port)+"/control.html":"Control server unavailable";}
+  std::string URL()const{return port>0?"http://127.0.0.1:"+std::to_string(port)+"/control.html":"Control unavailable: 127.0.0.1:"+std::to_string(kControlPort)+" (bind failed)";}
   int Port()const{return port;}
   ControlCommand Take(){
     std::lock_guard<std::mutex> lock(mutex);

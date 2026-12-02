@@ -1,10 +1,17 @@
 #include "http/LocalControl.hpp"
 #include <iostream>
 int main(){
-  int port=0;
+  const int port=voicebank::kControlPort;
+  // Bind, reject a competing instance, then release and bind the same port.
+  {
+    voicebank::LocalControl first;
+    if(first.Port()!=port)return 13;
+    voicebank::LocalControl conflict;
+    if(conflict.Port()>0||conflict.URL().find("bind failed")==std::string::npos)return 14;
+  }
   {
     voicebank::LocalControl control;
-    port=control.Port(); if(port<=0)return 1;
+    if(control.Port()!=port || control.URL()!="http://127.0.0.1:18765/control.html")return 1;
     httplib::Client client("127.0.0.1",port);
     auto page=client.Get("/control.html");if(!page||page->status!=200||page->body.find("VoiceBank Control")==std::string::npos)return 2;
     auto bad=client.Post("/select", "slot=5","application/x-www-form-urlencoded");if(!bad||bad->status!=400)return 3;
@@ -23,5 +30,5 @@ int main(){
   }
   httplib::Client stopped("127.0.0.1",port);stopped.set_connection_timeout(1,0);
   if(stopped.Get("/status"))return 12;
-  std::cout<<"HTTP loopback, page, validation, command handoff, status, shutdown passed\n";
+  std::cout<<"Fixed HTTP port, collision rejection, rebind, page, validation, command handoff, status, shutdown passed\n";
 }
