@@ -523,7 +523,12 @@ bool WorkerClient::reloadModel(const Paths& paths, uint64_t configVersion)
     writeAt<uint32_t>(ipc_->view, kCommandOffset, kCommandReload);
     setStatus(kStatusLoading, "Switching RVC model");
     SetEvent(ipc_->requestEvent);
-    while (!stopRequested_.load(std::memory_order_acquire) && enabled_.load(std::memory_order_acquire) &&
+    // Reuse the bounded readiness wait from the pinned official tools/worker_smoke.cpp
+    // (waitForReady, 180 s test limit); this is a failure ceiling, not a switch delay.
+    const auto timeout = std::chrono::seconds(180);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline &&
+           !stopRequested_.load(std::memory_order_acquire) && enabled_.load(std::memory_order_acquire) &&
            configVersion_.load(std::memory_order_acquire) == configVersion) {
         const DWORD wait = WaitForSingleObject(ipc_->responseEvent, 20);
         if (wait == WAIT_OBJECT_0) {
@@ -535,6 +540,10 @@ bool WorkerClient::reloadModel(const Paths& paths, uint64_t configVersion)
         }
         if (wait != WAIT_TIMEOUT || WaitForSingleObject(ipc_->process, 0) == WAIT_OBJECT_0) break;
     }
+    if (std::chrono::steady_clock::now() >= deadline &&
+        !stopRequested_.load(std::memory_order_acquire) && enabled_.load(std::memory_order_acquire) &&
+        configVersion_.load(std::memory_order_acquire) == configVersion)
+        setStatus(kStatusError, "RVC model reload timed out");
     return false;
 }
 
