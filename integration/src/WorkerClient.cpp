@@ -17,6 +17,15 @@
 namespace rvc {
 namespace {
 
+// EVALUATION ONLY: absolute Worker deadline from RVC-Web-Runtime client.ts
+// bed1e46d1a4e0ba8a47dd13975a467e5e8c88d62; finite startup retry policy from
+// Supervisor options.py/process.py abc60468ea4b78c446cf3a194f6fccb83d90f670.
+// These reference values are NOT official RVC VST settings.
+#ifndef RVC_AUDIT_LOAD_TIMEOUT_MS
+#define RVC_AUDIT_LOAD_TIMEOUT_MS 300000
+#endif
+constexpr auto kLoadTimeout = std::chrono::milliseconds(RVC_AUDIT_LOAD_TIMEOUT_MS);
+constexpr unsigned kStartRetries = 3;
 constexpr uint32_t kMagic = 0x50564352; // RVCP
 constexpr uint32_t kProtocolVersion = 2;
 constexpr uint32_t kCommandOffset = 68;
@@ -570,8 +579,13 @@ bool WorkerClient::reloadModel(const Paths& paths, uint64_t configVersion)
         setStatus(kStatusError, "SetEvent failed (Windows error " + std::to_string(GetLastError()) + ")");
         return false;
     }
+    const auto deadline = std::chrono::steady_clock::now() + kLoadTimeout;
     while (!stopRequested_.load(std::memory_order_acquire) && enabled_.load(std::memory_order_acquire) &&
            configVersion_.load(std::memory_order_acquire) == configVersion) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            setStatus(kStatusError, "RVC model switch timed out");
+            return false;
+        }
         const DWORD wait = WaitForSingleObject(ipc_->responseEvent, 20);
         if (wait == WAIT_OBJECT_0) {
             if (readAt<int32_t>(ipc_->view, 8) == kStatusReady && readAt<uint32_t>(ipc_->view, 16) == sequence)
@@ -651,9 +665,18 @@ void WorkerClient::threadMain()
 {
     uint64_t activeVersion = 0;
     uint64_t activeModel = 0;
+    uint64_t retryConfig = 0, retryModel = 0;
+    unsigned failures = 0;
+    auto loadDeadline = std::chrono::steady_clock::time_point::max();
     while (!stopRequested_.load(std::memory_order_acquire)) {
         const bool enabled = enabled_.load(std::memory_order_acquire);
         const uint64_t requestedVersion = configVersion_.load(std::memory_order_acquire);
+        const uint64_t requestedModel = modelVersion_.load(std::memory_order_acquire);
+        if (retryConfig != requestedVersion || retryModel != requestedModel) {
+            retryConfig = requestedVersion;
+            retryModel = requestedModel;
+            failures = 0;
+        }
         if (ipc_ && ipc_->stopping) {
             if (!stopWorker()) std::this_thread::sleep_for(std::chrono::milliseconds(300));
             continue;
@@ -673,10 +696,18 @@ void WorkerClient::threadMain()
         }
         if (!ipc_ || activeVersion != requestedVersion) {
             if (!stopWorker()) continue;
+            // Supervisor BACKOFF -> FATAL rule: initial attempt plus startretries.
+            // Retain the error until a different selection or configuration request.
+            if (failures > kStartRetries) {
+                setStatus(kStatusError, "Worker retry limit reached; select original then a character, or re-enable engine");
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                continue;
+            }
             Paths paths;
             { std::lock_guard<std::mutex> lock(pathsMutex_); paths = paths_; activeModel = modelVersion_.load(std::memory_order_acquire); }
             if (paths.model.empty() || paths.rvcRoot.empty() || paths.python.empty()) {
                 setStatus(kStatusError, "Select a model and RVC runtime");
+                ++failures;
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 continue;
             }
@@ -686,9 +717,11 @@ void WorkerClient::threadMain()
             droppedBlocks_.store(0, std::memory_order_relaxed);
             inferMs_.store(0.0f, std::memory_order_relaxed);
             if (!launchWorker(paths, activeVersion)) {
+                ++failures;
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 continue;
             }
+            loadDeadline = std::chrono::steady_clock::now() + kLoadTimeout;
         }
 
         if (!ready_.load(std::memory_order_acquire)) {
@@ -700,6 +733,13 @@ void WorkerClient::threadMain()
                 ready_.store(true, std::memory_order_release);
             } else if (workerState < 0) {
                 setStatus(kStatusError, workerText[0] != '\0' ? workerText : "Model load failed");
+                ++failures;
+                stopWorker();
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                continue;
+            } else if (std::chrono::steady_clock::now() >= loadDeadline) {
+                setStatus(kStatusError, "RVC initial model load timed out");
+                ++failures;
                 stopWorker();
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 continue;
@@ -712,6 +752,7 @@ void WorkerClient::threadMain()
                     GetExitCodeProcess(ipc_->process, &exitCode);
                     setStatus(kStatusError, "Python worker exited with code " + std::to_string(exitCode));
                 }
+                ++failures;
                 stopWorker();
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 continue;
@@ -725,6 +766,7 @@ void WorkerClient::threadMain()
             DWORD exitCode = 0;
             GetExitCodeProcess(ipc_->process, &exitCode);
             setStatus(kStatusError, "Python worker exited with code " + std::to_string(exitCode));
+            ++failures;
             stopWorker();
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
             continue;
@@ -738,6 +780,7 @@ void WorkerClient::threadMain()
             uint64_t nextModel;
             { std::lock_guard<std::mutex> lock(pathsMutex_); paths = paths_; nextModel = modelVersion_.load(std::memory_order_acquire); }
             if (!reloadModel(paths, activeVersion)) {
+                ++failures;
                 stopWorker();
                 std::this_thread::sleep_for(std::chrono::milliseconds(300));
                 continue;
@@ -749,6 +792,7 @@ void WorkerClient::threadMain()
             continue;
         }
         if (!processOneBlock()) {
+            ++failures;
             ready_.store(false, std::memory_order_release);
             stopWorker();
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
