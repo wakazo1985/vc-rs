@@ -2,7 +2,7 @@ name: Official RVC Stage 03 robot formant diagnostic
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage03-robot-formant-20261202
+      - clean-build/official-rvc-stage03-robot-formant-fix-20261202
 permissions:
   contents: read
 jobs:
@@ -109,6 +109,7 @@ jobs:
           worker = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(worker)
           model, index, male, female = sys.argv[1:5]
+          sys.argv = [sys.argv[0]]  # isolate harness arguments from official Config argparse
           cfg = dict(rvc_root=str(root), model_path=model, index_path=index, sample_rate=48000, block_ms=130, crossfade_ms=80, extra_ms=2000)
           for formant in (-4, -2, 0, 2, 4):
               for label, source in (("libri2",male),("libri3",female)):
@@ -128,6 +129,8 @@ jobs:
                   del engine
           
           '@ | Set-Content -LiteralPath "$env:RUNNER_TEMP/formant_probe.py" -Encoding UTF8
+          python -m py_compile "$env:RUNNER_TEMP/formant_probe.py"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python "$env:RUNNER_TEMP/formant_probe.py" $model.FullName $index.FullName $male $female
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem -LiteralPath speech-results -File | Get-FileHash -Algorithm SHA256
