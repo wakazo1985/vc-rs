@@ -1,0 +1,85 @@
+#pragma once
+// cpp-httplib is fetched verbatim at its pinned commit by the build workflow.
+#include "httplib.h"
+#include "../HotkeyState.hpp"
+#include "control_page.hpp"
+#include <mutex>
+#include <thread>
+#include <string>
+#include <utility>
+namespace voicebank {
+struct ControlCommand {
+  enum Kind { None, Select, SaveKeys } kind=None;
+  int slot=0;
+  HotkeyMapping keys=kDefaultHotkeys;
+};
+class LocalControl {
+  httplib::Server server;
+  std::thread listener;
+  std::mutex mutex;
+  ControlCommand pending;
+  bool applying=false;
+  int selected=0;
+  bool echo=false;
+  HotkeyMapping keys=kDefaultHotkeys;
+  std::string result="ready";
+  int port=-1;
+  static bool ParseNumber(const std::string& s,int lo,int hi,int& out) {
+    if(s.empty()||s.size()>2)return false;
+    int n=0;for(char ch:s){if(ch<'0'||ch>'9')return false;n=n*10+ch-'0';}
+    if(n<lo||n>hi)return false;out=n;return true;
+  }
+  void Queue(ControlCommand cmd,httplib::Response& res){
+    std::lock_guard<std::mutex> lock(mutex);
+    if(pending.kind!=ControlCommand::None||applying){res.status=409;res.set_content("busy","text/plain");return;}
+    pending=cmd;result="pending";res.status=202;res.set_content("accepted","text/plain");
+  }
+public:
+  LocalControl() {
+    server.set_default_headers({{"Cache-Control","no-store"},{"X-Content-Type-Options","nosniff"},{"X-Frame-Options","DENY"}});
+    server.set_payload_max_length(4096);
+    server.set_pre_routing_handler([this](const httplib::Request& req,httplib::Response& res){
+      const std::string host="127.0.0.1:"+std::to_string(port);
+      const auto origin=req.get_header_value("Origin");
+      if(req.get_header_value("Host")!=host||(!origin.empty()&&origin!="http://"+host)||req.get_header_value("Sec-Fetch-Site")=="cross-site"){
+        res.status=403;res.set_content("forbidden","text/plain");return httplib::Server::HandlerResponse::Handled;
+      }
+      return httplib::Server::HandlerResponse::Unhandled;
+    });
+    server.Get("/",[](const auto&,auto& res){res.set_redirect("/control.html");});
+    server.Get("/control.html",[](const auto&,auto& res){res.set_content(kControlPage,"text/html; charset=utf-8");});
+    server.Get("/status",[this](const auto&,auto& res){
+      std::lock_guard<std::mutex> lock(mutex);
+      std::string json="{\"selected\":"+std::to_string(selected)+",\"echo\":"+(echo?"true":"false")+",\"keys\":[";
+      for(unsigned i=0;i<keys.size();++i){if(i)json+=",";json+=std::to_string(keys[i]);}
+      json+="],\"pending\":";json+=(pending.kind!=ControlCommand::None||applying)?"true":"false";
+      json+=",\"result\":\""+result+"\"}";res.set_content(json,"application/json");
+    });
+    server.Post("/select",[this](const auto& req,auto& res){
+      ControlCommand c;c.kind=ControlCommand::Select;
+      if(!req.has_param("slot")||!ParseNumber(req.get_param_value("slot"),0,4,c.slot)){res.status=400;return;}
+      Queue(c,res);
+    });
+    server.Post("/keys",[this](const auto& req,auto& res){
+      ControlCommand c;c.kind=ControlCommand::SaveKeys;
+      for(unsigned i=0;i<c.keys.size();++i){auto name="k"+std::to_string(i);if(!req.has_param(name)||!ParseNumber(req.get_param_value(name),1,24,c.keys[i])){res.status=400;return;}}
+      if(!ValidHotkeys(c.keys)){res.status=400;return;}Queue(c,res);
+    });
+    port=server.bind_to_any_port("127.0.0.1");
+    if(port>0)listener=std::thread([this]{server.listen_after_bind();});
+  }
+  ~LocalControl(){server.stop();if(listener.joinable())listener.join();}
+  std::string URL()const{return port>0?"http://127.0.0.1:"+std::to_string(port)+"/control.html":"Control server unavailable";}
+  int Port()const{return port;}
+  ControlCommand Take(){
+    std::lock_guard<std::mutex> lock(mutex);
+    auto c=pending;pending={};applying=c.kind!=ControlCommand::None;return c;
+  }
+  void Publish(int slot,bool held,const HotkeyMapping& mapping,const char* outcome){
+    std::lock_guard<std::mutex> lock(mutex);
+    selected=slot;echo=held;keys=mapping;if(outcome){result=outcome;applying=false;}
+  }
+  LocalControl(const LocalControl&)=delete;
+  LocalControl& operator=(const LocalControl&)=delete;
+};
+}

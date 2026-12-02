@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+namespace voicebank { class LocalControl; }
+
 const int kNumPresets = 1;
 
 enum EParams {
@@ -44,7 +46,8 @@ enum EControlTags {
   kCtrlRvcRoot,
   kCtrlPythonPath,
   kCtrlModelName,
-  kCtrlIndexName
+  kCtrlIndexName,
+  kCtrlControlURL
 };
 
 using namespace iplug;
@@ -53,6 +56,7 @@ using namespace igraphics;
 class RVCRealtime final : public Plugin {
 public:
   RVCRealtime(const InstanceInfo& info);
+  ~RVCRealtime() override;
 
 #if IPLUG_DSP
   void ProcessBlock(sample** inputs, sample** outputs, int nFrames) override;
@@ -69,6 +73,9 @@ public:
 
 private:
   void PollHotkeys();
+  void ServiceLocalControl();
+  std::unique_ptr<voicebank::LocalControl> mLocalControl;
+  bool mControlStarted = false;
 #if IPLUG_DSP
   void ProcessVoiceBlock(sample** inputs, sample** outputs, int nFrames);
   std::unique_ptr<Sherbert::Delay> mHoldEcho;

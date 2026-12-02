@@ -1,0 +1,72 @@
+name: Stage 06 local HTTP candidate build
+on:
+  push:
+    branches:
+      - clean-build/official-rvc-stage06-http-20261202
+permissions:
+  contents: read
+jobs:
+  windows-build:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve pinned HTTP original
+        shell: powershell
+        run: |
+          git clone https://github.com/yhirose/cpp-httplib.git httplib-original
+          git -C httplib-original checkout --detach 22a57ffeba9f319d529ae8a1380773eaee591678
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $header = git hash-object httplib-original/httplib.h
+          $license = git hash-object httplib-original/LICENSE
+          if ($header -ne '91b7beec7969c4789085d789aee4d513e2f715b7' -or $license -ne '3e5ed359a2bb16f52c383745c25f14bb7a81c9e4') { throw 'HTTP source hash mismatch' }
+          Copy-Item httplib-original/httplib.h integration/src/http/
+          Copy-Item httplib-original/LICENSE integration/src/http/httplib-LICENSE
+      - name: Test key state, echo and actual loopback HTTP
+        env:
+          CL: /utf-8
+        shell: powershell
+        run: |
+          cmake -S integration/tests -B hotkey-test -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build hotkey-test --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir hotkey-test -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retrieve unchanged official source
+        shell: powershell
+        run: |
+          git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
+          Set-Location RVC-Official
+          git checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          git submodule update --init --recursive
+      - name: Apply candidate
+        shell: powershell
+        run: |
+          Copy-Item integration/src/RVCRealtime.cpp RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/RVCRealtime.h RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/HotkeyState.hpp RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/echo RVC-Official/RVCRealtimeVST/src/ -Recurse
+          Copy-Item integration/src/http RVC-Official/RVCRealtimeVST/src/ -Recurse
+          Copy-Item integration/config.h RVC-Official/RVCRealtimeVST/config.h
+          Copy-Item integration/tools/vst2_smoke.cpp RVC-Official/RVCRealtimeVST/tools/
+          Set-Location RVC-Official
+          git diff --exit-code -- RVCRealtimeVST/worker RVCRealtimeVST/src/WorkerClient.cpp RVCRealtimeVST/src/WorkerClient.hpp infer configs
+          if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }
+      - name: Windows VST build and format tests
+        env:
+          CL: /utf-8
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\RVCRealtimeVST\scripts\test-all.ps1 -SkipWorker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Audit official source
+        if: always()
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          git status --short
+          git diff --stat
+          git diff --exit-code -- RVCRealtimeVST/worker RVCRealtimeVST/src/WorkerClient.cpp RVCRealtimeVST/src/WorkerClient.hpp infer configs
+          if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }

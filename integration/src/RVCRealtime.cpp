@@ -1,3 +1,4 @@
+#include "http/LocalControl.hpp" // Winsock must precede Windows.h
 #include "RVCRealtime.h"
 #include "IPlug_include_in_plug_src.h"
 #include "IPlugPaths.h"
@@ -210,8 +211,8 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
     graphics->AttachControl(new IPanelControl(bounds.GetFromTop(86.f), kHeaderColor));
     graphics->AttachControl(new ITextControl(IRECT(28, 10, 420, 52), "RVC REALTIME",
                                               IText(28.f, IColor(255, 23, 25, 27), "Roboto-Regular", EAlign::Near)));
-    graphics->AttachControl(new ITextControl(IRECT(30, 50, 420, 76), "VOICE CONVERSION / CUDA BRIDGE",
-                                              IText(12.f, IColor(255, 85, 89, 90), "Roboto-Regular", EAlign::Near)));
+    graphics->AttachControl(new ITextControl(IRECT(30, 50, 420, 76), "Control URL: starting",
+                                              IText(12.f, IColor(255, 85, 89, 90), "Roboto-Regular", EAlign::Near)), kCtrlControlURL);
     graphics->AttachControl(new ITextControl(IRECT(560, 16, 750, 42), "ENGINE OFF",
                                               IText(14.f, IColor(255, 80, 84, 86), "Roboto-Regular", EAlign::Far)), kCtrlStatus);
     graphics->AttachControl(new ITextControl(IRECT(560, 42, 750, 66), "0 ms / 0 drop",
@@ -558,12 +559,40 @@ void RVCRealtime::PollHotkeys()
   mEchoHeld.store(result.echo, std::memory_order_relaxed);
 }
 
+RVCRealtime::~RVCRealtime()
+{
+  mLocalControl.reset(); // close listener and join before Worker destruction
+}
+
+void RVCRealtime::ServiceLocalControl()
+{
+  if (!mControlStarted) {
+    mControlStarted = true;
+    mLocalControl = std::make_unique<voicebank::LocalControl>();
+  }
+  if (!mLocalControl) return;
+  auto command = mLocalControl->Take();
+  const char* result = nullptr;
+  if (command.kind == voicebank::ControlCommand::Select) {
+    if (command.slot != mRequestedSlot.load(std::memory_order_relaxed))
+      SetParameterValue(kCharacter, static_cast<double>(command.slot) / kVoiceCount);
+    result = "selected";
+  } else if (command.kind == voicebank::ControlCommand::SaveKeys) {
+    result = SetHotkeyMapping(command.keys) ? "saved" : "save_failed";
+  }
+  mLocalControl->Publish(mRequestedSlot.load(std::memory_order_relaxed),
+                         mEchoHeld.load(std::memory_order_relaxed), mHotkeys, result);
+}
+
 void RVCRealtime::OnIdle()
 {
-  PollHotkeys(); // before the editor-closed early return
+  PollHotkeys();
+  ServiceLocalControl(); // before the editor-closed early return
 #if IPLUG_EDITOR
   if (GetUI() == nullptr)
     return;
+  if (auto* url = GetUI()->GetControlWithTag(kCtrlControlURL))
+    url->As<ITextControl>()->SetStr(mLocalControl ? mLocalControl->URL().c_str() : "Control unavailable");
   if (mDisplayedSlot != EditSlot()) {
     mDisplayedSlot = EditSlot();
     UpdateFileLabels();

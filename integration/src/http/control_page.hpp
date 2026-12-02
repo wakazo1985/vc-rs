@@ -1,0 +1,18 @@
+#pragma once
+namespace voicebank {
+inline constexpr char kControlPage[] = R"VOICEHTML(<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VoiceBank Control</title><style>
+body{font:16px system-ui,sans-serif;background:#f5f6f8;color:#20242a;max-width:680px;margin:32px auto;padding:0 18px}section{background:white;border:1px solid #ddd;border-radius:12px;padding:18px;margin:16px 0}h1{font-size:24px}h2{font-size:18px}button,select{font:inherit;padding:9px 12px;border:1px solid #bbb;border-radius:7px;background:white;color:inherit}button[aria-pressed=true]{background:#206a5b;color:white}#voices{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}label{display:flex;align-items:center;justify-content:space-between;margin:8px 0}code{overflow-wrap:anywhere}small{color:#555}#msg{min-height:1.5em}</style>
+<h1>VoiceBank Control</h1><p id="url"></p><section><h2>キャラクター選択</h2><div id="voices"></div><p id="state">接続確認中</p><small>表示は選択要求の状態です。変換音の準備完了を示すものではありません。</small></section>
+<section><h2>ショートカット設定</h2><form id="keys"><div id="fields"></div><button type="submit">保存</button></form><p id="msg" role="status"></p><small>各機能に異なるFキーを割り当ててください。エコーは長押し中のみ有効です。</small></section>
+<section><h2>たぬえさ3 / HTTP操作</h2><p>POST <code id="endpoint"></code></p><p>Content-Type: application/x-www-form-urlencoded</p><p><code>slot=0</code> 原音、1 幼児、2 少女、3 低音男性、4 ロボット</p><p>GET <code>/status</code> で選択状態とキー設定を取得。HTTP 202 は受付であり適用完了ではありません。</p></section>
+<script>
+const names=['原音','幼児','少女','低音男性','ロボット','エコー'];
+const voices=document.getElementById('voices'),fields=document.getElementById('fields'),msg=document.getElementById('msg');let dirty=false, busy=false, initialized=false, pendingSave=false;
+document.getElementById('url').textContent=location.href;document.getElementById('endpoint').textContent=location.origin+'/select';
+for(let i=0;i<5;i++){const b=document.createElement('button');b.textContent=names[i];b.type='button';b.onclick=()=>send('/select',{slot:i});voices.append(b)}
+for(let i=0;i<6;i++){const label=document.createElement('label'),s=document.createElement('select');label.textContent=names[i];s.id='key'+i;s.name='k'+i;for(let j=1;j<=24;j++){const o=document.createElement('option');o.value=j;o.textContent='F'+j;s.append(o)}s.onchange=()=>dirty=true;label.append(s);fields.append(label)}
+async function send(path,obj){if(busy)return;busy=true;try{const r=await fetch(path,{method:'POST',body:new URLSearchParams(obj)});if(!r.ok)throw Error('HTTP '+r.status);msg.textContent='受付済み';if(path==='/keys')pendingSave=true;}catch(e){msg.textContent='操作失敗: '+e.message;}finally{busy=false}}
+document.getElementById('keys').onsubmit=e=>{e.preventDefault();const obj=Object.fromEntries(new FormData(e.target));if(new Set(Object.values(obj)).size!==6){msg.textContent='キーの重複を解消してください';return}send('/keys',obj)}
+async function refresh(){try{const r=await fetch('/status',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const s=await r.json();document.getElementById('state').textContent='選択: '+names[s.selected]+' / エコー: '+(s.echo?'ON':'OFF');[...voices.children].forEach((b,i)=>b.setAttribute('aria-pressed',i===s.selected));if(pendingSave&&!s.pending){pendingSave=false;if(s.result==='saved'){dirty=false;msg.textContent='保存しました'}else{msg.textContent='保存できませんでした'}}if(!dirty||!initialized){s.keys.forEach((k,i)=>document.getElementById('key'+i).value=k);initialized=true;}}catch(e){document.getElementById('state').textContent='接続できません';}finally{setTimeout(refresh,1000)}}refresh();
+</script></html>)VOICEHTML";
+}
