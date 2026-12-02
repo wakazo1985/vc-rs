@@ -1,0 +1,149 @@
+name: Stage 01 independent origin audit (no product changes)
+on:
+  push:
+    branches: [audit/official-origin-20261202]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  source-and-sdk:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify unchanged candidate snapshot and fetch pinned originals
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code 61ae9c8f35dbb7985972c2823122d66950eb8948 HEAD -- integration
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate source changed' }
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
+          if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+          git -C RVC-Official checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          if ($LASTEXITCODE -ne 0) { throw 'Checkout failed' }
+          git -C RVC-Official submodule update --init --recursive
+          if ($LASTEXITCODE -ne 0) { throw 'Submodule checkout failed' }
+          git clone https://github.com/yhirose/cpp-httplib.git httplib-original
+          if ($LASTEXITCODE -ne 0) { throw 'HTTP clone failed' }
+          git -C httplib-original checkout --detach 22a57ffeba9f319d529ae8a1380773eaee591678
+          if ($LASTEXITCODE -ne 0) { throw 'HTTP checkout failed' }
+          git clone https://github.com/JDSherbert/Audio-DSP-Delay.git echo-original
+          if ($LASTEXITCODE -ne 0) { throw 'Echo clone failed' }
+          git -C echo-original checkout --detach f9cf97d5c2498011d6d8986cd2b0e0db96bfd86c
+          if ($LASTEXITCODE -ne 0) { throw 'Echo checkout failed' }
+          foreach ($f in @('Delay.cpp','Delay.h','LICENSE')) {
+            if ((git -C echo-original rev-parse "HEAD:$f") -ne (git hash-object "integration/src/echo/$f")) { throw "Echo mismatch: $f" }
+          }
+          foreach ($f in @('httplib.h','LICENSE')) {
+            if ((git -C httplib-original rev-parse "HEAD:$f") -ne (git hash-object "httplib-original/$f")) { throw "HTTP mismatch: $f" }
+          }
+      - name: Rehash all tracked originals before build using Git
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          git add --renormalize -u
+          if ($LASTEXITCODE -ne 0) { throw 'Rehash failed' }
+          git diff --cached --exit-code --ignore-submodules=dirty
+          if ($LASTEXITCODE -ne 0) { throw 'Official root differs' }
+          git ls-files -s | Out-File ../evidence/official-root-before.txt -Encoding utf8
+          git submodule status --recursive | Tee-Object ../evidence/submodule-commits.txt
+          git submodule foreach --recursive 'git add --renormalize -u && git diff --cached --exit-code --ignore-submodules=dirty && git diff --exit-code --ignore-submodules=dirty && git ls-files -s' | Out-File ../evidence/sdk-before.txt -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw 'SDK original mismatch' }
+      - name: Apply unchanged candidate and build with official script
+        shell: powershell
+        env:
+          CL: /utf-8
+        run: |
+          $ErrorActionPreference='Stop'
+          Copy-Item httplib-original/httplib.h integration/src/http/
+          Copy-Item httplib-original/LICENSE integration/src/http/httplib-LICENSE
+          $dst='RVC-Official/RVCRealtimeVST'
+          Copy-Item integration/config.h $dst
+          Copy-Item integration/src/* "$dst/src/" -Recurse -Force
+          Copy-Item integration/worker/rvc_worker.py "$dst/worker/"
+          Copy-Item integration/tools/vst2_smoke.cpp "$dst/tools/"
+          Set-Location RVC-Official
+          powershell -ExecutionPolicy Bypass -File .\RVCRealtimeVST\scripts\test-all.ps1 -SkipWorker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Rehash all tracked source and SDK files after build
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          $ErrorActionPreference='Stop'
+          git add --renormalize -u
+          if ($LASTEXITCODE -ne 0) { throw 'Post-build rehash failed' }
+          $expected=@('RVCRealtimeVST/config.h','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/tools/vst2_smoke.cpp')
+          $actual=@(git diff --cached --name-only --ignore-submodules=dirty)
+          if (@(Compare-Object $expected $actual).Count -ne 0) { throw "Unexpected tracked differences: $actual" }
+          git diff --cached --stat | Tee-Object ../evidence/root-diff.txt
+          git ls-files -s | Out-File ../evidence/official-root-after.txt -Encoding utf8
+          git submodule foreach --recursive 'git add --renormalize -u && git diff --cached --exit-code --ignore-submodules=dirty && git diff --exit-code --ignore-submodules=dirty && git ls-files -s' | Out-File ../evidence/sdk-after.txt -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw 'Tracked SDK source altered during build' }
+          if (@(Compare-Object (Get-Content ../evidence/sdk-before.txt) (Get-Content ../evidence/sdk-after.txt)).Count -ne 0) { throw 'SDK file manifest changed' }
+          $candidate=Join-Path $env:GITHUB_WORKSPACE 'integration'
+          $rel=@('config.h','worker/rvc_worker.py','tools/vst2_smoke.cpp')
+          $rel+=@(Get-ChildItem "$candidate/src" -Recurse -File | ForEach-Object { $_.FullName.Substring($candidate.Length+1).Replace('\','/') })
+          $rel | ForEach-Object {
+            $a=(Get-FileHash -LiteralPath (Join-Path $candidate $_)).Hash
+            $b=(Get-FileHash -LiteralPath (Join-Path 'RVCRealtimeVST' $_)).Hash
+            if ($a -ne $b) { throw "Overlay mismatch: $_" }
+            "$a  $_"
+          } | Tee-Object ../evidence/overlay-sha256.txt
+          git status --short --untracked-files=all | Out-File ../evidence/post-build-status.txt -Encoding utf8
+          $third='RVCRealtimeVST/third_party'
+          $sdkHashes = foreach ($mod in @('base','cmake','pluginterfaces','public.sdk')) {
+            $src=Join-Path "$third/vst3sdk" $mod
+            $dest=Join-Path "$third/iPlug2/Dependencies/IPlug/VST3_SDK" $mod
+            foreach ($file in (git -C $src -c core.quotePath=false ls-files)) {
+              $a=(Get-FileHash -LiteralPath (Join-Path $src $file)).Hash
+              $b=(Get-FileHash -LiteralPath (Join-Path $dest $file)).Hash
+              if ($a -ne $b) { throw "SDK copy mismatch: $mod/$file" }
+              "$a  VST3/$mod/$file"
+            }
+          }
+          $sdkHashes | Out-File ../evidence/copied-sdk-sha256.txt -Encoding utf8
+          foreach ($f in (Get-ChildItem "$third/vst2sdk/include" -File)) {
+            if ($f.Name -eq 'aeffectx.h') { continue }
+            if ((Get-FileHash -LiteralPath $f.FullName).Hash -ne (Get-FileHash -LiteralPath "$third/iPlug2/Dependencies/IPlug/VST2_SDK/$($f.Name)").Hash) { throw "VST2 SDK copy mismatch: $($f.Name)" }
+          }
+          if ((Get-FileHash -LiteralPath "$third/vst2-compat/aeffectx.h").Hash -ne (Get-FileHash -LiteralPath "$third/iPlug2/Dependencies/IPlug/VST2_SDK/aeffectx.h").Hash) { throw 'VST2 compatibility header mismatch' }
+          Write-Host 'All tracked original and SDK files rehashed; candidate overlays checked'
+      - name: Upload source audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stage01-Original-SDK-Evidence
+          path: evidence/
+          if-no-files-found: error
+  package-origin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - name: Obtain package produced by the exact candidate commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh run view 46848531923 --json headSha --jq .headSha)" = "61ae9c8f35dbb7985972c2823122d66950eb8948"
+          gh run watch 46848531923 --exit-status --interval 30
+          mkdir -p package evidence
+          gh run download 46848531923 --name VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate --dir package
+          cd package
+          sha256sum -c *.sha256
+      - name: Fetch original archive and check all packaged files
+        run: |
+          set -euo pipefail
+          git init -q original
+          git -C original remote add origin https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git
+          git -C original fetch --depth=1 origin 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          git -C original archive --format=zip --output="$PWD/official.zip" FETCH_HEAD
+          python3 audit-only/package_origin.py package/VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip official.zip
+      - name: Upload package audit evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stage01-Package-Origin-Evidence
+          path: evidence/
+          if-no-files-found: warn
