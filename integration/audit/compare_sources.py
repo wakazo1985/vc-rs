@@ -18,7 +18,13 @@ def load(ref):
         files[path]=(sha,b,s)
     return files
 old,new=load(OLD),load(NEW)
-assert len(old)==259 and len(new)==35,(len(old),len(new))
+# Verify the pinned retired inventory, and enumerate the entire candidate tree
+# independently of a fixed candidate count (new workflows are also audited).
+assert len(old)==259,("retired inventory",len(old))
+for ref, files in ((OLD,old),(NEW,new)):
+    expected=set(git("ls-tree","-rz","--name-only",ref).decode("utf-8").rstrip("\0").split("\0"))
+    assert expected and set(files)==expected,("incomplete blob inventory",ref,sorted(expected-set(files)))
+    print("AUDIT_INVENTORY",ref,len(files))
 def lines(f,normalize=False):
     if f[2] is None:return []
     return [(i, re.sub(r"\s+","",s) if normalize else s) for i,s in enumerate(f[2].splitlines(),1) if s.strip()]

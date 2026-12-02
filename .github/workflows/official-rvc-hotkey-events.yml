@@ -34,6 +34,7 @@ jobs:
           ctest --test-dir hotkey-test -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retrieve unchanged official source
+        id: official-source
         shell: powershell
         run: |
           git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
@@ -156,7 +157,7 @@ jobs:
           python integration/tests/audit_last_rvc.py RVC-Official
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Audit official source
-        if: always()
+        if: ${{ always() && steps.official-source.outcome == 'success' }}
         shell: powershell
         working-directory: RVC-Official
         run: |
