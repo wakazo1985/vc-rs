@@ -91,19 +91,18 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         std::cerr << "Engine did not start; check model paths\n";
         return false;
     }
-    const auto deadline = std::chrono::steady_clock::now() + 240s;
-    while (workerLaunchCount() < startCount + 4 && std::chrono::steady_clock::now() < deadline) {
-        pump();
-        std::this_thread::sleep_for(3s);
+    auto dispatchMessages = []() {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg); DispatchMessageW(&msg);
+        }
+    };
+    // Host message pump is required by the existing iPlug2 idle timer.
+    for (int i=0;i<20;++i) {
+        dispatchMessages(); pump(); std::this_thread::sleep_for(20ms);
     }
-    if (workerLaunchCount() != startCount + 4) {
-        std::cerr << "Expected four worker launches, got " << workerLaunchCount() - startCount << '\n';
-        return false;
-    }
-    // Let the last worker finish loading; keep the original slot selected during warmup.
-    for (int i = 0; i < 15; ++i) {
-        pump();
-        std::this_thread::sleep_for(3s);
+    if (workerLaunchCount() != startCount) {
+        std::cerr << "Original mode launched a worker\n"; return false;
     }
     // Verify independent normalized parameters (pitch -24..24, index/RMS 0..1).
     const int ids[] = {1,3,4,13,14,15,16,17,18,19,20,21};
@@ -120,25 +119,39 @@ bool testSelection(AEffect* effect, std::size_t startCount)
     effect->setParameter(effect,13,expected[3]);
     const int sequence[] = {1,1,2,2,3,3,4,4,0,4,1,0};
     bool success = true;
+    int prior = 0;
+    std::size_t expectedLaunches = 0;
     for (const int slot : sequence) {
+        if (slot != 0 && slot != prior) ++expectedLaunches;
         const float normalized = float(slot) / 4.0f;
+        const auto begin = std::chrono::steady_clock::now();
         effect->setParameter(effect, character, normalized);
         if (std::abs(effect->getParameter(effect, character) - normalized) > 1e-5f) success = false;
         int valid = 0;
         Metrics last{};
-        for (int block = 0; block < 5; ++block) {
+        const auto deadline = begin + 120s;
+        while (std::chrono::steady_clock::now() < deadline && valid < 3) {
+            dispatchMessages();
             last = pump();
+            if (!last.finite || last.stereoError > 1e-6 ||
+                (slot != 0 && last.dryError <= 1e-6)) success = false;
             const bool good = last.finite && last.stereoError <= 1e-6 &&
                 (slot == 0 ? last.dryError <= 1e-6 : last.rms > 1e-6 && last.dryError > 1e-5);
-            if (block >= 2 && good) ++valid;
-            if (!last.finite || last.stereoError > 1e-6 || (slot != 0 && last.dryError <= 1e-6)) success = false;
-            std::this_thread::sleep_for(3s);
+            valid = good ? valid + 1 : 0;
+            // CPU functional checks; these deliberately paced intervals are NOT realtime latency.
+            const auto waitUntil = std::chrono::steady_clock::now() + 500ms;
+            while (std::chrono::steady_clock::now() < waitUntil) {
+                dispatchMessages(); std::this_thread::sleep_for(10ms);
+            }
         }
         const auto launches = workerLaunchCount() - startCount;
-        std::cout << "SWITCH slot=" << slot << " valid_tail_blocks=" << valid
+        std::cout << "SWITCH slot=" << slot << " valid_blocks=" << valid
                   << " rms=" << last.rms << " dry_error=" << last.dryError
-                  << " stereo_error=" << last.stereoError << " worker_launches=" << launches << std::endl;
-        if (valid != 3 || launches != 4 || effect->getParameter(effect, engine) < 0.5f) success = false;
+                  << " stereo_error=" << last.stereoError << " worker_launches=" << launches
+                  << " expected=" << expectedLaunches << std::endl;
+        if (valid != 3 || launches != expectedLaunches || effect->getParameter(effect, engine) < 0.5f) success = false;
+        if (!success) break;
+        prior = slot;
     }
     effect->setParameter(effect, engine, 0.0f);
     return success;
@@ -221,6 +234,6 @@ int main(int argc, char** argv)
 
     std::cout << "VST2 OK inputs=" << inputsCount << " outputs=" << outputsCount
               << " params=" << paramsCount << " dry_max_error=" << maxError << '\n';
-    if (switchTest) std::cout << "Stage04 selection functional test passed\n";
+    if (switchTest) std::cout << "Single official Worker selection functional test passed\n";
     return EXIT_SUCCESS;
 }

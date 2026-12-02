@@ -74,6 +74,8 @@ public:
 private:
   void PollHotkeys();
   void ServiceLocalControl();
+  void ServiceWorkerSelection();
+  void ApplyVoiceParameters(int slot);
   std::unique_ptr<voicebank::LocalControl> mLocalControl;
   bool mControlStarted = false;
 #if IPLUG_DSP
@@ -107,11 +109,13 @@ private:
 
   static constexpr int kVoiceCount = 4;
   int EditSlot() const noexcept { const int slot = mRequestedSlot.load(std::memory_order_relaxed); return slot > 0 ? slot - 1 : 0; }
-  std::array<rvc::WorkerClient, kVoiceCount> mWorkers;
+  rvc::WorkerClient mWorker; // unchanged upstream single-worker implementation
+  std::atomic<int> mConfiguredSlot {0};
+  std::atomic<int> mRunningSlot {0};
+  bool mStoppingWorker = false; // main-thread lifecycle only
   std::atomic<int> mRequestedSlot {0};
-  int mActiveSlot = 0; // audio callback only; 0 is original
   int mDisplayedSlot = -1; // editor only
-  std::array<std::vector<float>, kVoiceCount> mVoiceOutputs;
+  std::vector<float> mWetOutput;
   std::vector<float> mMonoInput;
   std::vector<float> mDryDelay;
   int mDryWritePosition = 0;

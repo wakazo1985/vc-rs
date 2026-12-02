@@ -185,12 +185,6 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   mModelBrowseDirectory.Set(modelDirectory.empty() ? mRvcRoot.Get() : modelDirectory.c_str());
   mIndexBrowseDirectory.Set(indexDirectory.empty() ? mRvcRoot.Get() : indexDirectory.c_str());
 
-  for (int slot = 0; slot < kVoiceCount; ++slot) {
-    mWorkers[slot].setPath(rvc::kStateModelPath, mModelPaths[slot].Get());
-    mWorkers[slot].setPath(rvc::kStateIndexPath, mIndexPaths[slot].Get());
-    mWorkers[slot].setPath(rvc::kStateRvcRoot, mRvcRoot.Get());
-    mWorkers[slot].setPath(rvc::kStatePythonPath, mPythonPath.Get());
-  }
   SyncParametersToWorker();
 
 #if IPLUG_EDITOR
@@ -307,8 +301,7 @@ void RVCRealtime::OnReset()
 {
   const double sampleRate = GetSampleRate() > 0.0 ? GetSampleRate() : 48000.0;
   const int blockSize = std::max(1, GetBlockSize());
-  for (auto& worker : mWorkers)
-    worker.setSampleRate(sampleRate);
+  mWorker.setSampleRate(sampleRate);
   ResizeBuffers(blockSize, sampleRate);
   // Upstream example values for candidate test; not approved final tuning.
   mHoldEcho = std::make_unique<Sherbert::Delay>(500, 0.6f, static_cast<float>(sampleRate));
@@ -341,8 +334,7 @@ void RVCRealtime::OnParamChange(const int paramIdx)
   double value = GetParam(paramIdx)->Value();
   if (paramIdx == kDryWet)
     value /= 100.0;
-  for (auto& worker : mWorkers)
-    worker.setParameter(static_cast<rvc::ParameterId>(paramIdx), static_cast<float>(value));
+  mWorker.setParameter(static_cast<rvc::ParameterId>(paramIdx), static_cast<float>(value));
   if (paramIdx == kEngine) {
     if (value >= 0.5) {
       std::string error;
@@ -353,7 +345,7 @@ void RVCRealtime::OnParamChange(const int paramIdx)
         }
         GetParam(kEngine)->Set(0.0);
         SendParameterValueFromAPI(kEngine, 0.0, false);
-        for (auto& worker : mWorkers) worker.setEnabled(false);
+        mRunningSlot.store(0, std::memory_order_release);
         return;
       }
       {
@@ -361,9 +353,9 @@ void RVCRealtime::OnParamChange(const int paramIdx)
         mValidationMessage.Set("");
       }
       SaveUserConfiguration();
-      mWorkers[0].setEnabled(true);
+      // The single official WorkerClient is started by ServiceWorkerSelection.
     } else {
-      for (auto& worker : mWorkers) worker.setEnabled(false);
+      mRunningSlot.store(0, std::memory_order_release);
     }
   }
   if (paramIdx == kBlockMs) {
@@ -425,18 +417,8 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
 
   const bool requested = GetParam(kEngine)->Bool();
   if (!requested) {
-    mActiveSlot = 0;
     if (target == 0) passthrough(); else silence();
     return;
-  }
-
-  // Reuse the original WorkerClient unchanged. Start each next instance
-  // only after its predecessor is ready (the original config filename is PID/tick based).
-  for (int slot = 1; slot < kVoiceCount; ++slot) {
-    if (mWorkers[slot - 1].isReady())
-      mWorkers[slot].setEnabled(true);
-    else
-      break;
   }
 
   const sample* inL = inputs[0];
@@ -444,13 +426,15 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   for (int frame = 0; frame < nFrames; ++frame)
     mMonoInput[static_cast<size_t>(frame)] = static_cast<float>(0.5 * (inL[frame] + inR[frame]));
 
-  std::array<size_t, kVoiceCount> available{};
-  for (int slot = 0; slot < kVoiceCount; ++slot) {
-    auto& worker = mWorkers[slot];
-    if (!worker.isReady())
-      continue;
-    worker.pushInput(mMonoInput.data(), static_cast<size_t>(nFrames));
-    available[slot] = worker.popOutput(mVoiceOutputs[slot].data(), static_cast<size_t>(nFrames));
+  size_t wetRead = 0;
+  const bool selectedReady = target > 0 &&
+    mRunningSlot.load(std::memory_order_acquire) == target && mWorker.isReady();
+  if (selectedReady) {
+    mWorker.pushInput(mMonoInput.data(), static_cast<size_t>(nFrames));
+    wetRead = mWorker.popOutput(mWetOutput.data(), static_cast<size_t>(nFrames));
+    // Official upstream zero-fill of unread wet samples, not dry microphone fallback.
+    std::fill(mWetOutput.begin() + static_cast<ptrdiff_t>(wetRead),
+              mWetOutput.begin() + nFrames, 0.0f);
   }
 
   // Maintain the upstream dry delay continuously for intentional Mix changes.
@@ -464,19 +448,13 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   }
 
   if (target == 0) {
-    mActiveSlot = 0;
     mDryWritePosition = (mDryWritePosition + nFrames) % maxDelay;
     passthrough();
     return;
   }
 
-  // Only commit a requested voice when a complete output block is available.
-  // No original microphone fallback during conversion. If unavailable, keep
-  // the previous converted voice if ready, otherwise write silence.
-  if (available[target - 1] == static_cast<size_t>(nFrames))
-    mActiveSlot = target;
-  const int active = mActiveSlot;
-  if (active == 0 || available[active - 1] != static_cast<size_t>(nFrames)) {
+  // Do not emit raw microphone or the previous model during a model reload.
+  if (!selectedReady) {
     mDryWritePosition = (mDryWritePosition + nFrames) % maxDelay;
     silence();
     return;
@@ -486,7 +464,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   const float gain = static_cast<float>(std::pow(10.0, GetParam(kOutputGain)->Value() / 20.0));
   for (int frame = 0; frame < nFrames; ++frame) {
     const int read = (readPosition + frame) % maxDelay;
-    const float wet = mVoiceOutputs[active - 1][static_cast<size_t>(frame)] * gain;
+    const float wet = mWetOutput[static_cast<size_t>(frame)] * gain;
     const sample mono = static_cast<sample>(mDryDelay[static_cast<size_t>(read) * 2] * (1.0f - mix) + wet * mix);
     for (int channel = 0; channel < nOut; ++channel)
       outputs[channel][frame] = mono;
@@ -584,10 +562,52 @@ void RVCRealtime::ServiceLocalControl()
                          mEchoHeld.load(std::memory_order_relaxed), mHotkeys, result);
 }
 
+// Single official WorkerClient. Never launch another model until the existing
+// process has stopped and its status is Off. setPath and setEnabled use the
+// unchanged official WorkerClient lifecycle; its ready transition resets rings.
+void RVCRealtime::ServiceWorkerSelection()
+{
+  const int target = GetParam(kEngine)->Bool() ?
+    std::clamp(mRequestedSlot.load(std::memory_order_acquire), 0, kVoiceCount) : 0;
+  const int current = mConfiguredSlot.load(std::memory_order_acquire);
+  if (mStoppingWorker) {
+    if (mWorker.isReady() || mWorker.status() != rvc::kStatusOff) return;
+    mConfiguredSlot.store(0, std::memory_order_release);
+    mStoppingWorker = false;
+    return;
+  }
+  if (current != target) {
+    mRunningSlot.store(0, std::memory_order_release);
+    if (current > 0) {
+      // If enable has just been issued, wait for the worker thread to observe
+      // it before treating Off as a completed stop acknowledgment.
+      if (!mWorker.isReady() && mWorker.status() == rvc::kStatusOff) return;
+      mWorker.setEnabled(false);
+      mStoppingWorker = true;
+      return;
+    }
+    if (target == 0) return;
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      mWorker.setPath(rvc::kStateRvcRoot, mRvcRoot.Get());
+      mWorker.setPath(rvc::kStatePythonPath, mPythonPath.Get());
+      mWorker.setPath(rvc::kStateModelPath, mModelPaths[target - 1].Get());
+      mWorker.setPath(rvc::kStateIndexPath, mIndexPaths[target - 1].Get());
+    }
+    mConfiguredSlot.store(target, std::memory_order_release);
+    ApplyVoiceParameters(target - 1);
+    mWorker.setEnabled(true);
+    return;
+  }
+  mRunningSlot.store(current > 0 && mWorker.isReady() ? current : 0,
+                     std::memory_order_release);
+}
+
 void RVCRealtime::OnIdle()
 {
   PollHotkeys();
-  ServiceLocalControl(); // before the editor-closed early return
+  ServiceLocalControl();
+  ServiceWorkerSelection(); // before the editor-closed early return
 #if IPLUG_EDITOR
   if (GetUI() == nullptr)
     return;
@@ -597,7 +617,6 @@ void RVCRealtime::OnIdle()
     mDisplayedSlot = EditSlot();
     UpdateFileLabels();
   }
-  auto& mWorker = mWorkers[EditSlot()];
   std::string validationMessage;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
@@ -653,15 +672,10 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
     mRvcRoot.Set(root.Get());
     mPythonPath.Set(python.Get());
   }
-  for (int slot = 0; slot < kVoiceCount; ++slot) {
-    mWorkers[slot].setPath(rvc::kStateModelPath, models[slot].Get());
-    mWorkers[slot].setPath(rvc::kStateIndexPath, indices[slot].Get());
-    mWorkers[slot].setPath(rvc::kStateRvcRoot, root.Get());
-    mWorkers[slot].setPath(rvc::kStatePythonPath, python.Get());
-  }
+  mRunningSlot.store(0, std::memory_order_release);
   startPos = UnserializeParams(chunk, startPos);
   GetParam(kCharacter)->Set(0.0);
-  // Start valid configured workers on state restore, while output stays original.
+  // Arm the engine; original output does not require a Python worker.
   std::string error;
   if (ValidateConfiguration(error)) GetParam(kEngine)->Set(1.0);
   SyncParametersToWorker();
@@ -671,17 +685,21 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
 
 void RVCRealtime::SyncVoiceParameters()
 {
+  const int selected = mConfiguredSlot.load(std::memory_order_acquire);
+  if (selected > 0) ApplyVoiceParameters(selected - 1);
+}
+
+void RVCRealtime::ApplyVoiceParameters(int slot)
+{
   const int ids[kVoiceCount][3] = {
     {kPitch, kIndexRate, kRmsMix},
     {kPitchD, kIndexD, kRmsD},
     {kPitchRussell, kIndexRussell, kRmsRussell},
     {kPitchJoyca, kIndexJoyca, kRmsJoyca}
   };
-  for (int slot = 0; slot < kVoiceCount; ++slot) {
-    mWorkers[slot].setParameter(rvc::kParamPitch, static_cast<float>(GetParam(ids[slot][0])->Value()));
-    mWorkers[slot].setParameter(rvc::kParamIndexRate, static_cast<float>(GetParam(ids[slot][1])->Value()));
-    mWorkers[slot].setParameter(rvc::kParamRmsMix, static_cast<float>(GetParam(ids[slot][2])->Value()));
-  }
+  mWorker.setParameter(rvc::kParamPitch, static_cast<float>(GetParam(ids[slot][0])->Value()));
+  mWorker.setParameter(rvc::kParamIndexRate, static_cast<float>(GetParam(ids[slot][1])->Value()));
+  mWorker.setParameter(rvc::kParamRmsMix, static_cast<float>(GetParam(ids[slot][2])->Value()));
 }
 
 void RVCRealtime::SyncParametersToWorker()
@@ -702,8 +720,7 @@ void RVCRealtime::ResizeBuffers(const int blockSize, const double sampleRate)
 {
   const size_t scratch = static_cast<size_t>(std::max(blockSize, 131072));
   mMonoInput.assign(scratch, 0.0f);
-  for (auto& output : mVoiceOutputs) output.assign(scratch, 0.0f);
-  mActiveSlot = 0;
+  mWetOutput.assign(scratch, 0.0f);
   mDryDelay.assign(static_cast<size_t>(std::max(1.0, sampleRate * 4.0)) * 2, 0.0f);
   mDryWritePosition = 0;
 }
@@ -773,10 +790,6 @@ void RVCRealtime::SetRvcRoot(const char* path)
     mIndexBrowseDirectory.Set(root.c_str());
     mValidationMessage.Set(pythonDetected ? "" : "runtime\\python.exe not found; select Python manually.");
   }
-  for (auto& worker : mWorkers) {
-    worker.setPath(rvc::kStateRvcRoot, root.c_str());
-    worker.setPath(rvc::kStatePythonPath, pythonDetected ? detectedPython.c_str() : "");
-  }
   StopEngineForPathChange();
   UpdateFileLabels();
 }
@@ -789,7 +802,6 @@ void RVCRealtime::SetPythonPath(const char* path)
     mPythonPath.Set(value);
     mValidationMessage.Set("");
   }
-  for (auto& worker : mWorkers) worker.setPath(rvc::kStatePythonPath, value);
   StopEngineForPathChange();
   UpdateFileLabels();
 }
@@ -800,7 +812,6 @@ void RVCRealtime::SetModelPath(const char* path)
     std::lock_guard<std::mutex> lock(mStateMutex);
     mModelPaths[EditSlot()].Set(path);
   }
-  mWorkers[EditSlot()].setPath(rvc::kStateModelPath, path);
   StopEngineForPathChange();
   UpdateFileLabels();
 }
@@ -811,14 +822,13 @@ void RVCRealtime::SetIndexPath(const char* path)
     std::lock_guard<std::mutex> lock(mStateMutex);
     mIndexPaths[EditSlot()].Set(path);
   }
-  mWorkers[EditSlot()].setPath(rvc::kStateIndexPath, path);
   StopEngineForPathChange();
   UpdateFileLabels();
 }
 
 void RVCRealtime::StopEngineForPathChange()
 {
-  for (auto& worker : mWorkers) worker.setEnabled(false);
+  mRunningSlot.store(0, std::memory_order_release);
   if (GetParam(kEngine)->Bool()) {
     GetParam(kEngine)->Set(0.0);
     SendParameterValueFromAPI(kEngine, 0.0, false);
