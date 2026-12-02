@@ -18,7 +18,7 @@ def load(ref):
         files[path]=(sha,b,s)
     return files
 old,new=load(OLD),load(NEW)
-assert len(old)==259 and len(new)==35,(len(old),len(new))
+assert len(old)==259 and len(new)==39,(len(old),len(new))
 def lines(f,normalize=False):
     if f[2] is None:return []
     return [(i, re.sub(r"\s+","",s) if normalize else s) for i,s in enumerate(f[2].splitlines(),1) if s.strip()]

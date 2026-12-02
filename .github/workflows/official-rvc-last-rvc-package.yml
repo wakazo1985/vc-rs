@@ -9,6 +9,15 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - name: Build and test native GUI setup
+        shell: powershell
+        run: |
+          cmake -S integration/package -B setup-build -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build setup-build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir setup-build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retrieve pinned HTTP original
         shell: powershell
         run: |
@@ -133,7 +142,7 @@ jobs:
           }
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/hubert_base/pytorch_model.bin').Hash -ne 'cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5') { throw 'HuBERT original mismatch' }
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/rmvpe/rmvpe.pt').Hash -ne '6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193') { throw 'RMVPE original mismatch' }
-          $package = Join-Path $env:RUNNER_TEMP 'VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate'
+          $package = Join-Path $env:RUNNER_TEMP 'VoiceBank-WaveLink-last-rvc-GUI-Windows-x64-Candidate'
           $rvc = Join-Path $package 'RVC'
           New-Item -ItemType Directory -Force -Path $package,$rvc,(Join-Path $package 'VST3'),(Join-Path $package 'Licenses') | Out-Null
           $sourceArchive = Join-Path $env:RUNNER_TEMP 'official-rvc-source.zip'
@@ -162,7 +171,7 @@ jobs:
           & $portable -I -c "import sys,torch,torchaudio,faiss,librosa,transformers; assert torch.__version__=='2.7.1+cu128'; assert torch.version.cuda=='12.8'; print(sys.executable,sys.prefix,torch.__version__)"
           if ($LASTEXITCODE -ne 0) { throw 'Portable runtime import failed' }
           Copy-Item -LiteralPath 'RVCRealtimeVST/dist/RVCRealtime.vst3' -Destination (Join-Path $package 'VST3') -Recurse
-          Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/package/Configure-Paths.ps1","$env:GITHUB_WORKSPACE/integration/package/README-JA.md" -Destination $package
+          Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/setup-build/Release/Setup.exe","$env:GITHUB_WORKSPACE/integration/package/README-JA.md" -Destination $package
           Copy-Item -LiteralPath 'RVCRealtimeVST/LICENSE.txt' -Destination (Join-Path $package 'Licenses\RVCRealtime-LICENSE.txt')
           Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/src/echo/LICENSE" -Destination (Join-Path $package 'Licenses\Audio-DSP-Delay-LICENSE.txt')
           Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE/integration/src/http/httplib-LICENSE" -Destination (Join-Path $package 'Licenses\cpp-httplib-LICENSE.txt')
@@ -176,11 +185,11 @@ jobs:
       - name: Create ZIP64 and verify content
         shell: powershell
         run: |
-          $zip = Join-Path $env:GITHUB_WORKSPACE 'VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip'
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'VoiceBank-WaveLink-last-rvc-GUI-Windows-x64-Candidate.zip'
           python -c "import pathlib,zipfile,sys; p=pathlib.Path(sys.argv[1]); z=zipfile.ZipFile(sys.argv[2],'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1,allowZip64=True); [z.write(f,f.relative_to(p).as_posix()) for f in p.rglob('*') if f.is_file()]; z.close(); z=zipfile.ZipFile(sys.argv[2]); assert z.testzip() is None; print('ZIP entries:',len(z.namelist())); z.close()" "$env:PACKAGE_DIR" "$zip"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $zip
-          "$($hash.Hash)  VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip" | Set-Content -Encoding Ascii "$zip.sha256"
+          "$($hash.Hash)  VoiceBank-WaveLink-last-rvc-GUI-Windows-x64-Candidate.zip" | Set-Content -Encoding Ascii "$zip.sha256"
           Get-Item -LiteralPath $zip | Select-Object Name,Length
       - name: Verify original inference and prewarm AST
         shell: powershell
@@ -207,9 +216,9 @@ jobs:
       - name: Upload candidate ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate
+          name: VoiceBank-WaveLink-last-rvc-GUI-Windows-x64-Candidate
           path: |
-            VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip
-            VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip.sha256
+            VoiceBank-WaveLink-last-rvc-GUI-Windows-x64-Candidate.zip
+            VoiceBank-WaveLink-last-rvc-GUI-Windows-x64-Candidate.zip.sha256
           compression-level: 0
           if-no-files-found: error

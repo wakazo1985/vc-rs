@@ -1,18 +1,9 @@
-# Wave Link 3 RVC — Windows x64 実機検証用候補
-
-正式完成版ではありません。公式last_rvcを利用する単一常駐Workerの候補です。GPU動作・音質・遅延・キーの実機入力・Wave Link・たぬえさ3での連携は未確認です。
-
-1. ZIPを解凍し、RVCフォルダを含む一式を固定の場所に置きます。
+# VoiceBank — Wave Link 3 実機検証用
+1. ZIPをすべて解凍し、RVCフォルダとSetup.exeを同じ場所に置きます。
 2. Wave Linkを完全終了します。
-3. PowerShellで Configure-Paths.ps1 を実行します。既存settings.iniがある場合は停止し、明示的に -ReplaceExisting を指定した場合のみバックアップを作成して設定します。
-4. VST3/RVCRealtime.vst3 フォルダ全体をWave LinkのVST3フォルダに入れます（既定 C:\Program Files\Common Files\VST3。書込時にはWindowsの権限確認が発生する場合があります）。同じプラグインIDの旧版と併用しないでください。通常使用は管理者権限不要の想定です。
-5. Wave Linkを起動してRVC Realtimeを追加します。起動時は原音。最初のキャラクター選択でWorkerを起動し、以降は公式last_rvcを利用してモデルを変更します。モデル切替中は原音を出力し、変換準備完了後に自動切替します。原音選択時はWorkerを保持して推論を停止します。
-6. F7原音 / F8幼児 / F9少女 / F10低音男性 / F11ロボット / F12長押しエコー。プラグイン画面のControl URLから設定を変更します。
-7. たぬえさ3 HTTP POST /select (slot=0〜4)。ポートはOS自動割当のため再起動時に変わる可能性があります。固定URLでの連携は未確定です。
+3. Setup.exeをダブルクリックし、「はい」を押します。4モデルとPythonのパスが自動設定されます。既存設定はバックアップし、ショートカット等のPaths以外の設定を維持します。
+4. VST3が未導入の場合は、VST3/RVCRealtime.vst3フォルダ全体をWave LinkのVST3フォルダ（既定 C:\Program Files\Common Files\VST3）にエクスプローラーでコピーします。Windowsの書込権限確認が出る場合があります。同じIDの旧版と併用しないでください。既に同じ版を導入済みの場合はコピー不要です。
+5. Wave Linkを起動し、RVC Realtimeを追加します。起動時は原音。F7原音、F8幼児、F9少女、F10低音男性、F11ロボット、F12長押しエコー。プラグインのControl URLからキーを変更できます。
 
-エコー500ms / Mix60% は公開原本例の試験値。確定音質設定ではありません。モデルは原本SHA-256で照合。モデル再配布ライセンスは未確認のため個人検証用途に限定し、第三者に再配布しないでください。
-
-公式RVC: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/tree/81eed5e8f68b6bed1789f682fe78cdd324495afc
-公式CUDA要件: requirments_cu128_py312.txt / torch 2.7.1+cu128 / torchaudio 2.7.1+cu128。
-Workerログ: %TEMP%\RVCRealtime\logs
-設定: %LOCALAPPDATA%\RVCRealtime\settings.ini
+ターミナル操作、PowerShell実行、Pythonの手動起動は不要です。Setup.exeはGUIアプリで、通常権限で動作します。RVC Workerは既存のCREATE_NO_WINDOWで起動します。
+音声処理・モデル・初期値は前のlast_rvc版と同じです。GPU・Wave Link実機検証は未完了。HTTPポートの固定化も未完了です。

@@ -1,0 +1,45 @@
+name: Native GUI setup and package
+on:
+  push:
+    branches:
+      - clean-build/official-rvc-last-rvc-gui-setup-20261202
+permissions:
+  contents: read
+jobs:
+  setup:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile GUI and run configuration tests
+        run: |
+          cmake -S integration/package -B setup-build -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build setup-build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir setup-build -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify GUI PE subsystem
+        run: |
+          python -c "import struct,pathlib; b=pathlib.Path('setup-build/Release/Setup.exe').read_bytes(); p=struct.unpack_from('<I',b,60)[0]; assert b[p:p+4]==b'PE\\x00\\x00'; assert struct.unpack_from('<H',b,p+24+68)[0]==2; print('Windows GUI subsystem verified')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceBank-GUI-Setup-only
+          path: |
+            setup-build/Release/Setup.exe
+            integration/package/README-JA.md
+          if-no-files-found: error
+  source-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
+      - run: python3 integration/audit/compare_sources.py f0165e99b7ebb330d3bf313547c5287947f6bc44 HEAD
+      - run: python3 integration/audit/filter_matches.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GUI-Setup-Source-Audit
+          path: audit-results/
+          if-no-files-found: error
+  windows-package:
+    needs: [setup, source-audit]
+    uses: ./.github/workflows/official-rvc-last-rvc-package.yml
