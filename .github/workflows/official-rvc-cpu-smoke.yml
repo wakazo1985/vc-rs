@@ -1,8 +1,8 @@
-name: Official RVC Stage 03 robot formant diagnostic
+name: Official RVC Stage 03 robot worker F0 diagnostic
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage03-robot-formant-fix-20261202
+      - clean-build/official-rvc-stage03-robot-worker-f0-20261202
 permissions:
   contents: read
 jobs:
@@ -75,7 +75,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ffmpeg -version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Execute official offline speech test
+      - name: Execute official worker F0 speech test
         shell: powershell
         working-directory: RVC-Official
         run: |
@@ -111,7 +111,7 @@ jobs:
           model, index, male, female = sys.argv[1:5]
           sys.argv = [sys.argv[0]]  # isolate harness arguments from official Config argparse
           cfg = dict(rvc_root=str(root), model_path=model, index_path=index, sample_rate=48000, block_ms=130, crossfade_ms=80, extra_ms=2000)
-          for formant in (-4, -2, 0, 2, 4):
+          for method, method_name in ((0, 'rmvpe'), (1, 'fcpe'), (2, 'pm')):
               for label, source in (("libri2",male),("libri3",female)):
                   engine = worker.RVCStreamEngine(cfg)
                   engine.prewarm()
@@ -121,17 +121,17 @@ jobs:
                   chunks = []
                   t = time.perf_counter()
                   for i in range(0,len(audio),n):
-                      chunks.append(engine.process(audio[i:i+n], -8, formant, 1.0, 1.0, -60.0, 0))
+                      chunks.append(engine.process(audio[i:i+n], -8, -2, 1.0, 1.0, -60.0, method))
                   out = np.concatenate(chunks)
                   assert np.isfinite(out).all()
-                  sf.write(root / f"speech-results/{label}-formant-{formant}.wav", out, 48000, subtype="FLOAT")
-                  print(label, formant, len(out), "seconds", time.perf_counter()-t, flush=True)
+                  sf.write(root / f"speech-results/{label}-f0-{method_name}.wav", out, 48000, subtype="FLOAT")
+                  print(label, method_name, len(out), "seconds", time.perf_counter()-t, flush=True)
                   del engine
           
-          '@ | Set-Content -LiteralPath "$env:RUNNER_TEMP/formant_probe.py" -Encoding UTF8
-          python -m py_compile "$env:RUNNER_TEMP/formant_probe.py"
+          '@ | Set-Content -LiteralPath "$env:RUNNER_TEMP/f0_probe.py" -Encoding UTF8
+          python -m py_compile "$env:RUNNER_TEMP/f0_probe.py"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python "$env:RUNNER_TEMP/formant_probe.py" $model.FullName $index.FullName $male $female
+          python "$env:RUNNER_TEMP/f0_probe.py" $model.FullName $index.FullName $male $female
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem -LiteralPath speech-results -File | Get-FileHash -Algorithm SHA256
       - name: Inspect official tracked source after tests
@@ -147,6 +147,6 @@ jobs:
       - name: Upload converted speech
         uses: actions/upload-artifact@v4
         with:
-          name: Stage03-Robot-Formant
+          name: Stage03-Robot-Worker-F0
           path: RVC-Official/speech-results/
           if-no-files-found: error
