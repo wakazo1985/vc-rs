@@ -2,7 +2,7 @@ name: Native GUI setup and package
 on:
   push:
     branches:
-      - clean-build/official-rvc-last-rvc-gui-setup-20261202
+      - clean-build/official-rvc-last-rvc-gui-setup-fix-20261202
 permissions:
   contents: read
 jobs:
@@ -20,7 +20,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify GUI PE subsystem
         run: |
-          python -c "import struct,pathlib; b=pathlib.Path('setup-build/Release/Setup.exe').read_bytes(); p=struct.unpack_from('<I',b,60)[0]; assert b[p:p+4]==b'PE\\x00\\x00'; assert struct.unpack_from('<H',b,p+24+68)[0]==2; print('Windows GUI subsystem verified')"
+          python -c "import struct,pathlib; b=pathlib.Path('setup-build/Release/Setup.exe').read_bytes(); p=struct.unpack_from('<I',b,60)[0]; sig=b[p:p+4]; subsystem=struct.unpack_from('<H',b,p+24+68)[0]; print('PE signature:',sig.hex(),'Subsystem:',subsystem); assert sig==bytes.fromhex('50450000'), 'Invalid PE signature'; assert subsystem==2, 'Not a Windows GUI application'; print('Windows GUI subsystem verified')" 
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: VoiceBank-GUI-Setup-only
