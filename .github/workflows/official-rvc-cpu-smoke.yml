@@ -1,14 +1,14 @@
-name: Official RVC Stage 03 robot index and F0 diagnostic
+name: Official RVC Stage 03 robot formant diagnostic
 on:
   push:
     branches:
-      - clean-build/official-rvc-stage03-robot-index-f0-20261202
+      - clean-build/official-rvc-stage03-robot-formant-20261202
 permissions:
   contents: read
 jobs:
   official-cpu-test:
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -99,13 +99,37 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath $male -Destination "speech-results/libri2.ogg"
           Copy-Item -LiteralPath $female -Destination "speech-results/libri3.ogg"
-          foreach ($case in @(@{index='0.00';method='rmvpe'},@{index='0.50';method='rmvpe'},@{index='1.00';method='rmvpe'},@{index='0.00';method='pm'})) {
-            foreach ($sample in @(@{name='libri2';file=$male},@{name='libri3';file=$female})) {
-              $out = "speech-results/$($sample.name)-index-$($case.index)-f0-$($case.method).wav"
-              python -m infer.cli --model $model.FullName --index $index.FullName --index-rate $case.index --rms-mix-rate 1.00 --pitch -8 --f0-method $case.method --input $sample.file --output $out
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-          }
+          @'
+          import sys, pathlib, importlib.util, time
+          import numpy as np
+          import soundfile as sf
+          import librosa
+          root = pathlib.Path.cwd()
+          spec = importlib.util.spec_from_file_location("official_worker", root / "RVCRealtimeVST/worker/rvc_worker.py")
+          worker = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(worker)
+          model, index, male, female = sys.argv[1:5]
+          cfg = dict(rvc_root=str(root), model_path=model, index_path=index, sample_rate=48000, block_ms=130, crossfade_ms=80, extra_ms=2000)
+          for formant in (-4, -2, 0, 2, 4):
+              for label, source in (("libri2",male),("libri3",female)):
+                  engine = worker.RVCStreamEngine(cfg)
+                  engine.prewarm()
+                  audio, _ = librosa.load(source, sr=48000, mono=True)
+                  n = engine.block_frame
+                  audio = np.pad(audio, (0, (-len(audio)) % n + n * 3))
+                  chunks = []
+                  t = time.perf_counter()
+                  for i in range(0,len(audio),n):
+                      chunks.append(engine.process(audio[i:i+n], -8, formant, 1.0, 1.0, -60.0, 0))
+                  out = np.concatenate(chunks)
+                  assert np.isfinite(out).all()
+                  sf.write(root / f"speech-results/{label}-formant-{formant}.wav", out, 48000, subtype="FLOAT")
+                  print(label, formant, len(out), "seconds", time.perf_counter()-t, flush=True)
+                  del engine
+          
+          '@ | Set-Content -LiteralPath "$env:RUNNER_TEMP/formant_probe.py" -Encoding UTF8
+          python "$env:RUNNER_TEMP/formant_probe.py" $model.FullName $index.FullName $male $female
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem -LiteralPath speech-results -File | Get-FileHash -Algorithm SHA256
       - name: Inspect official tracked source after tests
         if: always()
@@ -120,6 +144,6 @@ jobs:
       - name: Upload converted speech
         uses: actions/upload-artifact@v4
         with:
-          name: Stage03-Robot-Index-F0
+          name: Stage03-Robot-Formant
           path: RVC-Official/speech-results/
           if-no-files-found: error
