@@ -1,0 +1,50 @@
+name: Stage07 standalone GPU probe build (diagnostic only)
+on:
+  push:
+    branches:
+      - audit/stage07-local-gpu-probe-20261203
+permissions:
+  contents: read
+jobs:
+  source-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify product unchanged
+        run: |
+          git fetch --no-tags --depth=1 origin 7e39e937a62f93649ba8bc719978a3b9e5291521
+          git diff --exit-code FETCH_HEAD HEAD -- integration
+      - name: Compare retired code
+        run: |
+          git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
+          python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
+          python3 integration/audit/filter_matches.py
+  windows-probe:
+    needs: source-audit
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Compile standalone GUI and syntax-check probe
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m py_compile audit-only/local_gpu_probe.py audit-only/inference_budget.py integration/worker/rvc_worker.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path probe | Out-Null
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          & $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:probe/GPU-Probe.exe audit-only/GpuProbe.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $p = Start-Process -FilePath (Resolve-Path probe/GPU-Probe.exe) -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'GUI launcher self-test failed' }
+          Copy-Item audit-only/local_gpu_probe.py,audit-only/inference_budget.py,integration/worker/rvc_worker.py probe/
+          if ((Get-FileHash probe/rvc_worker.py).Hash -ne (Get-FileHash integration/worker/rvc_worker.py).Hash) { throw 'Worker mismatch' }
+          Get-ChildItem probe -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize
+          'Diagnostic only. No VST installation or settings change. Actual GPU measurement is not performed in GitHub CI.' | Set-Content probe/README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stage07-GPU-Probe-Windows-x64
+          path: probe/
+          if-no-files-found: error
