@@ -25,26 +25,34 @@ inline bool ValidHotkeys(const HotkeyMapping& keys) noexcept {
 class HotkeyEvents {
   unsigned down_=0;
   std::atomic<int> pending_{-1};
-  std::atomic<bool> echo_{false};
+  // One snapshot contains both the held bit and the transition number.
+  // A release/repress between audio callbacks must not look like one hold.
+  // Single producer, including Reset only before start or after join.
+  std::atomic<uint64_t> echoState_{0};
+  void SetEcho(bool held) noexcept {
+    if (((echoState_.load() & 1u) != 0) != held)
+      echoState_.fetch_add(1);
+  }
 public:
   void Reset(unsigned down=0) noexcept {
-    down_=down; pending_.store(-1); echo_.store(false);
+    down_=down; pending_.store(-1); SetEcho(false);
   }
   void Event(unsigned slot, bool pressed) noexcept {
     if (slot>=6) return;
     const unsigned bit=1u<<slot;
     if (!pressed) {
       down_ &= ~bit;
-      if (slot==5) echo_.store(false);
+      if (slot==5) SetEcho(false);
       return;
     }
     if (down_ & bit) return; // auto-repeat or held during start/remap
     down_ |= bit;
-    if (slot==5) echo_.store(true);
+    if (slot==5) SetEcho(true);
     else pending_.store(static_cast<int>(slot));
   }
   int TakeSelection() noexcept { return pending_.exchange(-1); }
-  bool EchoHeld() const noexcept { return echo_.load(); }
+  uint64_t EchoState() const noexcept { return echoState_.load(); }
+  bool EchoHeld() const noexcept { return (EchoState() & 1u) != 0; }
 };
 
 #if defined(_WIN32)
@@ -148,7 +156,8 @@ public:
   bool Active() const noexcept { return active_.load(); }
   DWORD Error() const noexcept { return error_.load(); }
   int TakeSelection() noexcept { return events_.TakeSelection(); }
-  bool EchoHeld() const noexcept { return active_.load() && events_.EchoHeld(); }
+  uint64_t EchoState() const noexcept { return active_.load() ? events_.EchoState() : 0; }
+  bool EchoHeld() const noexcept { return (EchoState() & 1u) != 0; }
 };
 #endif
 }

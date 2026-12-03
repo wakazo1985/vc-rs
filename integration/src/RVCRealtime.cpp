@@ -325,7 +325,7 @@ void RVCRealtime::OnReset()
   ResizeBuffers(blockSize, sampleRate);
   // Upstream example values for candidate test; not approved final tuning.
   mHoldEcho = std::make_unique<Sherbert::Delay>(500, 0.6f, static_cast<float>(sampleRate));
-  mEchoWasHeld = false;
+  mLastEchoState = 0;
   mLastEchoSource = -1;
   mAudibleSlot.store(-1, std::memory_order_release);
   if (mInitialReset) {
@@ -395,15 +395,18 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   ProcessVoiceBlock(inputs, outputs, nFrames);
   mAudibleSlot.store(mOutputSource, std::memory_order_release);
   if (!mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) return;
-  const bool held = mHotkeyCapture.EchoHeld();
-  if (!held || NInChansConnected() <= 0) {
-    if (mEchoWasHeld) mHoldEcho->reset();
-    mEchoWasHeld = false;
+  const auto echoState = mHotkeyCapture.EchoState();
+  if (!(echoState & 1u) || NInChansConnected() <= 0) {
+    if (mLastEchoState != 0) mHoldEcho->reset();
+    mLastEchoState = 0;
     return;
   }
-  if (mEchoWasHeld && mLastEchoSource != mOutputSource) mHoldEcho->reset();
+  // Original Delay.h: reset when bypassed to avoid old samples in the
+  // next session. Track transitions even if release/repress is not sampled.
+  if (mLastEchoState != echoState || mLastEchoSource != mOutputSource)
+    mHoldEcho->reset();
   mLastEchoSource = mOutputSource;
-  mEchoWasHeld = true;
+  mLastEchoState = echoState;
   for (int i = 0; i < nFrames; ++i) {
     const sample mono = static_cast<sample>(mHoldEcho->ProcessSample(static_cast<float>(outputs[0][i])));
     for (int ch = 0; ch < NOutChansConnected(); ++ch) outputs[ch][i] = mono;

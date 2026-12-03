@@ -83,7 +83,7 @@ private:
 #if IPLUG_DSP
   void ProcessVoiceBlock(sample** inputs, sample** outputs, int nFrames);
   std::unique_ptr<Sherbert::Delay> mHoldEcho;
-  bool mEchoWasHeld = false;
+  uint64_t mLastEchoState = 0;
   int mOutputSource = -1;
   int mLastEchoSource = -1;
  #endif

@@ -29,5 +29,21 @@ int main(){
   events.Event(1,false); events.Event(1,true); CHECK(events.TakeSelection()==1);
   events.Event(3,true); events.Event(4,true); CHECK(events.TakeSelection()==4);
   events.Event(6,true); CHECK(events.TakeSelection()==-1);
-  std::cout << "Hotkey state and event delivery tests passed\n";
+  events.Reset();
+  events.Event(5,true); const auto first=events.EchoState();
+  CHECK(first & 1u);
+  events.Event(5,true); CHECK(events.EchoState()==first);
+  events.Event(5,false); events.Event(5,true);
+  const auto second=events.EchoState();
+  CHECK((second & 1u) && second!=first);
+  events.Event(5,false); const auto released=events.EchoState();
+  events.Event(5,false); CHECK(events.EchoState()==released);
+  events.Reset(1u<<5); events.Event(5,true);
+  CHECK(!events.EchoHeld());
+  events.Event(5,false); events.Event(5,true);
+  CHECK(events.EchoHeld() && events.EchoState()!=second);
+  const auto third=events.EchoState();
+  events.Reset(); events.Event(5,true);
+  CHECK(events.EchoHeld() && events.EchoState()!=third);
+  std::cout << "Hotkey state and event delivery tests passed; echo activation sequence verified\n";
 }
