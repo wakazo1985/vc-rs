@@ -515,7 +515,7 @@ void RVCRealtime::LoadHotkeyMapping()
   if (voicebank::ValidHotkeys(keys))
     mHotkeys = keys;
   mHotkeyCapture.Stop();
-  mHotkeysPrimed = false;
+  mHotkeyStartFailed = false;
 }
 
 bool RVCRealtime::SetHotkeyMapping(const voicebank::HotkeyMapping& keys)
@@ -534,20 +534,28 @@ bool RVCRealtime::SetHotkeyMapping(const voicebank::HotkeyMapping& keys)
     section.push_back(L'\0');
   }
   section.push_back(L'\0');
-  if (!WritePrivateProfileSectionW(L"Hotkeys", section.c_str(), path.c_str()))
+  // Start the new hook before reporting a saved mapping. Saving the same
+  // mapping explicitly also re-registers a silently removed Windows hook.
+  if (!mHotkeyCapture.Start(keys)) {
+    mHotkeyStartFailed = !mHotkeyCapture.Start(mHotkeys);
     return false;
+  }
+  if (!WritePrivateProfileSectionW(L"Hotkeys", section.c_str(), path.c_str())) {
+    mHotkeyStartFailed = !mHotkeyCapture.Start(mHotkeys);
+    return false;
+  }
   mHotkeys = keys;
-  mHotkeyCapture.Stop();
-  mHotkeysPrimed = false;
+  mHotkeyStartFailed = false;
   return true;
 }
 
 void RVCRealtime::PollHotkeys()
 {
-  if (!mHotkeysPrimed) {
-    mHotkeysPrimed = true;
-    mHotkeyCapture.Start(mHotkeys);
-  }
+  // One attempt initially, and one on a detected thread exit. Do not
+  // repeatedly block the host idle loop if Windows refuses registration.
+  if (!mHotkeyCapture.Active() && !mHotkeyStartFailed)
+    mHotkeyStartFailed = !mHotkeyCapture.Start(mHotkeys);
+  if (!mHotkeyCapture.Active()) return;
   const int selected = mHotkeyCapture.TakeSelection();
   if (selected >= 0 && selected != mRequestedSlot.load(std::memory_order_relaxed))
     SetParameterValue(kCharacter, static_cast<double>(selected) / kVoiceCount);
@@ -595,7 +603,8 @@ void RVCRealtime::ServiceLocalControl()
   const int audible = mAudibleSlot.load(std::memory_order_acquire);
   mLocalControl->Publish(selected, mHotkeyCapture.EchoHeld(), mHotkeys, result,
                          audible, GetParam(kEngine)->Bool() && selected > 0 && audible != selected,
-                         mWorker.status() == rvc::kStatusError);
+                         mWorker.status() == rvc::kStatusError,
+                         mHotkeyCapture.Active(), mHotkeyCapture.Error());
 }
 
 // One persistent Python process; reuse the official last_rvc constructor

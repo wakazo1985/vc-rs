@@ -55,6 +55,7 @@ class HotkeyCapture {
   HotkeyEvents events_;
   HotkeyMapping keys_=kDefaultHotkeys;
   std::thread thread_;
+  HANDLE stopEvent_=nullptr;
   std::atomic<DWORD> threadId_{0};
   std::atomic<bool> active_{false};
   std::atomic<DWORD> error_{0};
@@ -97,11 +98,18 @@ class HotkeyCapture {
     events_.Reset(down);
     active_.store(true);
     initialized.set_value(true);
-    BOOL result;
-    while ((result=GetMessageW(&msg,nullptr,0,0))>0) {
-      TranslateMessage(&msg); DispatchMessageW(&msg);
+    // Microsoft MsgWaitForMultipleObjectsEx: a stop event remains
+    // signaled even if the message queue cannot accept another message.
+    bool quit=false;
+    while (!quit) {
+      const DWORD wait=MsgWaitForMultipleObjectsEx(1,&stopEvent_,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+      if (wait==WAIT_OBJECT_0) break;
+      if (wait!=WAIT_OBJECT_0+1) { error_.store(GetLastError()); break; }
+      while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+        if (msg.message==WM_QUIT || WaitForSingleObject(stopEvent_,0)==WAIT_OBJECT_0) { quit=true; break; }
+        TranslateMessage(&msg); DispatchMessageW(&msg);
+      }
     }
-    if (result==-1) error_.store(GetLastError());
     UnhookWindowsHookEx(hook);
     instance_=nullptr;
     active_.store(false);
@@ -114,20 +122,27 @@ public:
   ~HotkeyCapture(){Stop();}
   bool Start(const HotkeyMapping& keys) {
     Stop();
-    if (!ValidHotkeys(keys)) return false;
+    if (!ValidHotkeys(keys)) { error_.store(ERROR_INVALID_PARAMETER); return false; }
     keys_=keys; error_.store(0);
+    stopEvent_=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    if (!stopEvent_) { error_.store(GetLastError()); return false; }
     std::promise<bool> initialized; auto ready=initialized.get_future();
     try { thread_=std::thread(&HotkeyCapture::Run,this,std::move(initialized)); }
-    catch (...) { error_.store(ERROR_NOT_ENOUGH_MEMORY); return false; }
+    catch (...) { error_.store(ERROR_NOT_ENOUGH_MEMORY); Stop(); return false; }
     const bool ok=ready.get();
     if (!ok) Stop();
     return ok;
   }
   void Stop() noexcept {
     if (thread_.joinable()) {
-      if (active_.load()) PostThreadMessageW(threadId_.load(),WM_QUIT,0,0);
+      if (!SetEvent(stopEvent_)) {
+        error_.store(GetLastError());
+        if (active_.load() && !PostThreadMessageW(threadId_.load(),WM_QUIT,0,0))
+          error_.store(GetLastError());
+      }
       thread_.join();
     }
+    if (stopEvent_) { CloseHandle(stopEvent_); stopEvent_=nullptr; }
     active_.store(false); threadId_.store(0); events_.Reset();
   }
   bool Active() const noexcept { return active_.load(); }

@@ -36,8 +36,9 @@ int main(){
     auto invalid=client.Post("/keys","k0=1&k1=1&k2=3&k3=4&k4=5&k5=6","application/x-www-form-urlencoded");if(!invalid||invalid->status!=400)return 8;
     auto saved=client.Post("/keys","k0=1&k1=2&k2=3&k3=4&k4=5&k5=6","application/x-www-form-urlencoded");if(!saved||saved->status!=202)return 9;
     cmd=control.Take();if(cmd.kind!=voicebank::ControlCommand::SaveKeys||cmd.keys!=voicebank::HotkeyMapping{1,2,3,4,5,6})return 10;
-    control.Publish(2,true,cmd.keys,"saved",2,false,false);
+    control.Publish(2,true,cmd.keys,"saved",2,false,false,true,0);
     status=client.Get("/status");if(!status||status->body.find("\"echo\":true")==std::string::npos||status->body.find("\"keys\":[1,2,3,4,5,6]")==std::string::npos||
+      status->body.find("\"hotkey_active\":true")==std::string::npos||status->body.find("\"hotkey_error\":0")==std::string::npos||
       status->body.find("\"output_slot\":2")==std::string::npos||status->body.find("\"switching\":false")==std::string::npos)return 11;
   }
   httplib::Client stopped("127.0.0.1",port);stopped.set_connection_timeout(1,0);

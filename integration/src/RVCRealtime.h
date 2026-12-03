@@ -91,7 +91,7 @@ private:
   void LoadHotkeyMapping();
   voicebank::HotkeyMapping mHotkeys = voicebank::kDefaultHotkeys;
   voicebank::HotkeyCapture mHotkeyCapture;
-  bool mHotkeysPrimed = false;
+  bool mHotkeyStartFailed = false;
   void SyncParametersToWorker();
   void SyncVoiceParameters();
   int CalculateLatencyFrames(double blockMs) const;

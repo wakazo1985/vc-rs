@@ -23,7 +23,8 @@ class LocalControl {
   bool applying=false;
   int selected=0, outputSlot=-1;
   bool switching=false, workerError=false;
-  bool echo=false;
+  bool echo=false, hotkeyActive=false;
+  uint32_t hotkeyError=0;
   HotkeyMapping keys=kDefaultHotkeys;
   std::string result="ready";
   httplib::Params settings;
@@ -65,6 +66,8 @@ public:
       json+="],\"pending\":";json+=(pending.kind!=ControlCommand::None||applying)?"true":"false";
       json+=",\"output_slot\":"+std::to_string(outputSlot)+",\"switching\":"+(switching?"true":"false");
       json+=",\"worker_error\":";json+=(workerError?"true":"false");
+      json+=",\"hotkey_active\":";json+=(hotkeyActive?"true":"false");
+      json+=",\"hotkey_error\":"+std::to_string(hotkeyError);
       json+=",\"result\":\""+result+"\"}";res.set_content(json,"application/json");
     });
     server.Post("/select",[this](const auto& req,auto& res){
@@ -115,9 +118,11 @@ public:
     auto c=pending;pending={};applying=c.kind!=ControlCommand::None;return c;
   }
   void Publish(int slot,bool held,const HotkeyMapping& mapping,const char* outcome,
-               int audible=-1,bool transitioning=false,bool failed=false){
+               int audible=-1,bool transitioning=false,bool failed=false,
+               bool keyActive=false,uint32_t keyError=0){
     std::lock_guard<std::mutex> lock(mutex);
     selected=slot;echo=held;keys=mapping;outputSlot=audible;switching=transitioning;workerError=failed;
+    hotkeyActive=keyActive;hotkeyError=keyError;
     if(outcome){result=outcome;applying=false;
       if(result=="settings_saved"||result=="settings_failed")settingsOutcome=result;
     }
