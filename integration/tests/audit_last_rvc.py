@@ -15,16 +15,20 @@ def dump(node):
     return ast.dump(node, include_attributes=False)
 old = functions(original)
 new = functions(candidate)
-assert dump(old["process"]) == dump(new["process"]), "process changed"
+if dump(old["process"]) != dump(new["process"]):
+    raise SystemExit("process changed")
 # Only allow the explicit config argument and parameter forwarding to the
 # existing official prewarm call. All probe/reset/synchronization operations
 # must match the official AST.
 expected = ast.parse('self.process(probe.cpu().numpy(), float(cfg["pitch"]), float(cfg["formant"]), float(cfg["index_rate"]), float(cfg["rms_mix"]), float(cfg["threshold"]), int(cfg["f0_method"]))').body[0]
 prewarm = new["prewarm"]
 calls = [i for i, node in enumerate(prewarm.body) if dump(node) == dump(expected)]
-assert len(calls) == 1, "prewarm forwarding changed"
-assert len(prewarm.args.args) == 2 and prewarm.args.args[1].arg == "cfg"
+if len(calls) != 1:
+    raise SystemExit("prewarm forwarding changed")
+if len(prewarm.args.args) != 2 or prewarm.args.args[1].arg != "cfg":
+    raise SystemExit("prewarm signature changed")
 prewarm.args = old["prewarm"].args
 prewarm.body[calls[0]] = old["prewarm"].body[calls[0]]
-assert dump(prewarm) == dump(old["prewarm"]), "prewarm arithmetic or lifecycle changed"
+if dump(prewarm) != dump(old["prewarm"]):
+    raise SystemExit("prewarm arithmetic or lifecycle changed")
 print("Official RVC process AST identical; prewarm differs only by selected parameter forwarding")

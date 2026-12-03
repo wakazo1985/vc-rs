@@ -15,6 +15,8 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <limits>
+#include <array>
 
 namespace {
 
@@ -53,8 +55,59 @@ std::size_t workerLaunchCount()
     return count;
 }
 
+// Test-only metrics. A changed waveform is not proof of valid RVC output.
+// Compare the known original and two-block dry delay, reject unwritten or
+// nonfinite samples, and use the existing numerical tolerance.
+struct Metrics { double rms=0,dryError=0,stereoError=0,delayedDryError=0; bool finite=true,hasDelay=false; };
+constexpr double kTestTolerance=1e-6;
+Metrics measure(const std::vector<float>& input,const std::vector<float>& left,
+                const std::vector<float>& right,const std::vector<float>* delayed=nullptr)
+{
+    Metrics m;
+    m.hasDelay=delayed!=nullptr;
+    if(input.empty()||left.size()!=input.size()||right.size()!=input.size()||
+       (delayed&&delayed->size()!=input.size())){m.finite=false;return m;}
+    for(size_t i=0;i<input.size();++i){
+        if(!std::isfinite(input[i])||!std::isfinite(left[i])||!std::isfinite(right[i])){
+            m.finite=false;continue;
+        }
+        m.rms+=double(left[i])*left[i];
+        m.dryError=std::max(m.dryError,double(std::abs(left[i]-input[i])));
+        m.stereoError=std::max(m.stereoError,double(std::abs(left[i]-right[i])));
+        if(delayed)m.delayedDryError=std::max(m.delayedDryError,double(std::abs(left[i]-(*delayed)[i])));
+    }
+    m.rms=std::sqrt(m.rms/input.size());
+    return m;
+}
+bool validDry(const Metrics& m)
+{
+    return m.finite&&m.stereoError<=kTestTolerance&&m.dryError<=kTestTolerance;
+}
+bool validWet(const Metrics& m)
+{
+    return m.finite&&m.stereoError<=kTestTolerance&&m.rms>kTestTolerance&&
+        m.dryError>kTestTolerance&&(!m.hasDelay||m.delayedDryError>kTestTolerance);
+}
+bool testDetector()
+{
+    const float nan=std::numeric_limits<float>::quiet_NaN();
+    const std::vector<float> in{.1f,.2f,-.1f,-.2f},delayed{.2f,-.1f,.1f,-.2f},
+        wet{.3f,-.1f,.2f,-.3f},zero(4,0.f),bad{.3f,nan,.2f,-.3f},
+        inf{.3f,std::numeric_limits<float>::infinity(),.2f,-.3f};
+    if(!validDry(measure(in,in,in,&delayed))||validWet(measure(in,in,in,&delayed)))return false;
+    if(validWet(measure(in,delayed,delayed,&delayed)))return false;
+    if(validWet(measure(in,zero,zero,&delayed)))return false;
+    if(validWet(measure(in,wet,in,&delayed)))return false;
+    if(validWet(measure(in,bad,bad,&delayed))||validDry(measure(in,bad,bad,&delayed)))return false;
+    if(validWet(measure(in,inf,inf,&delayed)))return false;
+    if(validWet(measure(in,wet,std::vector<float>{.3f,-.1f},&delayed)))return false;
+    if(!validWet(measure(in,wet,wet,&delayed)))return false;
+    std::cout<<"AUDIO_DETECTOR_PASS: current dry, delayed dry, silence, mismatch, NaN, infinity, short buffer rejected; known wet accepted\n";
+    return true;
+}
+
 // Test-only: slow host pumping permits CPU functional checks without claiming realtime throughput.
-bool testSelection(AEffect* effect, std::size_t startCount)
+bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=false)
 {
     using namespace std::chrono_literals;
     constexpr VstInt32 frames = 6240;
@@ -65,20 +118,22 @@ bool testSelection(AEffect* effect, std::size_t startCount)
     float* inputs[] = {in.data(), in.data()};
     float* outputs[] = {left.data(), right.data()};
     std::uint64_t offset = 0;
-    struct Metrics { double rms, dryError, stereoError; bool finite; };
+    std::array<std::vector<float>,2> history;
+    size_t blocks=0;
     auto pump = [&]() {
-        for (int i = 0; i < frames; ++i)
-            in[i] = float(0.1 * std::sin(2.0 * pi * 220.0 * double(offset + i) / 48000.0));
-        offset += frames;
-        effect->processReplacing(effect, inputs, outputs, frames);
-        Metrics m{0,0,0,true};
+        // Test signal only: a non-repeating amplitude envelope makes the
+        // known two-block delayed dry different from current dry.
         for (int i = 0; i < frames; ++i) {
-            m.finite = m.finite && std::isfinite(left[i]) && std::isfinite(right[i]);
-            m.rms += double(left[i]) * left[i];
-            m.dryError = std::max(m.dryError, double(std::abs(left[i] - in[i])));
-            m.stereoError = std::max(m.stereoError, double(std::abs(left[i] - right[i])));
+            const double t=double(offset+i)/48000.0;
+            in[i]=float((0.08+0.02*std::sin(2*pi*0.731*t))*std::sin(2*pi*220*t));
         }
-        m.rms = std::sqrt(m.rms / frames);
+        offset += frames;
+        std::fill(left.begin(),left.end(),std::numeric_limits<float>::quiet_NaN());
+        std::fill(right.begin(),right.end(),std::numeric_limits<float>::quiet_NaN());
+        effect->processReplacing(effect, inputs, outputs, frames);
+        auto& old=history[blocks%2];
+        const auto m=measure(in,left,right,blocks>=2?&old:nullptr);
+        old=in;++blocks;
         return m;
     };
     effect->dispatcher(effect, effMainsChanged, 0, 0, nullptr, 0.0f);
@@ -90,10 +145,6 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         std::cerr << "Configured engine did not automatically start\n";
         return false;
     }
-    if (effect->getParameter(effect, engine) < 0.5f) {
-        std::cerr << "Engine did not start; check model paths\n";
-        return false;
-    }
     auto dispatchMessages = []() {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -102,7 +153,7 @@ bool testSelection(AEffect* effect, std::size_t startCount)
     };
     // Host message pump is required by the existing iPlug2 idle timer.
     for (int i=0;i<20;++i) {
-        dispatchMessages(); pump(); std::this_thread::sleep_for(20ms);
+        dispatchMessages(); if(!validDry(pump()))return false; std::this_thread::sleep_for(20ms);
     }
     if (workerLaunchCount() != startCount) {
         std::cerr << "Original mode launched a worker\n"; return false;
@@ -113,7 +164,7 @@ bool testSelection(AEffect* effect, std::size_t startCount)
     for (int i = 0; i < 12; ++i) {
         const float actual = effect->getParameter(effect, ids[i]);
         std::cout << "PARAM id=" << ids[i] << " actual=" << actual << " expected=" << expected[i] << std::endl;
-        if (std::abs(actual - expected[i]) > 1e-5f) return false;
+        if (!std::isfinite(actual) || std::abs(actual - expected[i]) > 1e-5f) return false;
     }
     effect->setParameter(effect, 13, 0.5f);
     if (std::abs(effect->getParameter(effect,1)-expected[0]) > 1e-5f ||
@@ -122,6 +173,7 @@ bool testSelection(AEffect* effect, std::size_t startCount)
     effect->setParameter(effect,13,expected[3]);
     const int sequence[] = {1,1,2,2,0,2,3,3,4,4,0,4,1,0};
     bool success = true;
+    int totalSilent=0;
     int prior = 0;
     std::size_t expectedLaunches = 0;
     for (const int slot : sequence) {
@@ -143,13 +195,14 @@ bool testSelection(AEffect* effect, std::size_t startCount)
             dispatchMessages();
             last = pump();
             if (!last.finite || last.stereoError > 1e-6) fail("nonfinite or stereo mismatch");
-            const bool dry = last.dryError <= 1e-6;
+            const bool dry = validDry(last);
+            const bool delayedDry=last.hasDelay && last.delayedDryError<=kTestTolerance && !dry;
+            if(slot!=0 && delayedDry && last.rms>kTestTolerance)fail("delayed dry mistaken for wet");
             if (slot != 0 && dry) {
                 ++dryBlocks;
                 if (converted || slot == prior) fail("unexpected dry after conversion");
             }
-            const bool good = last.finite && last.stereoError <= 1e-6 &&
-                (slot == 0 ? dry : last.rms > 1e-6 && !dry);
+            const bool good = slot==0?dry:validWet(last);
             if (slot != 0 && good) converted = true;
             // A non-dry silent block before the new model emits audio is not
             // permitted for this non-silent test signal.
@@ -163,7 +216,20 @@ bool testSelection(AEffect* effect, std::size_t startCount)
             while (std::chrono::steady_clock::now() < waitUntil) {
                 dispatchMessages(); std::this_thread::sleep_for(10ms);
             }
+            if(good){
+                // HTTP publication is on the idle thread. The previous audio
+                // block's output source must agree with the requested slot.
+                httplib::Client client("127.0.0.1",18765);
+                client.set_connection_timeout(1,0);client.set_read_timeout(1,0);
+                const auto state=client.Get("/status");
+                const std::string source="\"output_slot\":"+std::to_string(slot);
+                if(!state||state->status!=200||state->body.find(source)==std::string::npos||
+                   state->body.find("\"worker_error\":false")==std::string::npos){
+                    fail("output source or Worker status mismatch");
+                }
+            }
         }
+        totalSilent+=steadySilentBlocks;
         const auto launches = workerLaunchCount() - startCount;
         std::cout << "SWITCH slot=" << slot << " valid_blocks=" << valid
                   << " rms=" << last.rms << " dry_error=" << last.dryError
@@ -192,7 +258,11 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         std::this_thread::sleep_for(20ms);
     }
     std::cout << "ENGINE_OFF_BYPASS_PASS selected character, mono original" << std::endl;
-    return success;
+    std::cout<<"AUDIO_CONTINUITY_"<<(totalSilent==0?"PASS":"FAIL")
+             <<" steady_silent_blocks="<<totalSilent<<" paced_cpu_only=1"<<std::endl;
+    // Functional tests and continuous-audio acceptance are distinct.
+    // Strict mode must fail if any non-silent input produced a silent wet block.
+    return success && (!strictAudio || totalSilent==0);
 }
 
 // Integration test only: dummy files are used to validate setup and persistence.
@@ -282,7 +352,9 @@ bool testHtmlSettings(AEffect* effect,const char* root,const char* python,bool r
 
 int main(int argc, char** argv)
 {
-    const bool switchTest = argc == 3 && std::string(argv[2]) == "--switch";
+    if(argc==2&&std::string(argv[1])=="--self-test")return testDetector()?EXIT_SUCCESS:EXIT_FAILURE;
+    const bool strictAudio=argc==3&&std::string(argv[2])=="--switch-strict";
+    const bool switchTest=argc==3&&(std::string(argv[2])=="--switch"||strictAudio);
     const bool htmlTest = argc == 5 && (std::string(argv[2]) == "--html-settings" || std::string(argv[2]) == "--html-restore");
     if (argc != 2 && !switchTest && !htmlTest) {
         std::cerr << "Usage: rvc-vst2-smoke <plugin.dll>\n";
@@ -332,14 +404,16 @@ int main(int argc, char** argv)
     effect->processReplacing(effect, inputs, outputs, frames);
 
     float maxError = 0.0f;
+    bool finite=true;
     for (VstInt32 i = 0; i < frames; ++i) {
         const auto index = static_cast<std::size_t>(i);
+        finite=finite&&std::isfinite(outputLeft[index])&&std::isfinite(outputRight[index]);
         const float mono = 0.5f * (left[index] + right[index]);
         maxError = std::max(maxError, std::abs(outputLeft[index] - mono));
         maxError = std::max(maxError, std::abs(outputRight[index] - mono));
     }
 
-    const bool selectionOk = (!switchTest || testSelection(effect, launchBaseline)) &&
+    const bool selectionOk = (!switchTest || testSelection(effect, launchBaseline,strictAudio)) &&
         (!htmlTest || (testHtmlSettings(effect,argv[3],argv[4],std::string(argv[2])=="--html-restore") && workerLaunchCount()==launchBaseline));
     const VstInt32 inputsCount = effect->numInputs;
     const VstInt32 outputsCount = effect->numOutputs;
@@ -348,7 +422,7 @@ int main(int argc, char** argv)
     effect->dispatcher(effect, effClose, 0, 0, nullptr, 0.0f);
     FreeLibrary(module);
 
-    if (!selectionOk || inputsCount != 2 || outputsCount != 2 || paramsCount != 22 || maxError > 1e-6f) {
+    if (!finite || !selectionOk || inputsCount != 2 || outputsCount != 2 || paramsCount != 22 || maxError > 1e-6f) {
         std::cerr << "Unexpected VST2 behavior: inputs=" << inputsCount
                   << " outputs=" << outputsCount << " params=" << paramsCount
                   << " max_error=" << maxError << '\n';
@@ -357,6 +431,6 @@ int main(int argc, char** argv)
 
     std::cout << "VST2 OK inputs=" << inputsCount << " outputs=" << outputsCount
               << " params=" << paramsCount << " dry_max_error=" << maxError << '\n';
-    if (switchTest) std::cout << "Single official Worker selection functional test passed\n";
+    if (switchTest) std::cout << "Single official Worker selection functional test passed (paced CPU; not a realtime or voice quality certificate)\n";
     return EXIT_SUCCESS;
 }
