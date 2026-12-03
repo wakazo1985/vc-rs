@@ -409,7 +409,13 @@ std::string WorkerClient::writeWorkerConfig(const Paths& paths, std::string& err
          << "  \"sample_rate\": " << static_cast<uint32_t>(sampleRate_.load()) << ",\n"
          << "  \"block_ms\": " << parameters_[kParamBlockMs].load() << ",\n"
          << "  \"crossfade_ms\": " << parameters_[kParamCrossfadeMs].load() << ",\n"
-         << "  \"extra_ms\": " << parameters_[kParamExtraMs].load() << "\n"
+         << "  \"extra_ms\": " << parameters_[kParamExtraMs].load() << ",\n"
+         << "  \"pitch\": " << parameters_[kParamPitch].load() << ",\n"
+         << "  \"formant\": " << parameters_[kParamFormant].load() << ",\n"
+         << "  \"index_rate\": " << parameters_[kParamIndexRate].load() << ",\n"
+         << "  \"rms_mix\": " << parameters_[kParamRmsMix].load() << ",\n"
+         << "  \"threshold\": " << parameters_[kParamThreshold].load() << ",\n"
+         << "  \"f0_method\": " << static_cast<uint32_t>(std::round(parameters_[kParamF0Method].load())) << "\n"
          << "}\n";
     const std::string contents = json.str();
     DWORD bytesWritten = 0;

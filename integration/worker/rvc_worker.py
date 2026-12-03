@@ -126,12 +126,14 @@ class RVCStreamEngine:
         self.extra_frame = int(round(self.extra_ms / 1000 * self.sample_rate / self.zc) * self.zc)
 
         self.config = previous.config if previous is not None else Config()
+        # Official realtime_gui.py start_vc passes the selected pitch,
+        # formant and index rate into RVC before the stream starts.
         self.rvc = rtrvc.RVC(
-            0.0,
-            0.0,
+            float(cfg["pitch"]),
+            float(cfg["formant"]),
             str(Path(cfg["model_path"]).resolve()),
             str(Path(cfg["index_path"]).resolve()) if cfg.get("index_path") else "",
-            0.0,
+            float(cfg["index_rate"]),
             self.config,
             previous.rvc if previous is not None else None,
         )
@@ -159,10 +161,10 @@ class RVCStreamEngine:
         self.last_formant = None
         self.last_index_rate = None
 
-    def prewarm(self) -> None:
+    def prewarm(self, cfg: dict) -> None:
         phase = self.torch.arange(self.block_frame, device=self.config.device, dtype=self.torch.float32)
         probe = 0.05 * self.torch.sin(2 * self.np.pi * 220.0 * phase / self.sample_rate)
-        self.process(probe.cpu().numpy(), 12.0, 0.0, 0.0, 0.5, -60.0, 0)
+        self.process(probe.cpu().numpy(), float(cfg["pitch"]), float(cfg["formant"]), float(cfg["index_rate"]), float(cfg["rms_mix"]), float(cfg["threshold"]), int(cfg["f0_method"]))
         if self.torch.device(self.config.device).type == "cuda":
             self.torch.cuda.synchronize(self.config.device)
 
@@ -291,7 +293,7 @@ def run(args: argparse.Namespace) -> int:
         sys.argv = [sys.argv[0]]
         engine = RVCStreamEngine(cfg)
         write_status(shared, STATUS_LOADING, "Prewarming CUDA and F0")
-        engine.prewarm()
+        engine.prewarm(cfg)
         print("LAST_RVC_START " + json.dumps({"pid": os.getpid(), "model": cfg["model_path"], "index": cfg["index_path"]}, ensure_ascii=True), flush=True)
         write_status(shared, STATUS_READY, f"Ready (actual CF {engine.effective_crossfade_ms:.0f} ms)")
 
@@ -331,6 +333,10 @@ def run(args: argparse.Namespace) -> int:
                 if stream_reused:
                     prior_index = getattr(engine.rvc, "index", None)
                     engine.reset_stream()
+                    # Retain the stage04 fast path unless the user changed
+                    # the settings since the last preparation.
+                    if any(cfg[key] != next_cfg[key] for key in ("pitch", "formant", "index_rate", "rms_mix", "threshold", "f0_method")):
+                        engine.prewarm(next_cfg)
                     reused_net = True
                     index_reused = prior_index is not None and prior_index is getattr(engine.rvc, "index", None)
                 else:
@@ -348,7 +354,8 @@ def run(args: argparse.Namespace) -> int:
                     engine = replacement
                     del replacement
                     engine.torch.cuda.empty_cache()
-                    engine.prewarm()
+                    engine.prewarm(next_cfg)
+                cfg = next_cfg
                 print("LAST_RVC_RELOAD " + json.dumps({"pid": os.getpid(), "model": next_cfg["model_path"], "index": next_cfg["index_path"], "hubert_reused": True, "net_reused": reused_net, "stream_reused": stream_reused, "index_reused": index_reused}, ensure_ascii=True), flush=True)
                 write_value(shared, 16, "I", sequence)
                 last_sequence = sequence

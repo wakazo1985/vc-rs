@@ -10,7 +10,21 @@ candidate = (root / rel).read_text(encoding="utf-8")
 def functions(src):
     tree = ast.parse(src)
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RVCStreamEngine")
-    return {n.name: ast.dump(n, include_attributes=False) for n in cls.body if isinstance(n, ast.FunctionDef)}
-for name in ("process", "prewarm"):
-    assert functions(original)[name] == functions(candidate)[name], name + " changed"
-print("Official RVC process and prewarm AST identical")
+    return {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
+def dump(node):
+    return ast.dump(node, include_attributes=False)
+old = functions(original)
+new = functions(candidate)
+assert dump(old["process"]) == dump(new["process"]), "process changed"
+# Only allow the explicit config argument and parameter forwarding to the
+# existing official prewarm call. All probe/reset/synchronization operations
+# must match the official AST.
+expected = ast.parse('self.process(probe.cpu().numpy(), float(cfg["pitch"]), float(cfg["formant"]), float(cfg["index_rate"]), float(cfg["rms_mix"]), float(cfg["threshold"]), int(cfg["f0_method"]))').body[0]
+prewarm = new["prewarm"]
+calls = [i for i, node in enumerate(prewarm.body) if dump(node) == dump(expected)]
+assert len(calls) == 1, "prewarm forwarding changed"
+assert len(prewarm.args.args) == 2 and prewarm.args.args[1].arg == "cfg"
+prewarm.args = old["prewarm"].args
+prewarm.body[calls[0]] = old["prewarm"].body[calls[0]]
+assert dump(prewarm) == dump(old["prewarm"]), "prewarm arithmetic or lifecycle changed"
+print("Official RVC process AST identical; prewarm differs only by selected parameter forwarding")
