@@ -108,7 +108,8 @@ private:
   void StopEngineForPathChange();
   bool ValidateConfiguration(std::string& error) const;
   void LoadUserConfiguration();
-  void SaveUserConfiguration() const;
+  bool SaveUserConfiguration() const;
+  std::atomic<bool> mSavePathsPending{false};
 
   static constexpr int kVoiceCount = 4;
   int EditSlot() const noexcept { const int slot = mRequestedSlot.load(std::memory_order_relaxed); return slot > 0 ? slot - 1 : 0; }

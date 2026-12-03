@@ -11,6 +11,8 @@
 #include <charconv>
 #include <filesystem>
 #include <iterator>
+#include <fstream>
+#include <limits>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -44,33 +46,102 @@ std::wstring SettingsFilePath(const bool createDirectory)
   return result;
 }
 
-bool EnsureSettingsFile(const std::wstring& path)
+// Microsoft Learn: GetTempFileNameW, WritePrivateProfileStringW,
+// GetPrivateProfileStringW and MoveFileExW. Stage and verify edits in a
+// separate file in the same directory before replacing settings.ini.
+using IniEntries = std::vector<std::pair<std::wstring,std::wstring>>;
+std::string ReadSettingAt(const std::wstring& path,const wchar_t* section,const wchar_t* key)
 {
-  if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
-  HANDLE file = CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-  if (file == INVALID_HANDLE_VALUE) return false;
-  const wchar_t bom = 0xFEFF;
-  DWORD count = 0;
-  const BOOL written = WriteFile(file,&bom,sizeof(bom),&count,nullptr);
-  CloseHandle(file);
-  if (!written || count != sizeof(bom)) {
-    DeleteFileW(path.c_str());
-    return false;
-  }
-  return true;
+  std::vector<wchar_t> value(32768,L'\0');
+  GetPrivateProfileStringW(section,key,L"",value.data(),static_cast<DWORD>(value.size()),path.c_str());
+  return UTF16AsUTF8(value.data()).Get();
 }
 
 std::string ReadSetting(const wchar_t* key)
 {
-  const std::wstring settingsPath = SettingsFilePath(false);
-  std::vector<wchar_t> value(32768, L'\0');
-  GetPrivateProfileStringW(L"Paths", key, L"", value.data(), static_cast<DWORD>(value.size()), settingsPath.c_str());
-  return UTF16AsUTF8(value.data()).Get();
+  return ReadSettingAt(SettingsFilePath(false),L"Paths",key);
 }
 
-void WriteSetting(const std::wstring& settingsPath, const wchar_t* key, const std::string& value)
+bool SaveIniEntries(const std::wstring& path,const wchar_t* section,const IniEntries& entries)
 {
-  WritePrivateProfileStringW(L"Paths", key, UTF8AsUTF16(value.c_str()).Get(), settingsPath.c_str());
+  // No write at all when the requested values already match the file.
+  const DWORD attributes=GetFileAttributesW(path.c_str());
+  if(attributes!=INVALID_FILE_ATTRIBUTES) {
+    if(attributes & FILE_ATTRIBUTE_DIRECTORY) return false;
+    bool same=true;
+    for(const auto& entry:entries)
+      same=same && ReadSettingAt(path,section,entry.first.c_str())==UTF16AsUTF8(entry.second.c_str()).Get();
+    if(same) return true;
+    if(attributes & FILE_ATTRIBUTE_READONLY) return false;
+  } else {
+    const DWORD error=GetLastError();
+    if(error!=ERROR_FILE_NOT_FOUND && error!=ERROR_PATH_NOT_FOUND) return false;
+  }
+  // A temporary file is created exclusively by the documented Win32 API.
+  // The original is untouched until all values have been verified.
+  const auto directory=std::filesystem::path(path).parent_path().wstring();
+  wchar_t name[MAX_PATH]{};
+  if(!GetTempFileNameW(directory.c_str(),L"rvc",0,name)) return false;
+  const std::wstring temp(name);
+  struct Cleanup {
+    const std::wstring& path;
+    ~Cleanup(){DeleteFileW(path.c_str());}
+  } cleanup{temp};
+
+  // Preserve all existing sections and comments. Migrate an older ANSI INI
+  // to UTF-16LE so subsequent Unicode path edits do not lose characters.
+  std::vector<char> bytes;
+  if(attributes!=INVALID_FILE_ATTRIBUTES) {
+    std::ifstream input(std::filesystem::path(path),std::ios::binary);
+    if(!input) return false;
+    bytes.assign(std::istreambuf_iterator<char>(input),{});
+    if(input.bad()) return false;
+  }
+  std::ofstream output(std::filesystem::path(temp),std::ios::binary|std::ios::trunc);
+  if(!output) return false;
+  const bool unicode=bytes.size()>=2 && static_cast<unsigned char>(bytes[0])==0xff &&
+                     static_cast<unsigned char>(bytes[1])==0xfe;
+  if(unicode) {
+    if(bytes.size()%2!=0) return false;
+    output.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+  } else {
+    const wchar_t bom=0xfeff;
+    output.write(reinterpret_cast<const char*>(&bom),sizeof(bom));
+    if(!bytes.empty()) {
+      const bool utf8=bytes.size()>=3 && static_cast<unsigned char>(bytes[0])==0xef &&
+         static_cast<unsigned char>(bytes[1])==0xbb && static_cast<unsigned char>(bytes[2])==0xbf;
+      const size_t offset=utf8?3:0;
+      if(bytes.size()-offset>static_cast<size_t>((std::numeric_limits<int>::max)())) return false;
+      const int size=static_cast<int>(bytes.size()-offset);
+      if(size>0) {
+        const UINT cp=utf8?CP_UTF8:CP_ACP;
+        const DWORD flags=utf8?MB_ERR_INVALID_CHARS:0;
+        const int count=MultiByteToWideChar(cp,flags,bytes.data()+offset,size,nullptr,0);
+        if(count<=0) return false;
+        std::wstring wide(static_cast<size_t>(count),L'\0');
+        if(MultiByteToWideChar(cp,flags,bytes.data()+offset,size,wide.data(),count)!=count) return false;
+        output.write(reinterpret_cast<const char*>(wide.data()),static_cast<std::streamsize>(wide.size()*sizeof(wchar_t)));
+      }
+    }
+  }
+  output.close();
+  if(!output) return false;
+  for(const auto& entry:entries) {
+    if(!WritePrivateProfileStringW(section,entry.first.c_str(),entry.second.c_str(),temp.c_str()))
+      return false;
+  }
+  for(const auto& entry:entries) {
+    if(ReadSettingAt(temp,section,entry.first.c_str())!=UTF16AsUTF8(entry.second.c_str()).Get())
+      return false;
+  }
+  // Flush the staged file, not the original. A sharing violation on the
+  // final rename returns failure without applying the staged settings.
+  HANDLE file=CreateFileW(temp.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+  if(file==INVALID_HANDLE_VALUE) return false;
+  const BOOL flushed=FlushFileBuffers(file);
+  CloseHandle(file);
+  if(!flushed) return false;
+  return MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
 }
 
 bool PathIsFile(const std::string& path)
@@ -375,7 +446,8 @@ void RVCRealtime::OnParamChange(const int paramIdx)
         std::lock_guard<std::mutex> lock(mStateMutex);
         mValidationMessage.Set("");
       }
-      SaveUserConfiguration();
+      mSavePathsPending.store(true, std::memory_order_release);
+      // Persist on the idle thread, not in a host parameter callback.
       // The single official WorkerClient is started by ServiceWorkerSelection.
     } else {
       mWorkerGeneration.store(0, std::memory_order_release);
@@ -526,24 +598,17 @@ bool RVCRealtime::SetHotkeyMapping(const voicebank::HotkeyMapping& keys)
   if (!voicebank::ValidHotkeys(keys))
     return false;
   const auto path = SettingsFilePath(true);
-  if (!EnsureSettingsFile(path)) return false;
   const wchar_t* names[] = {L"Original", L"Child", L"Girl", L"LowMale", L"Robot", L"Echo"};
-  // Save all six entries together using the Win32 section API.
-  std::wstring section;
-  for (unsigned i = 0; i < keys.size(); ++i) {
-    section += names[i];
-    section += L"=";
-    section += std::to_wstring(keys[i]);
-    section.push_back(L'\0');
-  }
-  section.push_back(L'\0');
+  IniEntries entries;
+  for (unsigned i=0;i<keys.size();++i)
+    entries.emplace_back(names[i],std::to_wstring(keys[i]));
   // Start the new hook before reporting a saved mapping. Saving the same
   // mapping explicitly also re-registers a silently removed Windows hook.
   if (!mHotkeyCapture.Start(keys)) {
     mHotkeyStartFailed = !mHotkeyCapture.Start(mHotkeys);
     return false;
   }
-  if (!WritePrivateProfileSectionW(L"Hotkeys", section.c_str(), path.c_str())) {
+  if (!SaveIniEntries(path,L"Hotkeys",entries)) {
     mHotkeyStartFailed = !mHotkeyCapture.Start(mHotkeys);
     return false;
   }
@@ -662,6 +727,10 @@ void RVCRealtime::ServiceWorkerSelection()
 void RVCRealtime::OnIdle()
 {
   PollHotkeys();
+  if (mSavePathsPending.exchange(false,std::memory_order_acq_rel) && !SaveUserConfiguration()) {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    mValidationMessage.Set("Cannot save settings.ini.");
+  }
   ServiceLocalControl();
   ServiceWorkerSelection(); // before the editor-closed early return
 #if IPLUG_EDITOR
@@ -1005,14 +1074,11 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
         values[i] < GetParam(i)->GetMin() || values[i] > GetParam(i)->GetMax())
       return fail("Parameter value outside the existing plugin range.");
   }
-  // Save the known Paths section as a single operation. Hotkeys and other
-  // sections are preserved. The explicit HTML marker selects these saved settings.
+  // Stage the complete HTML configuration while preserving other INI data.
   const auto settingsPath = SettingsFilePath(true);
-  if (!EnsureSettingsFile(settingsPath)) return fail("Cannot initialize settings.ini.");
-  std::wstring section;
+  IniEntries entries;
   const auto add = [&](const std::wstring& key, const std::string& value) {
-    section += key; section += L"=";
-    section += UTF8AsUTF16(value.c_str()).Get(); section.push_back(L'\0');
+    entries.emplace_back(key,UTF8AsUTF16(value.c_str()).Get());
   };
   add(L"RvcRoot",root); add(L"PythonPath",python);
   for (int i = 0; i < kVoiceCount; ++i) {
@@ -1022,18 +1088,8 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
   for (int i = 0; i < kNumParams; ++i)
     if (i != kCharacter && i != kEngine) add(L"Param"+std::to_wstring(i),std::to_string(values[i]));
   add(L"HtmlSaved","1");
-  section.push_back(L'\0');
-  if (section.size() > 32767 || !WritePrivateProfileSectionW(L"Paths",section.c_str(),settingsPath.c_str()))
-    return fail("Cannot save settings.ini.");
-  if (ReadSetting(L"RvcRoot") != root || ReadSetting(L"PythonPath") != python || ReadSetting(L"HtmlSaved") != "1")
-    return fail("Saved paths could not be read back.");
-  for (int i = 0; i < kVoiceCount; ++i)
-    if (ReadSetting((L"ModelPath"+std::to_wstring(i+1)).c_str()) != models[i] ||
-        ReadSetting((L"IndexPath"+std::to_wstring(i+1)).c_str()) != indices[i])
-      return fail("Saved model paths could not be read back.");
-  for (int i = 0; i < kNumParams; ++i)
-    if (i != kCharacter && i != kEngine && ReadSetting((L"Param"+std::to_wstring(i)).c_str()) != std::to_string(values[i]))
-      return fail("Saved parameter values could not be read back.");
+  if (!SaveIniEntries(settingsPath,L"Paths",entries))
+    return fail("Cannot save settings.ini; previous settings retained.");
   bool pathsChanged = false;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
@@ -1079,7 +1135,7 @@ void RVCRealtime::LoadUserConfiguration()
   }
 }
 
-void RVCRealtime::SaveUserConfiguration() const
+bool RVCRealtime::SaveUserConfiguration() const
 {
   std::string root, python;
   std::array<std::string, kVoiceCount> models, indices;
@@ -1092,16 +1148,16 @@ void RVCRealtime::SaveUserConfiguration() const
       indices[slot] = mIndexPaths[slot].Get();
     }
   }
-  const std::wstring settingsPath = SettingsFilePath(true);
-  if (!EnsureSettingsFile(settingsPath)) return;
-  WriteSetting(settingsPath, L"RvcRoot", root);
-  WriteSetting(settingsPath, L"PythonPath", python);
-  for (int slot = 0; slot < kVoiceCount; ++slot) {
-    const std::wstring modelKey = L"ModelPath" + std::to_wstring(slot + 1);
-    const std::wstring indexKey = L"IndexPath" + std::to_wstring(slot + 1);
-    WriteSetting(settingsPath, modelKey.c_str(), models[slot]);
-    WriteSetting(settingsPath, indexKey.c_str(), indices[slot]);
+  IniEntries entries;
+  const auto add=[&](const std::wstring& key,const std::string& value){
+    entries.emplace_back(key,UTF8AsUTF16(value.c_str()).Get());
+  };
+  add(L"RvcRoot",root);add(L"PythonPath",python);
+  for(int slot=0;slot<kVoiceCount;++slot){
+    add(L"ModelPath"+std::to_wstring(slot+1),models[slot]);
+    add(L"IndexPath"+std::to_wstring(slot+1),indices[slot]);
   }
+  return SaveIniEntries(SettingsFilePath(true),L"Paths",entries);
 }
 
 void RVCRealtime::UpdateFileLabels()
