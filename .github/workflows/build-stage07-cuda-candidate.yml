@@ -1,0 +1,24 @@
+name: Stage07 corrected Windows CUDA candidate (not final acceptance)
+on:
+  push:
+    branches:
+      - build/stage07-cuda-candidate-20261204
+permissions:
+  contents: read
+jobs:
+  source-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact corrected product sources
+        run: |
+          git fetch --no-tags --depth=1 origin de802d8a7d497b4ce2d7bc8d8bd35af44752075b
+          git diff --exit-code FETCH_HEAD HEAD -- integration .github/workflows/official-rvc-last-rvc-package.yml
+      - name: Compare retired code
+        run: |
+          git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
+          python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
+          python3 integration/audit/filter_matches.py
+  candidate:
+    needs: source-audit
+    uses: ./.github/workflows/official-rvc-last-rvc-package.yml
