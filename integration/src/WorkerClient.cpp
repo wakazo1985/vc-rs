@@ -304,6 +304,7 @@ void WorkerClient::resetAudio(uint64_t generation, uint64_t configVersion)
     std::lock_guard<std::mutex> lock(audioResetMutex_);
     inputRing_.resetUnsafe();
     outputRing_.resetUnsafe();
+    audioOverflow_.store(false, std::memory_order_release);
     primeRemaining_ = outputRing_.pushZeros(latencyFrames_.load(std::memory_order_relaxed));
     converted_ = false;
     readyConfigVersion_.store(configVersion, std::memory_order_release);
@@ -316,8 +317,14 @@ WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const
 {
     std::unique_lock<std::mutex> lock(audioResetMutex_, std::try_to_lock);
     if (!lock || !isCurrentGeneration(generation)) return {};
-    if (inputRing_.push(input, count) != count)
+    // AutoGavy/RVC 9e18532: reject discontinuous input and invalidate
+    // queued audio after overflow. Existing resetAudio/reloadModel owns
+    // both ring resets and the Python stream reset (no new IPC command).
+    if (inputRing_.writable() < count || inputRing_.push(input, count) != count) {
+        audioOverflow_.store(true, std::memory_order_release);
         droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
+        return {};
+    }
     const size_t got = outputRing_.pop(output, count);
     const size_t priming = std::min(primeRemaining_, got);
     primeRemaining_ -= priming;
@@ -329,18 +336,20 @@ WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const
 std::size_t WorkerClient::pushInput(const float* const samples, const std::size_t count) noexcept
 {
     std::unique_lock<std::mutex> lock(audioResetMutex_, std::try_to_lock);
-    if (!lock || !isReady())
+    if (!lock || !isReady() || audioOverflow_.load(std::memory_order_acquire))
         return 0;
-    const std::size_t pushed = inputRing_.push(samples, count);
-    if (pushed != count)
+    if (inputRing_.writable() < count || inputRing_.push(samples, count) != count) {
+        audioOverflow_.store(true, std::memory_order_release);
         droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
-    return pushed;
+        return 0;
+    }
+    return count;
 }
 
 std::size_t WorkerClient::popOutput(float* const samples, const std::size_t count) noexcept
 {
     std::unique_lock<std::mutex> lock(audioResetMutex_, std::try_to_lock);
-    if (!lock || !isReady())
+    if (!lock || !isReady() || audioOverflow_.load(std::memory_order_acquire))
         return 0;
     return outputRing_.pop(samples, count);
 }
@@ -662,8 +671,12 @@ bool WorkerClient::processOneBlock()
     if (!isCurrentGeneration(generation)) return true; // discard superseded output
     inferMs_.store(readAt<float>(ipc_->view, 56), std::memory_order_relaxed);
     std::memcpy(responseBuffer_.data(), static_cast<unsigned char*>(ipc_->view) + kOutputOffset, frames * sizeof(float));
-    if (outputRing_.push(responseBuffer_.data(), frames) != frames)
+    // Reject the entire block on overflow; do not publish a partial
+    // discontinuous result or continue serving the stale queue.
+    if (outputRing_.writable() < frames || outputRing_.push(responseBuffer_.data(), frames) != frames) {
+        audioOverflow_.store(true, std::memory_order_release);
         droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
+    }
     return true;
 }
 
@@ -781,7 +794,8 @@ void WorkerClient::threadMain()
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
         }
-        if (activeModel != modelVersion_.load(std::memory_order_acquire)) {
+        if (activeModel != modelVersion_.load(std::memory_order_acquire) ||
+            audioOverflow_.load(std::memory_order_acquire)) {
             Paths paths;
             uint64_t nextModel;
             { std::lock_guard<std::mutex> lock(pathsMutex_); paths = paths_; nextModel = modelVersion_.load(std::memory_order_acquire); }
@@ -791,9 +805,10 @@ void WorkerClient::threadMain()
                 std::this_thread::sleep_for(std::chrono::milliseconds(300));
                 continue;
             }
+            const bool modelChanged = activeModel != nextModel;
             activeModel = nextModel;
             resetAudio(activeModel, activeVersion);
-            setStatus(kStatusReady, "Model switched");
+            setStatus(kStatusReady, modelChanged ? "Model switched" : "Audio stream reset");
             ready_.store(true, std::memory_order_release);
             continue;
         }

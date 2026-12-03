@@ -39,7 +39,7 @@ public:
     bool isReady() const noexcept { return ready_.load(std::memory_order_acquire); }
     bool isCurrentGeneration(uint64_t generation) const noexcept {
         return generation != 0 && enabled_.load(std::memory_order_acquire) &&
-            !paused_.load(std::memory_order_acquire) && isReady() &&
+            !paused_.load(std::memory_order_acquire) && !audioOverflow_.load(std::memory_order_acquire) && isReady() &&
             readyModelVersion_.load(std::memory_order_acquire) == generation &&
             modelVersion_.load(std::memory_order_acquire) == generation &&
             readyConfigVersion_.load(std::memory_order_acquire) == configVersion_.load(std::memory_order_acquire);
@@ -83,6 +83,8 @@ private:
     static constexpr std::size_t kRingCapacity = 1u << 20;
     SpscFloatRing inputRing_ {kRingCapacity};
     SpscFloatRing outputRing_ {kRingCapacity};
+    // Public RVC overflow/discontinuity policy, adapted to existing generation reset.
+    std::atomic<bool> audioOverflow_ {false};
 
     std::array<std::atomic<float>, kParameterCount> parameters_ {};
     std::atomic<bool> enabled_ {false};
