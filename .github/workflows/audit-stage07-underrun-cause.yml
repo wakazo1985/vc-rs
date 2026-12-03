@@ -1,8 +1,8 @@
-name: Stage07 CUDA fallback prevention and backend regression (no package)
+name: Stage07 actual converted-audio priming regression (no package)
 on:
   push:
     branches:
-      - fix/stage07-cuda-device-20261203
+      - fix/stage07-real-wet-priming-20261203
 permissions:
   contents: read
 jobs:
@@ -208,7 +208,7 @@ jobs:
           $continuity = @($output | Where-Object { $_ -match '^AUDIO_CONTINUITY_(PASS|FAIL) ' })
           if ($continuity.Count -ne 1) { throw 'Missing or duplicate audio continuity result' }
           if ($continuity[0] -match '^AUDIO_CONTINUITY_FAIL') {
-            Write-Host '::warning::Paced CPU continuity failed; known CPU throughput deficit; actual CUDA continuity remains unverified.'
+            Write-Host '::warning::Paced CPU continuity failed; inspect residual underruns.'
           }
           $logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'RVCRealtime\logs'
           $lines = @(Get-ChildItem -LiteralPath $logDir -Filter '*.process.log' | Get-Content | Where-Object { $_ -match '^LAST_RVC_(START|RELOAD) ' })
@@ -226,7 +226,9 @@ jobs:
           }
           $lines | Write-Host
           Write-Host 'One Python process, correct model/index sequence, HuBERT reuse verified'
+          if ($continuity[0] -match '^AUDIO_CONTINUITY_FAIL') { throw 'Paced CPU audio continuity failed; no acceptance' }
       - name: Verify original inference and prewarm AST
+        if: always() && steps.official-source.outcome == 'success'
         shell: powershell
         run: |
           python -O integration/tests/audit_last_rvc.py RVC-Official
