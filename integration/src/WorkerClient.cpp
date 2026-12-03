@@ -306,7 +306,9 @@ void WorkerClient::resetAudio(uint64_t generation, uint64_t configVersion)
     outputRing_.resetUnsafe();
     audioOverflow_.store(false, std::memory_order_release);
     primeRemaining_ = outputRing_.pushZeros(latencyFrames_.load(std::memory_order_relaxed));
-    converted_ = false;
+    if (convertedGeneration_.load(std::memory_order_acquire) != generation ||
+        readyConfigVersion_.load(std::memory_order_acquire) != configVersion)
+        convertedGeneration_.store(0, std::memory_order_release);
     readyConfigVersion_.store(configVersion, std::memory_order_release);
     if (!paused_.load(std::memory_order_acquire) &&
         generation == modelVersion_.load(std::memory_order_acquire) &&
@@ -316,21 +318,22 @@ void WorkerClient::resetAudio(uint64_t generation, uint64_t configVersion)
 WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const float* input, float* output, std::size_t count) noexcept
 {
     std::unique_lock<std::mutex> lock(audioResetMutex_, std::try_to_lock);
-    if (!lock || !isCurrentGeneration(generation)) return {};
+    if (!lock || !isCurrentGeneration(generation)) return {0, hasConvertedGeneration(generation)};
     // AutoGavy/RVC 9e18532: reject discontinuous input and invalidate
     // queued audio after overflow. Existing resetAudio/reloadModel owns
     // both ring resets and the Python stream reset (no new IPC command).
     if (inputRing_.writable() < count || inputRing_.push(input, count) != count) {
         audioOverflow_.store(true, std::memory_order_release);
         droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
-        return {};
+        return {0, hasConvertedGeneration(generation)};
     }
     const size_t got = outputRing_.pop(output, count);
     const size_t priming = std::min(primeRemaining_, got);
     primeRemaining_ -= priming;
-    if (!converted_ && priming == 0 && got == count) converted_ = true;
-    if (!isCurrentGeneration(generation)) return {};
-    return {got, converted_};
+    if (!isCurrentGeneration(generation)) return {0, hasConvertedGeneration(generation)};
+    if (priming == 0 && got == count && count != 0)
+        convertedGeneration_.store(generation, std::memory_order_release);
+    return {got, hasConvertedGeneration(generation)};
 }
 
 std::size_t WorkerClient::pushInput(const float* const samples, const std::size_t count) noexcept
@@ -554,6 +557,10 @@ bool WorkerClient::stopWorker()
 {
     invalidateAudio();
     ready_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(audioResetMutex_);
+        convertedGeneration_.store(0, std::memory_order_release);
+    }
     if (ipc_) ipc_->stopping = true;
     if (ipc_ && ipc_->view != nullptr && ipc_->requestEvent != nullptr) {
         writeAt<int32_t>(ipc_->view, 8, -2);

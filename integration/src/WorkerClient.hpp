@@ -44,6 +44,15 @@ public:
             modelVersion_.load(std::memory_order_acquire) == generation &&
             readyConfigVersion_.load(std::memory_order_acquire) == configVersion_.load(std::memory_order_acquire);
     }
+    // Separate selected-model conversion history from temporary queue readiness.
+    // Upstream wet shortages are zero-filled; do not switch voice on a recovery.
+    bool hasConvertedGeneration(uint64_t generation) const noexcept {
+        return generation != 0 && enabled_.load(std::memory_order_acquire) &&
+            !paused_.load(std::memory_order_acquire) &&
+            convertedGeneration_.load(std::memory_order_acquire) == generation &&
+            modelVersion_.load(std::memory_order_acquire) == generation &&
+            readyConfigVersion_.load(std::memory_order_acquire) == configVersion_.load(std::memory_order_acquire);
+    }
     int status() const noexcept { return status_.load(std::memory_order_acquire); }
     float inferMs() const noexcept { return inferMs_.load(std::memory_order_relaxed); }
     float droppedBlocks() const noexcept { return static_cast<float>(droppedBlocks_.load(std::memory_order_relaxed)); }
@@ -74,7 +83,7 @@ private:
     std::atomic<bool> paused_ {false};
     std::mutex audioResetMutex_;
     std::size_t primeRemaining_ = 0;
-    bool converted_ = false;
+    std::atomic<uint64_t> convertedGeneration_ {0};
     Paths pathsSnapshot() const;
     void setStatus(int status, const std::string& text);
     uint32_t calculateBlockFrames() const noexcept;

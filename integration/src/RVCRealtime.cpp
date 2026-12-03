@@ -460,8 +460,9 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
                                   static_cast<size_t>(nFrames));
     if (mRequestedSlot.load(std::memory_order_acquire) != target ||
         mConfiguredSlot.load(std::memory_order_acquire) != target ||
-        mWorkerGeneration.load(std::memory_order_acquire) != generation ||
-        !mWorker.isCurrentGeneration(generation)) audio = {};
+        mWorkerGeneration.load(std::memory_order_acquire) != generation) audio = {};
+    else if (!mWorker.isCurrentGeneration(generation))
+      audio = {0, mWorker.hasConvertedGeneration(generation)};
     std::fill(mWetOutput.begin() + static_cast<ptrdiff_t>(audio.read),
               mWetOutput.begin() + nFrames, 0.0f);
   }
