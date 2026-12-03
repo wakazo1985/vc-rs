@@ -1,0 +1,59 @@
+name: Stage 07 sample-position timeline with controlled missing results (audit only)
+on:
+  push:
+    branches:
+      - audit/stage07-sample-timeline-20261203
+permissions:
+  contents: read
+jobs:
+  timeline-fixture:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Verify exact product and public source
+        shell: powershell
+        run: |
+          git fetch --no-tags --depth=1 origin 3fb35ade653e031a2840434ddaa48929fdcf8870
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $changes = @(git diff --name-only 3fb35ade653e031a2840434ddaa48929fdcf8870 HEAD | Where-Object { $_ -notlike 'audit-only/*' -and $_ -ne '.github/workflows/audit-stage07-sample-timeline.yml' })
+          if ($changes.Count -ne 0) { throw "Product changed: $changes" }
+          git init upstream
+          git -C upstream fetch --depth=1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C upstream checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git init public-rvc
+          git -C public-rvc fetch --depth=1 https://github.com/AutoGavy/Retrieval-based-Voice-Conversion-WebUI.git 9e18532a9c0b286da154276cf1db6dfde3113f40
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C public-rvc checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($f in @('SpscRing.hpp')) {
+            if ((Get-FileHash "audit-only/timeline/$f").Hash -ne (Get-FileHash "public-rvc/RVCRealtimeVST/src/$f").Hash) { throw 'Public header differs' }
+          }
+          New-Item -ItemType Directory -Force fault-build, fault-build/RVCRealtime.resources/worker | Out-Null
+          Copy-Item audit-only/timeline/WorkerClient.hpp,audit-only/timeline/WorkerClient.cpp,audit-only/timeline/SpscRing.hpp fault-build
+          Copy-Item upstream/RVCRealtimeVST/src/RvcParameters.hpp,integration/config.h fault-build
+          Copy-Item audit-only/worker_faults.cpp,audit-only/CMakeLists.txt fault-build
+          Copy-Item integration/worker/rvc_worker.py fault-build/RVCRealtime.resources/worker/original_worker.py
+          Copy-Item audit-only/fault_worker.py fault-build/RVCRealtime.resources/worker/rvc_worker.py
+      - name: Compile evaluation bridge
+        shell: powershell
+        working-directory: fault-build
+        run: |
+          cmake -S . -B build -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item build/Release/worker_faults.exe .
+      - name: Verify complete and partial shortages never replay missed audio
+        shell: powershell
+        working-directory: fault-build
+        run: |
+          $python = (Get-Command python).Source
+          & .\worker_faults.exe (Join-Path (Get-Location).Path 'test-data') $python
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
