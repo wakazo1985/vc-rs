@@ -84,6 +84,25 @@ class WinEvent:
             self.handle = None
 
 
+def verify_runtime_backend(torch, config) -> None:
+    """Expose the official backend and reject silent fallback of a CUDA build."""
+    device = torch.device(config.device)
+    cuda_build = torch.version.cuda
+    available = torch.cuda.is_available()
+    print("RVC_BACKEND " + json.dumps({
+        "torch": torch.__version__, "cuda_build": cuda_build,
+        "cuda_available": available, "device": str(device),
+        "half": bool(config.is_half),
+        "cuda_graph": bool(config.cuda_graph),
+    }), flush=True)
+    if cuda_build is not None and (not available or device.type != "cuda"):
+        raise RuntimeError(
+            f"CUDA runtime {cuda_build} cannot use an eligible CUDA device "
+            f"(official RVC selected {device}); check NVIDIA driver and runtime. "
+            "CPU fallback is disabled for the CUDA build."
+        )
+
+
 class RVCStreamEngine:
     def __init__(self, cfg: dict, previous=None):
         self.root = Path(cfg["rvc_root"]).resolve()
@@ -126,6 +145,7 @@ class RVCStreamEngine:
         self.extra_frame = int(round(self.extra_ms / 1000 * self.sample_rate / self.zc) * self.zc)
 
         self.config = previous.config if previous is not None else Config()
+        verify_runtime_backend(torch, self.config)
         # Official realtime_gui.py start_vc passes the selected pitch,
         # formant and index rate into RVC before the stream starts.
         self.rvc = rtrvc.RVC(
