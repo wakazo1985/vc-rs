@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.16)
+project(Stage08WindowsHook LANGUAGES CXX)
+add_executable(hook_events hook_events.cpp)
+target_include_directories(hook_events PRIVATE ../integration/src)
+target_compile_features(hook_events PRIVATE cxx_std_17)
+target_link_libraries(hook_events PRIVATE user32)
