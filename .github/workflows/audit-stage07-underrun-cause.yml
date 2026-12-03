@@ -1,8 +1,8 @@
-name: Stage07 silence cause instrumentation (no package)
+name: Stage07 CUDA fallback prevention and backend regression (no package)
 on:
   push:
     branches:
-      - audit/stage07-underrun-cause-20261203
+      - fix/stage07-cuda-device-20261203
 permissions:
   contents: read
 jobs:
@@ -102,6 +102,41 @@ jobs:
         with:
           python-version: '3.12.10'
           architecture: 'x64'
+      - name: Test backend policy (no CUDA hardware required)
+        shell: powershell
+        run: |
+          @'
+          import importlib.util
+          from types import SimpleNamespace as NS
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location("candidate_worker", Path("integration/worker/rvc_worker.py"))
+          worker = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(worker)
+          class Device:
+              def __init__(self, name):
+                  self.name = name
+                  self.type = name.split(":")[0]
+              def __str__(self):
+                  return self.name
+          def check(build, available, selected, expected):
+              torch = NS(version=NS(cuda=build), __version__="fixture", cuda=NS(is_available=lambda: available), device=Device)
+              cfg = NS(device=selected, is_half=selected.startswith("cuda"), cuda_graph=False)
+              try:
+                  worker.verify_runtime_backend(torch, cfg)
+                  accepted = True
+              except RuntimeError as exc:
+                  assert "CPU fallback is disabled" in str(exc)
+                  accepted = False
+              assert accepted == expected, (build, available, selected, expected)
+              print("BACKEND_POLICY_CASE_PASS", build, available, selected, expected)
+          check(None, False, "cpu", True)
+          check("12.8", True, "cuda:0", True)
+          check("12.8", False, "cpu", False)
+          check("12.8", True, "cpu", False)
+          check("12.8", True, "privateuseone:0", False)
+          print("BACKEND_POLICY_PASS")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Backend policy test failed' }
       - name: Install official CPU requirements
         shell: powershell
         working-directory: RVC-Official
@@ -173,7 +208,7 @@ jobs:
           $continuity = @($output | Where-Object { $_ -match '^AUDIO_CONTINUITY_(PASS|FAIL) ' })
           if ($continuity.Count -ne 1) { throw 'Missing or duplicate audio continuity result' }
           if ($continuity[0] -match '^AUDIO_CONTINUITY_FAIL') {
-            Write-Host '::warning::Paced CPU continuity failed; functional pass is not realtime acceptance.'
+            Write-Host '::warning::Paced CPU continuity failed; known CPU throughput deficit; actual CUDA continuity remains unverified.'
           }
           $logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'RVCRealtime\logs'
           $lines = @(Get-ChildItem -LiteralPath $logDir -Filter '*.process.log' | Get-Content | Where-Object { $_ -match '^LAST_RVC_(START|RELOAD) ' })
