@@ -496,13 +496,8 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   const float gain = static_cast<float>(std::pow(10.0, GetParam(kOutputGain)->Value() / 20.0));
   for (int frame = 0; frame < nFrames; ++frame) {
     const int read = (readPosition + frame) % maxDelay;
-    const float dry = mDryDelay[static_cast<size_t>(read) * 2];
-    // DeepFilterNet3-VST3 bridge.rs process_sample: use aligned dry only
-    // where a matching wet sample is absent, without changing selection.
-    const bool valid = static_cast<size_t>(frame) >= audio.priming &&
-                       static_cast<size_t>(frame) < audio.read;
-    const float wet = valid ? mWetOutput[static_cast<size_t>(frame)] * gain : dry;
-    const sample mono = static_cast<sample>(dry * (1.0f - mix) + wet * mix);
+    const float wet = mWetOutput[static_cast<size_t>(frame)] * gain;
+    const sample mono = static_cast<sample>(mDryDelay[static_cast<size_t>(read) * 2] * (1.0f - mix) + wet * mix);
     for (int channel = 0; channel < nOut; ++channel)
       outputs[channel][frame] = mono;
   }

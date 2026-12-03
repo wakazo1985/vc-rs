@@ -347,7 +347,7 @@ WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const
         return {0, hasConvertedGeneration(generation)};
     }
     if (!isCurrentGeneration(generation)) return {0, hasConvertedGeneration(generation)};
-    if (got > priming)
+    if (priming == 0 && got == count && count != 0)
         convertedGeneration_.store(generation, std::memory_order_release);
     return {got, hasConvertedGeneration(generation), priming};
 }

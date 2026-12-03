@@ -92,7 +92,7 @@ bool testSelection(AEffect* effect,std::size_t startCount)
     if(!pump(0.1875f,0.1875f,"startup-B"))return false;
     if(!wait([&]{return std::filesystem::exists(root/"blocked.pid");}))return false;
     if(!pump(0.25f,0.125f,"converted-A"))return false;
-    if(!pump(0.3125f,0.1875f,"aligned-dry-B-missing"))return false;
+    if(!pump(0.3125f,0.0f,"wet-only-B-missing"))return false;
     std::ofstream(root/"release-infer")<<"release";
     if(!wait([&]{return count()>=3;}))return false;
     std::this_thread::sleep_for(40ms);
@@ -101,7 +101,7 @@ bool testSelection(AEffect* effect,std::size_t startCount)
     if(!pump(0.125f,0.125f,"explicit-original"))return false;
     if(workerLaunchCount()!=startCount+1){std::cerr<<"worker count mismatch\n";return false;}
     effect->setParameter(effect,0,0.f);
-    std::cout<<"VST_TIMELINE_FALLBACK_PASS exact nominal dry delay, stale audio skipped, explicit original direct, one Worker\n";
+    std::cout<<"VST_TIMELINE_WET_ONLY_PASS shortage zero-filled, stale audio skipped, explicit original direct, one Worker\n";
     return true;
 }
 
