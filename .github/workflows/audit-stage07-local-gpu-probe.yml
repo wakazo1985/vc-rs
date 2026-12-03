@@ -35,9 +35,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path probe | Out-Null
           $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-          & $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:probe/GPU-Probe.exe audit-only/GpuProbe.cs
+          $source = (Resolve-Path -LiteralPath 'audit-only\GpuProbe.cs').ProviderPath
+          $outputDir = (Resolve-Path -LiteralPath 'probe').ProviderPath
+          $exe = Join-Path $outputDir 'GPU-Probe.exe'
+          $framework = Split-Path -Parent $csc
+          $forms = Join-Path $framework 'System.Windows.Forms.dll'
+          $drawing = Join-Path $framework 'System.Drawing.dll'
+          foreach ($file in @($source,$csc,$forms,$drawing)) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing compiler input: $file" }
+          }
+          Write-Host "Compiling $source to $exe"
+          $compilerArgs = @('/nologo','/target:winexe','/platform:x64','/codepage:65001',"/reference:$forms","/reference:$drawing","/out:$exe",$source)
+          & $csc @compilerArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $p = Start-Process -FilePath (Resolve-Path probe/GPU-Probe.exe) -ArgumentList '--self-test' -Wait -PassThru
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'GUI executable missing after compilation' }
+          $p = Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw 'GUI launcher self-test failed' }
           Copy-Item audit-only/local_gpu_probe.py,audit-only/inference_budget.py,integration/worker/rvc_worker.py probe/
           if ((Get-FileHash probe/rvc_worker.py).Hash -ne (Get-FileHash integration/worker/rvc_worker.py).Hash) { throw 'Worker mismatch' }
