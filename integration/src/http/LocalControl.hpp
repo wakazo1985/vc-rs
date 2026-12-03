@@ -3,6 +3,7 @@
 #include "httplib.h"
 #include "../HotkeyState.hpp"
 #include "control_page.hpp"
+#include <atomic>
 #include <mutex>
 #include <thread>
 #include <string>
@@ -33,6 +34,9 @@ class LocalControl {
   std::string settingsOutcome="idle";
   int port=-1;
   bool socketOptionsOk=false;
+  std::atomic<bool> listenerExited{false};
+  uint64_t commandId=0, completedId=0;
+  std::string completedResult="idle";
   static bool ParseNumber(const std::string& s,int lo,int hi,int& out) {
     if(s.empty()||s.size()>2)return false;
     int n=0;for(char ch:s){if(ch<'0'||ch>'9')return false;n=n*10+ch-'0';}
@@ -42,6 +46,7 @@ class LocalControl {
     std::lock_guard<std::mutex> lock(mutex);
     if(pending.kind!=ControlCommand::None||applying){res.status=409;res.set_content("busy","text/plain");return;}
     pending=std::move(cmd);result="pending";res.status=202;
+    res.set_header("X-Control-Command-Id",std::to_string(++commandId));
     if(pending.kind==ControlCommand::SaveSettings){++settingsId;settingsOutcome="pending";res.set_content(std::to_string(settingsId),"text/plain");}
     else res.set_content("accepted","text/plain");
   }
@@ -68,6 +73,7 @@ public:
       json+=",\"worker_error\":";json+=(workerError?"true":"false");
       json+=",\"hotkey_active\":";json+=(hotkeyActive?"true":"false");
       json+=",\"hotkey_error\":"+std::to_string(hotkeyError);
+      json+=",\"command_id\":\""+std::to_string(commandId)+"\",\"completed_id\":\""+std::to_string(completedId)+"\",\"completed_result\":\""+completedResult+"\"";
       json+=",\"result\":\""+result+"\"}";res.set_content(json,"application/json");
     });
     server.Post("/select",[this](const auto& req,auto& res){
@@ -105,17 +111,27 @@ public:
     });
     if(server.bind_to_port("127.0.0.1",kControlPort) && socketOptionsOk){
       port=kControlPort;
-      listener=std::thread([this]{server.listen_after_bind();});
+      try {
+        listener=std::thread([this]{
+          try { server.listen_after_bind(); }
+          catch (...) { server.stop(); }
+          listenerExited.store(true);
+        });
+      } catch (...) {
+        server.stop();listenerExited.store(true);
+      }
     }else{
       server.stop();
     }
   }
   ~LocalControl(){server.stop();if(listener.joinable())listener.join();}
-  std::string URL()const{return port>0?"http://127.0.0.1:"+std::to_string(port)+"/control.html":"Control unavailable: 127.0.0.1:"+std::to_string(kControlPort)+" (bind failed)";}
-  int Port()const{return port;}
+  int Port()const{return listenerExited.load()?-1:port;}
+  std::string URL()const{return Port()>0?"http://127.0.0.1:"+std::to_string(port)+"/control.html":
+    "Control unavailable: 127.0.0.1:"+std::to_string(kControlPort)+(listenerExited.load()?" (listener stopped)":" (bind failed)");}
   ControlCommand Take(){
     std::lock_guard<std::mutex> lock(mutex);
-    auto c=pending;pending={};applying=c.kind!=ControlCommand::None;return c;
+    if(applying)return {};
+    auto c=std::move(pending);pending={};applying=c.kind!=ControlCommand::None;return c;
   }
   void Publish(int slot,bool held,const HotkeyMapping& mapping,const char* outcome,
                int audible=-1,bool transitioning=false,bool failed=false,
@@ -123,7 +139,7 @@ public:
     std::lock_guard<std::mutex> lock(mutex);
     selected=slot;echo=held;keys=mapping;outputSlot=audible;switching=transitioning;workerError=failed;
     hotkeyActive=keyActive;hotkeyError=keyError;
-    if(outcome){result=outcome;applying=false;
+    if(outcome&&applying){result=outcome;completedId=commandId;completedResult=result;applying=false;
       if(result=="settings_saved"||result=="settings_failed")settingsOutcome=result;
     }
   }

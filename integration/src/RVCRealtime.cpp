@@ -693,6 +693,11 @@ void RVCRealtime::OnIdle()
 void RVCRealtime::OnUIOpen()
 {
   Plugin::OnUIOpen(); // pushes current param values to the UI controls
+  // Retry only on explicit editor reopen; preserve the fixed port.
+  if (mLocalControl && mLocalControl->Port() <= 0) {
+    mLocalControl.reset();
+    mControlStarted = false;
+  }
   UpdateFileLabels();
 }
 
