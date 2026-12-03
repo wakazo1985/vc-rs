@@ -1,4 +1,4 @@
-name: Stage 07 exact public RVC latency recovery tests (audit only)
+name: Stage 07 integrated public age policy evaluation (audit only)
 on:
   push:
     branches:
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  public-recovery:
+  age-policy:
     runs-on: windows-2022
     timeout-minutes: 10
     steps:
@@ -15,33 +15,45 @@ jobs:
         with:
           python-version: '3.12.10'
           architecture: x64
-      - name: Check unchanged product
+      - name: Verify exact product and public source
         shell: powershell
         run: |
           git fetch --no-tags --depth=1 origin 75546a0cd6e53f2f888d133bbb1530c0c0638ff4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $changes = @(git diff --name-only 75546a0cd6e53f2f888d133bbb1530c0c0638ff4 HEAD)
-          if ($changes.Count -ne 1 -or $changes[0] -ne '.github/workflows/audit-stage07-public-latency.yml') { throw "Unexpected change: $changes" }
-      - name: Fetch original public patch without modification
-        shell: powershell
-        run: |
+          $changes = @(git diff --name-only 75546a0cd6e53f2f888d133bbb1530c0c0638ff4 HEAD | Where-Object { $_ -notlike 'audit-only/*' -and $_ -ne '.github/workflows/audit-stage07-public-latency.yml' })
+          if ($changes.Count -ne 0) { throw "Product changed: $changes" }
+          git init upstream
+          git -C upstream fetch --depth=1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C upstream checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git init public-rvc
           git -C public-rvc fetch --depth=1 https://github.com/AutoGavy/Retrieval-based-Voice-Conversion-WebUI.git 9e18532a9c0b286da154276cf1db6dfde3113f40
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C public-rvc checkout --detach FETCH_HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $head = git -C public-rvc rev-parse HEAD
-          if ($head -ne '9e18532a9c0b286da154276cf1db6dfde3113f40') { throw 'Wrong public revision' }
-          Get-Content public-rvc/RVCRealtimeVST/LICENSE.txt
-          Get-Content public-rvc/RVCRealtimeVST/src/RealtimePolicy.hpp
-      - name: Compile and run unmodified public recovery tests
+          foreach ($f in @('SpscRing.hpp','RealtimePolicy.hpp')) {
+            if ((Get-FileHash "audit-only/candidate/$f").Hash -ne (Get-FileHash "public-rvc/RVCRealtimeVST/src/$f").Hash) { throw 'Public header differs' }
+          }
+          New-Item -ItemType Directory -Force fault-build, fault-build/RVCRealtime.resources/worker | Out-Null
+          Copy-Item audit-only/candidate/*.hpp,audit-only/candidate/*.cpp fault-build
+          Copy-Item upstream/RVCRealtimeVST/src/RvcParameters.hpp,integration/config.h fault-build
+          Copy-Item audit-only/worker_faults.cpp,audit-only/CMakeLists.txt fault-build
+          Copy-Item integration/worker/rvc_worker.py fault-build/RVCRealtime.resources/worker/original_worker.py
+          Copy-Item audit-only/fault_worker.py fault-build/RVCRealtime.resources/worker/rvc_worker.py
+      - name: Compile evaluation bridge
         shell: powershell
+        working-directory: fault-build
         run: |
-          cmake -S public-rvc/RVCRealtimeVST/tests -B public-build -A x64
+          cmake -S . -B build -A x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build public-build --config Release --parallel
+          cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir public-build -C Release -V --output-on-failure
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C public-rvc diff --exit-code
+          Copy-Item build/Release/worker_faults.exe .
+      - name: Test exact public 300ms age budget on current bridge
+        shell: powershell
+        working-directory: fault-build
+        run: |
+          $python = (Get-Command python).Source
+          & .\worker_faults.exe (Join-Path (Get-Location).Path 'test-data') $python
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
