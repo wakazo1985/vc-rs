@@ -107,7 +107,7 @@ bool testDetector()
 }
 
 // Test-only: slow host pumping permits CPU functional checks without claiming realtime throughput.
-bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=false)
+bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=false,bool underrunAudit=false)
 {
     using namespace std::chrono_literals;
     constexpr VstInt32 frames = 6240;
@@ -190,9 +190,20 @@ bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=fals
         // the established conversion phase across this test action.
         bool converted = slot != 0 && slot == prior;
         Metrics last{};
+        int observed=0;
+        int nongood=0;
+        double minCallbackGapMs=1e9;
+        double maxCallbackGapMs=0.0;
+        auto previousCallback=std::chrono::steady_clock::time_point{};
         const auto deadline = begin + 120s;
-        while (std::chrono::steady_clock::now() < deadline && valid < 3) {
+        while (std::chrono::steady_clock::now() < deadline && ((underrunAudit && slot!=0) ? observed<20 : valid<3)) {
             dispatchMessages();
+            const auto callbackAt=std::chrono::steady_clock::now();
+            if(previousCallback!=std::chrono::steady_clock::time_point{}) {
+                const auto gap=std::chrono::duration<double,std::milli>(callbackAt-previousCallback).count();
+                minCallbackGapMs=std::min(minCallbackGapMs,gap); maxCallbackGapMs=std::max(maxCallbackGapMs,gap);
+            }
+            previousCallback=callbackAt;
             last = pump();
             if (!last.finite || last.stereoError > 1e-6) fail("nonfinite or stereo mismatch");
             const bool dry = validDry(last);
@@ -210,13 +221,18 @@ bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=fals
                 if (!converted) fail("silent block during switch");
                 else ++steadySilentBlocks;
             }
-            valid = good ? valid + 1 : 0;
+            if(underrunAudit && slot!=0 && converted) { ++observed; if(!good) ++nongood; }
+            valid = (underrunAudit && slot!=0) ? valid+(good?1:0) : (good ? valid+1 : 0);
             // CPU functional checks; these deliberately paced intervals are NOT realtime latency.
-            const auto waitUntil = std::chrono::steady_clock::now() + 500ms;
+            const auto waitUntil = underrunAudit ? callbackAt+130ms : std::chrono::steady_clock::now()+500ms;
             while (std::chrono::steady_clock::now() < waitUntil) {
-                dispatchMessages(); std::this_thread::sleep_for(10ms);
+                dispatchMessages();
+                if(underrunAudit) {
+                    if(waitUntil-std::chrono::steady_clock::now()>20ms) std::this_thread::sleep_for(1ms);
+                    else std::this_thread::yield();
+                } else std::this_thread::sleep_for(10ms);
             }
-            if(good || (slot!=0 && !dry && last.rms<=kTestTolerance)){
+            if(!underrunAudit && (good || (slot!=0 && !dry && last.rms<=kTestTolerance))){
                 // HTTP publication is on the idle thread. The previous audio
                 // block's output source must agree with the requested slot.
                 httplib::Client client("127.0.0.1",18765);
@@ -239,12 +255,14 @@ bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=fals
                   << " rms=" << last.rms << " dry_error=" << last.dryError
                   << " stereo_error=" << last.stereoError << " worker_launches=" << launches
                   << " expected=" << expectedLaunches << " dry_blocks=" << dryBlocks
-                  << " steady_silent_blocks=" << steadySilentBlocks << std::endl;
-        if (valid != 3) fail("no three consecutive valid blocks");
+                  << " steady_silent_blocks=" << steadySilentBlocks
+                  << " audit_observed="<<observed<<" audit_nongood="<<nongood<<" min_callback_gap_ms="<<minCallbackGapMs<<" max_callback_gap_ms="<<maxCallbackGapMs<<std::endl;
+        if (underrunAudit && slot!=0) { if(observed!=20 || valid==0) fail("incomplete real-model audit"); if(nongood!=0) fail("non-wet output during established conversion"); }
+        else if (valid != 3) fail("no three consecutive valid blocks");
         if (launches != expectedLaunches) fail("unexpected worker launch count");
         if (effect->getParameter(effect, engine) < 0.5f) fail("engine off");
         if (slot != 0 && slot != prior && dryBlocks == 0) fail("missing original output during transition");
-        if (!success) break;
+        if (!success && !underrunAudit) break;
         prior = slot;
     }
     // Keep a character selected while disabling the engine. The upstream
@@ -263,7 +281,7 @@ bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=fals
     }
     std::cout << "ENGINE_OFF_BYPASS_PASS selected character, mono original" << std::endl;
     std::cout<<"AUDIO_CONTINUITY_"<<(totalSilent==0?"PASS":"FAIL")
-             <<" steady_silent_blocks="<<totalSilent<<" paced_cpu_only=1"<<std::endl;
+             <<" steady_silent_blocks="<<totalSilent<<" audit_period_ms="<<(underrunAudit?130:500)<<" paced_cpu_only="<<(underrunAudit?0:1)<<std::endl;
     // Functional tests and continuous-audio acceptance are distinct.
     // Strict mode must fail if any non-silent input produced a silent wet block.
     return success && (!strictAudio || totalSilent==0);
@@ -357,8 +375,9 @@ bool testHtmlSettings(AEffect* effect,const char* root,const char* python,bool r
 int main(int argc, char** argv)
 {
     if(argc==2&&std::string(argv[1])=="--self-test")return testDetector()?EXIT_SUCCESS:EXIT_FAILURE;
+    const bool underrunAudit=argc==3&&std::string(argv[2])=="--underrun-audit";
     const bool strictAudio=argc==3&&std::string(argv[2])=="--switch-strict";
-    const bool switchTest=argc==3&&(std::string(argv[2])=="--switch"||strictAudio);
+    const bool switchTest=argc==3&&(std::string(argv[2])=="--switch"||strictAudio||underrunAudit);
     const bool htmlTest = argc == 5 && (std::string(argv[2]) == "--html-settings" || std::string(argv[2]) == "--html-restore");
     if (argc != 2 && !switchTest && !htmlTest) {
         std::cerr << "Usage: rvc-vst2-smoke <plugin.dll>\n";
@@ -417,7 +436,7 @@ int main(int argc, char** argv)
         maxError = std::max(maxError, std::abs(outputRight[index] - mono));
     }
 
-    const bool selectionOk = (!switchTest || testSelection(effect, launchBaseline,strictAudio)) &&
+    const bool selectionOk = (!switchTest || testSelection(effect, launchBaseline,strictAudio,underrunAudit)) &&
         (!htmlTest || (testHtmlSettings(effect,argv[3],argv[4],std::string(argv[2])=="--html-restore") && workerLaunchCount()==launchBaseline));
     const VstInt32 inputsCount = effect->numInputs;
     const VstInt32 outputsCount = effect->numOutputs;
