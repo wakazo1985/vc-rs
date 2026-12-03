@@ -71,8 +71,6 @@ for norm in (False,True):
 # Token windows ignore whitespace and line breaks. Preserve literal values
 # and identifiers; do not normalize different algorithms into the same code.
 rx=re.compile(r'"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z_0-9]*|\d+(?:\.\d+)?|[^\s]')
-def tokens(f):
-    return [] if f[2] is None else [(m.group(),f[2].count("\n",0,m.start())+1) for m in rx.finditer(f[2])]
 # Efficient line numbers for larger files.
 def tokens(f):
     if f[2] is None:return []

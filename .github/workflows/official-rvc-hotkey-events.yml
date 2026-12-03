@@ -1,4 +1,4 @@
-name: Stage 02 hotkey event and last_rvc regression
+name: RVC Windows validation
 on:
   push:
     branches:
@@ -22,6 +22,14 @@ jobs:
           if ($header -ne '91b7beec7969c4789085d789aee4d513e2f715b7' -or $license -ne '3e5ed359a2bb16f52c383745c25f14bb7a81c9e4') { throw 'HTTP source hash mismatch' }
           Copy-Item httplib-original/httplib.h integration/src/http/
           Copy-Item httplib-original/LICENSE integration/src/http/httplib-LICENSE
+          $echoHashes = @{
+            'Delay.cpp' = '6dc83f93f5ede2442b5e017efd0ea4fa29c04118'
+            'Delay.h' = '930c2814174cf3a8edc5666c9e956816043b5878'
+            'LICENSE' = '49f093e8031e4a2521cd84eb59f0d3f99b545c46'
+          }
+          foreach ($name in $echoHashes.Keys) {
+            if ((git hash-object "integration/src/echo/$name") -ne $echoHashes[$name]) { throw "Original echo mismatch: $name" }
+          }
       - name: Test key state, echo and actual loopback HTTP
         env:
           CL: /utf-8
@@ -40,7 +48,11 @@ jobs:
           git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
           Set-Location RVC-Official
           git checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((git rev-parse HEAD) -ne '81eed5e8f68b6bed1789f682fe78cdd324495afc') { throw 'Wrong official revision' }
           git submodule update --init --recursive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (@(git submodule status --recursive | Where-Object { $_ -match '^[-+U]' }).Count -ne 0) { throw 'Submodule revision mismatch' }
       - name: Apply candidate
         shell: powershell
         run: |
@@ -65,6 +77,12 @@ jobs:
             $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
             if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
           }
+          $added = @('src/HotkeyState.hpp','src/echo/Delay.cpp','src/echo/Delay.h','src/echo/LICENSE','src/echo/SOURCE.md','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
+          foreach ($relative in $added) {
+            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
+            $file = Join-Path 'RVCRealtimeVST' $relative
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Added source differs: $file" }
+          }
       - name: Windows VST build and format tests
         env:
           CL: /utf-8
@@ -73,24 +91,37 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File .\RVCRealtimeVST\scripts\test-all.ps1 -SkipWorker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify compiled audio detector
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          & .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Audio detector self-test failed' }
       - name: Set up official Python version
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.12.10'
           architecture: 'x64'
       - name: Install official CPU requirements
         shell: powershell
         working-directory: RVC-Official
         run: |
-          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install --upgrade pip wheel "setuptools<81"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install -r requirments_cpu_py312.txt
-          python -c "import torch; print('torch:', torch.__version__); print('cuda:', torch.version.cuda); print('cuda available:', torch.cuda.is_available())"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import torch,torchaudio; assert torch.__version__=='2.4.1+cpu'; assert torchaudio.__version__=='2.4.1+cpu'; print('torch:',torch.__version__,'cuda:',torch.version.cuda)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Download public original inference assets
         shell: powershell
         working-directory: RVC-Official
         run: |
           hf download lj1995/VoiceConversionWebUI --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --include "hubert_base/*" --local-dir assets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --local-dir assets/rmvpe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           hf download ttttdiva/rvc_okiba models/D/D.pth models/D/D.index --revision 43c1ecb --local-dir .model-downloads/D
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           hf download VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2 "roo-NH(WinnieThePooh).zip" --revision 0141f41 --local-dir .model-downloads/Roo
@@ -135,8 +166,15 @@ jobs:
             $ini += "IndexPath$($slot+1)=$($models[$slot].IndexFile)"
           }
           Set-Content -LiteralPath (Join-Path $dir 'settings.ini') -Value $ini -Encoding Ascii
-          & .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe (Join-Path $root 'RVCRealtimeVST\dist\RVC Realtime.dll') --switch
-          if ($LASTEXITCODE -ne 0) { throw 'Plugin selection test failed' }
+          $output = @(& .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe (Join-Path $root 'RVCRealtimeVST\dist\RVC Realtime.dll') --switch)
+          $code = $LASTEXITCODE
+          $output | Write-Host
+          if ($code -ne 0) { throw 'Plugin selection functional test failed' }
+          $continuity = @($output | Where-Object { $_ -match '^AUDIO_CONTINUITY_(PASS|FAIL) ' })
+          if ($continuity.Count -ne 1) { throw 'Missing or duplicate audio continuity result' }
+          if ($continuity[0] -match '^AUDIO_CONTINUITY_FAIL') {
+            Write-Host '::warning::Paced CPU continuity failed; functional pass is not realtime acceptance.'
+          }
           $logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'RVCRealtime\logs'
           $lines = @(Get-ChildItem -LiteralPath $logDir -Filter '*.process.log' | Get-Content | Where-Object { $_ -match '^LAST_RVC_(START|RELOAD) ' })
           $records = @($lines | ForEach-Object { ($_ -replace '^LAST_RVC_(START|RELOAD) ', '') | ConvertFrom-Json })
@@ -156,7 +194,7 @@ jobs:
       - name: Verify original inference and prewarm AST
         shell: powershell
         run: |
-          python integration/tests/audit_last_rvc.py RVC-Official
+          python -O integration/tests/audit_last_rvc.py RVC-Official
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Audit official source
         if: ${{ always() && steps.official-source.outcome == 'success' }}
@@ -174,6 +212,12 @@ jobs:
             $relative = $file.Substring('RVCRealtimeVST/'.Length)
             $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
             if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
+          }
+          $added = @('src/HotkeyState.hpp','src/echo/Delay.cpp','src/echo/Delay.h','src/echo/LICENSE','src/echo/SOURCE.md','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
+          foreach ($relative in $added) {
+            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
+            $file = Join-Path 'RVCRealtimeVST' $relative
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Added source differs: $file" }
           }
       - name: Locate official worker logs
         if: always()
