@@ -175,6 +175,21 @@ class RVCStreamEngine:
         if hasattr(self.rvc, "cache_pitchf"):
             self.rvc.cache_pitchf.zero_()
 
+    # Public MIT RVC recovery patch: AutoGavy/RVC 9e18532, lines 166-178.
+    def reset_stream(self) -> None:
+        """Forget discontinuous history in place, preserving CUDA graph buffers."""
+        self.input_wav.zero_()
+        self.input_wav_res.zero_()
+        self.rms_buffer.fill(0.0)
+        self.sola_buffer.zero_()
+        if hasattr(self.rvc, "cache_pitch"):
+            self.rvc.cache_pitch.zero_()
+        if hasattr(self.rvc, "cache_pitchf"):
+            self.rvc.cache_pitchf.zero_()
+        self.last_pitch = None
+        self.last_formant = None
+        self.last_index_rate = None
+
     def process(self, audio, pitch: float, formant: float, index_rate: float,
                 rms_mix: float, threshold: float, f0_method: int):
         np = self.np
@@ -300,22 +315,41 @@ def run(args: argparse.Namespace) -> int:
                 write_status(shared, STATUS_LOADING, "Switching RVC model")
                 with open(args.config + ".reload", "r", encoding="utf-8") as handle:
                     next_cfg = json.load(handle)
-                # Same construction pattern as official realtime_gui.py start_vc.
-                engine.torch.cuda.empty_cache()
-                replacement = RVCStreamEngine(next_cfg, previous=engine)
-                if replacement.rvc.model is not engine.rvc.model:
-                    raise RuntimeError("HuBERT was not reused")
-                for attr in ("model_rmvpe", "model_fcpe"):
-                    if hasattr(engine.rvc, attr) and getattr(replacement.rvc, attr, None) is not getattr(engine.rvc, attr):
-                        raise RuntimeError(f"{attr} was not reused")
-                reused_net = replacement.rvc.net_g is engine.rvc.net_g
-                if (replacement.rvc.pth_path == engine.rvc.pth_path) != reused_net:
-                    raise RuntimeError("Unexpected synthesizer reuse")
-                engine = replacement
-                del replacement
-                engine.torch.cuda.empty_cache()
-                engine.prewarm()
-                print("LAST_RVC_RELOAD " + json.dumps({"pid": os.getpid(), "model": next_cfg["model_path"], "index": next_cfg["index_path"], "hubert_reused": True, "net_reused": reused_net}, ensure_ascii=True), flush=True)
+                # Official last_rvc reuses net_g when the PTH path matches.
+                # Keep the existing stream only when BOTH paths and all stream
+                # configuration match; reset history using the public patch.
+                stream_reused = (
+                    engine.root == Path(next_cfg["rvc_root"]).resolve()
+                    and engine.rvc.pth_path == str(Path(next_cfg["model_path"]).resolve())
+                    and engine.rvc.index_path == (str(Path(next_cfg["index_path"]).resolve()) if next_cfg.get("index_path") else "")
+                    and engine.sample_rate == int(next_cfg["sample_rate"])
+                    and engine.block_ms == float(next_cfg["block_ms"])
+                    and engine.crossfade_ms == float(next_cfg["crossfade_ms"])
+                    and engine.extra_ms == float(next_cfg["extra_ms"])
+                )
+                index_reused = False
+                if stream_reused:
+                    prior_index = getattr(engine.rvc, "index", None)
+                    engine.reset_stream()
+                    reused_net = True
+                    index_reused = prior_index is not None and prior_index is getattr(engine.rvc, "index", None)
+                else:
+                    # Same construction pattern as official realtime_gui.py start_vc.
+                    engine.torch.cuda.empty_cache()
+                    replacement = RVCStreamEngine(next_cfg, previous=engine)
+                    if replacement.rvc.model is not engine.rvc.model:
+                        raise RuntimeError("HuBERT was not reused")
+                    for attr in ("model_rmvpe", "model_fcpe"):
+                        if hasattr(engine.rvc, attr) and getattr(replacement.rvc, attr, None) is not getattr(engine.rvc, attr):
+                            raise RuntimeError(f"{attr} was not reused")
+                    reused_net = replacement.rvc.net_g is engine.rvc.net_g
+                    if (replacement.rvc.pth_path == engine.rvc.pth_path) != reused_net:
+                        raise RuntimeError("Unexpected synthesizer reuse")
+                    engine = replacement
+                    del replacement
+                    engine.torch.cuda.empty_cache()
+                    engine.prewarm()
+                print("LAST_RVC_RELOAD " + json.dumps({"pid": os.getpid(), "model": next_cfg["model_path"], "index": next_cfg["index_path"], "hubert_reused": True, "net_reused": reused_net, "stream_reused": stream_reused, "index_reused": index_reused}, ensure_ascii=True), flush=True)
                 write_value(shared, 16, "I", sequence)
                 last_sequence = sequence
                 write_status(shared, STATUS_READY, f"Ready (actual CF {engine.effective_crossfade_ms:.0f} ms)")

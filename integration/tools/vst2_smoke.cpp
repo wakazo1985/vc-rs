@@ -120,7 +120,7 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         std::abs(effect->getParameter(effect,16)-expected[6]) > 1e-5f ||
         std::abs(effect->getParameter(effect,19)-expected[9]) > 1e-5f) return false;
     effect->setParameter(effect,13,expected[3]);
-    const int sequence[] = {1,1,2,2,3,3,4,4,0,4,1,0};
+    const int sequence[] = {1,1,2,2,0,2,3,3,4,4,0,4,1,0};
     bool success = true;
     int prior = 0;
     std::size_t expectedLaunches = 0;
