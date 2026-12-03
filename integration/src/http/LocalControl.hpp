@@ -37,6 +37,7 @@ class LocalControl {
   std::atomic<bool> listenerExited{false};
   uint64_t commandId=0, completedId=0;
   std::string completedResult="idle";
+  std::string auditAudio;
   static bool ParseNumber(const std::string& s,int lo,int hi,int& out) {
     if(s.empty()||s.size()>2)return false;
     int n=0;for(char ch:s){if(ch<'0'||ch>'9')return false;n=n*10+ch-'0';}
@@ -74,6 +75,7 @@ public:
       json+=",\"hotkey_active\":";json+=(hotkeyActive?"true":"false");
       json+=",\"hotkey_error\":"+std::to_string(hotkeyError);
       json+=",\"command_id\":\""+std::to_string(commandId)+"\",\"completed_id\":\""+std::to_string(completedId)+"\",\"completed_result\":\""+completedResult+"\"";
+      json+=",\"audit_audio\":\""+auditAudio+"\"";
       json+=",\"result\":\""+result+"\"}";res.set_content(json,"application/json");
     });
     server.Post("/select",[this](const auto& req,auto& res){
@@ -135,10 +137,10 @@ public:
   }
   void Publish(int slot,bool held,const HotkeyMapping& mapping,const char* outcome,
                int audible=-1,bool transitioning=false,bool failed=false,
-               bool keyActive=false,uint32_t keyError=0){
+               bool keyActive=false,uint32_t keyError=0,std::string audioAudit={}){
     std::lock_guard<std::mutex> lock(mutex);
     selected=slot;echo=held;keys=mapping;outputSlot=audible;switching=transitioning;workerError=failed;
-    hotkeyActive=keyActive;hotkeyError=keyError;
+    hotkeyActive=keyActive;hotkeyError=keyError;auditAudio=std::move(audioAudit);
     if(outcome&&applying){result=outcome;completedId=commandId;completedResult=result;applying=false;
       if(result=="settings_saved"||result=="settings_failed")settingsOutcome=result;
     }

@@ -318,22 +318,49 @@ void WorkerClient::resetAudio(uint64_t generation, uint64_t configVersion)
 WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const float* input, float* output, std::size_t count) noexcept
 {
     std::unique_lock<std::mutex> lock(audioResetMutex_, std::try_to_lock);
-    if (!lock || !isCurrentGeneration(generation)) return {0, hasConvertedGeneration(generation)};
+    uint64_t queued=0,inputQueued=0;
+    const auto trace=[&](uint64_t reason,size_t got,size_t prime) noexcept -> AudioResult {
+        const auto started=auditStart_.load(std::memory_order_acquire);
+        const auto now=GetTickCount64();
+        auditReason_.store(reason);auditGot_.store(got);auditPrime_.store(prime);
+        auditOut_.store(queued);auditIn_.store(inputQueued);
+        auditInFlight_.store(started?1+now-started:0);
+        auditLastCompleted_.store(auditCompleted_.load());
+        auditLastRoundTrip_.store(auditRoundTrip_.load());
+        auditInfer_.store(inferMs_.load());
+        auditGeneration_.store(generation);auditDrops_.store(droppedBlocks_.load());
+        return {got,hasConvertedGeneration(generation)};
+    };
+    if (!lock) return trace(1,0,0);
+    queued=outputRing_.readable();inputQueued=inputRing_.readable();
+    if (!isCurrentGeneration(generation)) return trace(audioOverflow_.load()?2:3,0,0);
     // AutoGavy/RVC 9e18532: reject discontinuous input and invalidate
     // queued audio after overflow. Existing resetAudio/reloadModel owns
     // both ring resets and the Python stream reset (no new IPC command).
     if (inputRing_.writable() < count || inputRing_.push(input, count) != count) {
         audioOverflow_.store(true, std::memory_order_release);
         droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
-        return {0, hasConvertedGeneration(generation)};
+        return trace(4,0,0);
     }
     const size_t got = outputRing_.pop(output, count);
     const size_t priming = std::min(primeRemaining_, got);
     primeRemaining_ -= priming;
-    if (!isCurrentGeneration(generation)) return {0, hasConvertedGeneration(generation)};
+    if (!isCurrentGeneration(generation)) return trace(5,0,priming);
     if (priming == 0 && got == count && count != 0)
         convertedGeneration_.store(generation, std::memory_order_release);
-    return {got, hasConvertedGeneration(generation)};
+    return trace(priming?6:got<count?7:8,got,priming);
+}
+std::string WorkerClient::auditAudio() const
+{
+    return "reason="+std::to_string(auditReason_.load())+
+      " got="+std::to_string(auditGot_.load())+" prime="+std::to_string(auditPrime_.load())+
+      " queued="+std::to_string(auditOut_.load())+" input="+std::to_string(auditIn_.load())+
+      " inflight_ms_plus1="+std::to_string(auditInFlight_.load())+
+      " completed="+std::to_string(auditLastCompleted_.load())+
+      " last_roundtrip_ms="+std::to_string(auditLastRoundTrip_.load())+
+      " last_infer_ms="+std::to_string(auditInfer_.load())+
+      " generation="+std::to_string(auditGeneration_.load())+
+      " dropped="+std::to_string(auditDrops_.load());
 }
 
 std::size_t WorkerClient::pushInput(const float* const samples, const std::size_t count) noexcept
@@ -649,6 +676,9 @@ bool WorkerClient::processOneBlock()
     writeAt<float>(ipc_->view, 48, parameters_[kParamThreshold].load(std::memory_order_relaxed));
     writeAt<uint32_t>(ipc_->view, 64, static_cast<uint32_t>(std::round(parameters_[kParamF0Method].load(std::memory_order_relaxed))));
     std::memcpy(static_cast<unsigned char*>(ipc_->view) + kInputOffset, requestBuffer_.data(), frames * sizeof(float));
+    const auto auditBegin=GetTickCount64();
+    auditStart_.store(auditBegin,std::memory_order_release);
+    struct AuditFinish {std::atomic<uint64_t>& start; ~AuditFinish(){start.store(0,std::memory_order_release);}} auditFinish{auditStart_};
     // Microsoft Using Event Objects: check SetEvent and report GetLastError.
     if (!SetEvent(ipc_->requestEvent)) {
         setStatus(kStatusError, "SetEvent failed (Windows error " + std::to_string(GetLastError()) + ")");
@@ -677,6 +707,7 @@ bool WorkerClient::processOneBlock()
 
     if (!isCurrentGeneration(generation)) return true; // discard superseded output
     inferMs_.store(readAt<float>(ipc_->view, 56), std::memory_order_relaxed);
+    auditRoundTrip_.store(GetTickCount64()-auditBegin);auditCompleted_.fetch_add(1);
     std::memcpy(responseBuffer_.data(), static_cast<unsigned char*>(ipc_->view) + kOutputOffset, frames * sizeof(float));
     // Reject the entire block on overflow; do not publish a partial
     // discontinuous result or continue serving the stale queue.

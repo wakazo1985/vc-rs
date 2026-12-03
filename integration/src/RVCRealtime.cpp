@@ -543,6 +543,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
               mWetOutput.begin() + nFrames, 0.0f);
   }
 
+  mAuditRead.store(audio.read);mAuditConverted.store(audio.converted);
   // Maintain the upstream dry delay continuously for intentional Mix changes.
   const int maxDelay = static_cast<int>(mDryDelay.size() / 2);
   const int delay = std::clamp(mTargetDelayFrames.load(std::memory_order_relaxed), 0, maxDelay - 1);
@@ -702,7 +703,9 @@ void RVCRealtime::ServiceLocalControl()
   mLocalControl->Publish(selected, mHotkeyCapture.EchoHeld(), mHotkeys, result,
                          audible, GetParam(kEngine)->Bool() && selected > 0 && audible != selected,
                          mWorker.status() == rvc::kStatusError,
-                         mHotkeyCapture.Active(), mHotkeyCapture.Error());
+                         mHotkeyCapture.Active(), mHotkeyCapture.Error(),
+                         mWorker.auditAudio()+" actual_read="+std::to_string(mAuditRead.load())+
+                         " converted="+std::to_string(mAuditConverted.load()));
 }
 
 // One persistent Python process; reuse the official last_rvc constructor

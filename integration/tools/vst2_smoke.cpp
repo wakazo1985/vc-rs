@@ -216,12 +216,16 @@ bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=fals
             while (std::chrono::steady_clock::now() < waitUntil) {
                 dispatchMessages(); std::this_thread::sleep_for(10ms);
             }
-            if(good){
+            if(good || (slot!=0 && !dry && last.rms<=kTestTolerance)){
                 // HTTP publication is on the idle thread. The previous audio
                 // block's output source must agree with the requested slot.
                 httplib::Client client("127.0.0.1",18765);
                 client.set_connection_timeout(1,0);client.set_read_timeout(1,0);
                 const auto state=client.Get("/status");
+                std::cout<<"AUDIO_TRACE slot="<<slot<<" prior="<<prior
+                    <<" rms="<<last.rms<<" good="<<good<<" state="
+                    <<(state?state->body:"HTTP unavailable")<<std::endl;
+                if(!good)continue;
                 const std::string source="\"output_slot\":"+std::to_string(slot);
                 if(!state||state->status!=200||state->body.find(source)==std::string::npos||
                    state->body.find("\"worker_error\":false")==std::string::npos){

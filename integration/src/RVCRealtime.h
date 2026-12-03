@@ -89,6 +89,8 @@ private:
   int mLastEchoSource = -1;
  #endif
   std::atomic<int> mAudibleSlot {-1};
+  std::atomic<uint64_t> mAuditRead{0};
+  std::atomic<bool> mAuditConverted{false};
   void LoadHotkeyMapping();
   voicebank::HotkeyMapping mHotkeys = voicebank::kDefaultHotkeys;
   voicebank::HotkeyCapture mHotkeyCapture;

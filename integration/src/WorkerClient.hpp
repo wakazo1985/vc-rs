@@ -59,6 +59,7 @@ public:
     uint32_t blockFrames() const noexcept { return blockFrames_.load(std::memory_order_relaxed); }
     uint32_t latencyFrames() const noexcept { return latencyFrames_.load(std::memory_order_relaxed); }
     std::string statusText() const;
+    std::string auditAudio() const;
 
 private:
     struct Paths {
@@ -84,6 +85,11 @@ private:
     std::mutex audioResetMutex_;
     std::size_t primeRemaining_ = 0;
     std::atomic<uint64_t> convertedGeneration_ {0};
+    // Audit only. No allocation or printing in the audio callback.
+    std::atomic<uint64_t> auditStart_{0},auditCompleted_{0},auditRoundTrip_{0};
+    std::atomic<uint64_t> auditReason_{0},auditGot_{0},auditPrime_{0},auditOut_{0},auditIn_{0};
+    std::atomic<uint64_t> auditInFlight_{0},auditLastCompleted_{0},auditLastRoundTrip_{0},auditGeneration_{0},auditDrops_{0};
+    std::atomic<float> auditInfer_{0};
     Paths pathsSnapshot() const;
     void setStatus(int status, const std::string& text);
     uint32_t calculateBlockFrames() const noexcept;
