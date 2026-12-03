@@ -1,8 +1,8 @@
-name: Stage07 silence cause instrumentation (no package)
+name: Stage07 real-model 130ms underrun audit (no package)
 on:
   push:
     branches:
-      - audit/stage07-underrun-cause-20261203
+      - audit/stage07-real-underrun-20261203
 permissions:
   contents: read
 jobs:
@@ -166,14 +166,14 @@ jobs:
             $ini += "IndexPath$($slot+1)=$($models[$slot].IndexFile)"
           }
           Set-Content -LiteralPath (Join-Path $dir 'settings.ini') -Value $ini -Encoding Ascii
-          $output = @(& .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe (Join-Path $root 'RVCRealtimeVST\dist\RVC Realtime.dll') --switch)
+          $output = @(& .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe (Join-Path $root 'RVCRealtimeVST\dist\RVC Realtime.dll') --underrun-audit)
           $code = $LASTEXITCODE
           $output | Write-Host
           if ($code -ne 0) { throw 'Plugin selection functional test failed' }
           $continuity = @($output | Where-Object { $_ -match '^AUDIO_CONTINUITY_(PASS|FAIL) ' })
           if ($continuity.Count -ne 1) { throw 'Missing or duplicate audio continuity result' }
           if ($continuity[0] -match '^AUDIO_CONTINUITY_FAIL') {
-            Write-Host '::warning::Paced CPU continuity failed; functional pass is not realtime acceptance.'
+            Write-Host '::warning::130ms CPU continuity failed; inspect AUDIO_TRACE for direct cause.'
           }
           $logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'RVCRealtime\logs'
           $lines = @(Get-ChildItem -LiteralPath $logDir -Filter '*.process.log' | Get-Content | Where-Object { $_ -match '^LAST_RVC_(START|RELOAD) ' })
@@ -191,7 +191,9 @@ jobs:
           }
           $lines | Write-Host
           Write-Host 'One Python process, correct model/index sequence, HuBERT reuse verified'
+          if ($continuity[0] -match '^AUDIO_CONTINUITY_FAIL') { throw '130ms audio continuity failed; diagnostic only, no release acceptance' }
       - name: Verify original inference and prewarm AST
+        if: always() && steps.official-source.outcome == 'success'
         shell: powershell
         run: |
           python -O integration/tests/audit_last_rvc.py RVC-Official
