@@ -11,8 +11,8 @@
 using namespace std::chrono_literals;
 namespace fs=std::filesystem;
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
-template<class F> void until(F condition,const char* message){
-    auto deadline=std::chrono::steady_clock::now()+15s; // test deadline only
+template<class F> void until(F condition,const char* message,std::chrono::seconds timeout=15s){
+    auto deadline=std::chrono::steady_clock::now()+timeout; // test deadline only
     while(std::chrono::steady_clock::now()<deadline){
         if(condition())return;
         std::this_thread::sleep_for(20ms);
@@ -44,8 +44,8 @@ void configure(rvc::WorkerClient& worker,const fs::path& root,const char* python
     worker.setPath(rvc::kStatePythonPath,python);
     worker.setSampleRate(48000);
 }
-DWORD ready(rvc::WorkerClient& worker,uint64_t gen,const fs::path& root){
-    until([&]{return worker.isCurrentGeneration(gen)&&readPid(root/"ready.pid")!=0;},"ready generation missing");
+DWORD ready(rvc::WorkerClient& worker,uint64_t gen,const fs::path& root,std::chrono::seconds timeout=15s){
+    until([&]{return worker.isCurrentGeneration(gen)&&readPid(root/"ready.pid")!=0;},"ready generation missing",timeout);
     return readPid(root/"ready.pid");
 }
 void off(rvc::WorkerClient& worker,Process& child){
@@ -56,7 +56,8 @@ int main(int argc,char**argv){
     if(argc<3)return 2;
     try{
         const fs::path base=fs::absolute(argv[1]);const char* python=argv[2];
-        if(argc==4){
+        const std::string mode=argc==4?argv[3]:"--all";
+        if(mode=="--parent-crash"){
             auto root=base/"parent-crash";
             rvc::WorkerClient worker;configure(worker,root,python);
             auto gen=select(worker,root,"ready");worker.setEnabled(true);
@@ -64,6 +65,40 @@ int main(int argc,char**argv){
             std::ofstream(root/"host-ready.pid")<<readPid(root/"ready.pid");
             while(true)std::this_thread::sleep_for(1s);
         }
+        if(mode=="--auto-startup") {
+        {
+            auto root=base/"auto-startup-hang";rvc::WorkerClient worker;configure(worker,root,python);
+            auto gen=select(worker,root,"hang-once");worker.setEnabled(true);
+            until([&]{return readPid(root/"startup.pid")!=0;},"automatic hang injection missing");
+            Process first(readPid(root/"startup.pid"));
+            auto started=std::chrono::steady_clock::now();
+            Process second(ready(worker,gen,root,330s));
+            const auto elapsed=std::chrono::steady_clock::now()-started;
+            require(elapsed>=290s&&elapsed<=330s,"actual startup deadline outside expected window");
+            std::cout<<"STARTUP_TIMEOUT_ELAPSED_MS "<<std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()<<"\n";
+            require(first.exited()&&starts(root).size()==2,"startup automatic recovery failed");
+            off(worker,second);std::cout<<"AUTO_STARTUP_HANG_PASS\n";
+        }
+            return 0;
+        }
+        if(mode=="--auto-reload") {
+        {
+            auto root=base/"auto-reload-hang";rvc::WorkerClient worker;configure(worker,root,python);
+            auto gen=select(worker,root,"ready");worker.setEnabled(true);
+            DWORD pid=ready(worker,gen,root);Process first(pid);
+            const auto started=std::chrono::steady_clock::now();
+            gen=select(worker,root,"hang-reload");
+            until([&]{return readPid(root/"reload.pid")==pid;},"automatic reload injection missing");
+            until([&]{return worker.isCurrentGeneration(gen)&&readPid(root/"ready.pid")!=pid;},"reload automatic recovery failed",330s);
+            const auto elapsed=std::chrono::steady_clock::now()-started;
+            require(elapsed>=300s&&elapsed<=330s,"actual reload deadline outside expected window");
+            std::cout<<"RELOAD_TIMEOUT_ELAPSED_MS "<<std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()<<"\n";
+            Process second(readPid(root/"ready.pid"));require(first.exited()&&starts(root).size()==2,"reload overlapped or restarted repeatedly");
+            off(worker,second);std::cout<<"AUTO_RELOAD_HANG_PASS\n";
+        }
+            return 0;
+        }
+        if(mode!="--all") return 2;
         {
             auto root=base/"startup-hang";rvc::WorkerClient worker;configure(worker,root,python);
             select(worker,root,"hang-start");worker.setEnabled(true);
@@ -107,25 +142,6 @@ int main(int argc,char**argv){
             gen=select(worker,root,"ready");worker.setEnabled(true);
             Process next(ready(worker,gen,root));require(starts(root).size()==2&&child.exited(),"reload recovery failed");off(worker,next);
             std::cout<<"RELOAD_HANG_CANCEL_PASS\n";
-        }
-        {
-            auto root=base/"auto-startup-hang";rvc::WorkerClient worker;configure(worker,root,python);
-            auto gen=select(worker,root,"hang-once");worker.setEnabled(true);
-            until([&]{return readPid(root/"startup.pid")!=0;},"automatic hang injection missing");
-            Process first(readPid(root/"startup.pid"));
-            Process second(ready(worker,gen,root));
-            require(first.exited()&&starts(root).size()==2,"startup automatic recovery failed");
-            off(worker,second);std::cout<<"AUTO_STARTUP_HANG_PASS\n";
-        }
-        {
-            auto root=base/"auto-reload-hang";rvc::WorkerClient worker;configure(worker,root,python);
-            auto gen=select(worker,root,"ready");worker.setEnabled(true);
-            DWORD pid=ready(worker,gen,root);Process first(pid);
-            gen=select(worker,root,"hang-reload");
-            until([&]{return readPid(root/"reload.pid")==pid;},"automatic reload injection missing");
-            until([&]{return worker.isCurrentGeneration(gen)&&readPid(root/"ready.pid")!=pid;},"reload automatic recovery failed");
-            Process second(readPid(root/"ready.pid"));require(first.exited()&&starts(root).size()==2,"reload overlapped or restarted repeatedly");
-            off(worker,second);std::cout<<"AUTO_RELOAD_HANG_PASS\n";
         }
         {
             auto root=base/"persistent-failure";rvc::WorkerClient worker;configure(worker,root,python);
