@@ -1,0 +1,47 @@
+name: Stage 07 exact public RVC latency recovery tests (audit only)
+on:
+  push:
+    branches:
+      - audit/stage07-public-latency-20261203
+permissions:
+  contents: read
+jobs:
+  public-recovery:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Check unchanged product
+        shell: powershell
+        run: |
+          git fetch --no-tags --depth=1 origin 75546a0cd6e53f2f888d133bbb1530c0c0638ff4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $changes = @(git diff --name-only 75546a0cd6e53f2f888d133bbb1530c0c0638ff4 HEAD)
+          if ($changes.Count -ne 1 -or $changes[0] -ne '.github/workflows/audit-stage07-public-latency.yml') { throw "Unexpected change: $changes" }
+      - name: Fetch original public patch without modification
+        shell: powershell
+        run: |
+          git init public-rvc
+          git -C public-rvc fetch --depth=1 https://github.com/AutoGavy/Retrieval-based-Voice-Conversion-WebUI.git 9e18532a9c0b286da154276cf1db6dfde3113f40
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C public-rvc checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $head = git -C public-rvc rev-parse HEAD
+          if ($head -ne '9e18532a9c0b286da154276cf1db6dfde3113f40') { throw 'Wrong public revision' }
+          Get-Content public-rvc/RVCRealtimeVST/LICENSE.txt
+          Get-Content public-rvc/RVCRealtimeVST/src/RealtimePolicy.hpp
+      - name: Compile and run unmodified public recovery tests
+        shell: powershell
+        run: |
+          cmake -S public-rvc/RVCRealtimeVST/tests -B public-build -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build public-build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir public-build -C Release -V --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C public-rvc diff --exit-code
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
