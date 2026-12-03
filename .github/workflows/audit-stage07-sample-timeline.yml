@@ -57,3 +57,109 @@ jobs:
           $python = (Get-Command python).Source
           & .\worker_faults.exe (Join-Path (Get-Location).Path 'test-data') $python
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  vst-timeline-fixture:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check product and retrieve pinned HTTP original
+        shell: powershell
+        run: |
+          git clone https://github.com/yhirose/cpp-httplib.git httplib-original
+          git -C httplib-original checkout --detach 22a57ffeba9f319d529ae8a1380773eaee591678
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $header = git hash-object httplib-original/httplib.h
+          $license = git hash-object httplib-original/LICENSE
+          if ($header -ne '91b7beec7969c4789085d789aee4d513e2f715b7' -or $license -ne '3e5ed359a2bb16f52c383745c25f14bb7a81c9e4') { throw 'HTTP source hash mismatch' }
+          Copy-Item httplib-original/httplib.h integration/src/http/
+          Copy-Item httplib-original/LICENSE integration/src/http/httplib-LICENSE
+      - name: Test key state, echo and actual loopback HTTP
+        env:
+          CL: /utf-8
+        shell: powershell
+        run: |
+          cmake -S integration/tests -B hotkey-test -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build hotkey-test --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir hotkey-test -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retrieve unchanged official source
+        id: official-source
+        shell: powershell
+        run: |
+          git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
+          Set-Location RVC-Official
+          git checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          git submodule update --init --recursive
+      - name: Apply candidate
+        shell: powershell
+        run: |
+          Copy-Item integration/src/RVCRealtime.cpp RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/RVCRealtime.h RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/WorkerClient.cpp RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/WorkerClient.hpp RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/worker/rvc_worker.py RVC-Official/RVCRealtimeVST/worker/
+          Copy-Item integration/src/HotkeyState.hpp RVC-Official/RVCRealtimeVST/src/
+          Copy-Item integration/src/echo RVC-Official/RVCRealtimeVST/src/ -Recurse
+          Copy-Item integration/src/http RVC-Official/RVCRealtimeVST/src/ -Recurse
+          Copy-Item integration/config.h RVC-Official/RVCRealtimeVST/config.h
+          Copy-Item integration/tools/vst2_smoke.cpp RVC-Official/RVCRealtimeVST/tools/
+          Set-Location RVC-Official
+          git diff --exit-code -- infer configs tools/cuda_graph.py RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/SpscRing.hpp
+          if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }
+          $allowed = @('RVCRealtimeVST/config.h','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/tools/vst2_smoke.cpp')
+          $unexpected = @(git diff --name-only | Where-Object { $_ -notin $allowed })
+          if ($unexpected.Count -gt 0) { throw "Unexpected tracked source change: $unexpected" }
+          foreach ($file in $allowed) {
+            $relative = $file.Substring('RVCRealtimeVST/'.Length)
+            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
+          }
+      - name: Install audit-only timeline overlay and host
+        shell: powershell
+        run: |
+          Copy-Item audit-only/timeline/WorkerClient.cpp,audit-only/timeline/WorkerClient.hpp,audit-only/timeline/RVCRealtime.cpp,audit-only/timeline/SpscRing.hpp RVC-Official/RVCRealtimeVST/src/ -Force
+          Copy-Item audit-only/timeline_host.cpp RVC-Official/RVCRealtimeVST/tools/vst2_smoke.cpp -Force
+          foreach ($f in @('WorkerClient.cpp','WorkerClient.hpp','RVCRealtime.cpp','SpscRing.hpp')) {
+            if ((Get-FileHash "audit-only/timeline/$f").Hash -ne (Get-FileHash "RVC-Official/RVCRealtimeVST/src/$f").Hash) { throw 'Timeline overlay mismatch' }
+          }
+      - name: Windows VST build and format tests
+        env:
+          CL: /utf-8
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\RVCRealtimeVST\scripts\test-all.ps1 -SkipWorker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Test complete VST output with exact deterministic IPC fixture
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:GITHUB_WORKSPACE 'timeline-test-data'
+          New-Item -ItemType Directory -Force $root,(Join-Path $root 'infer'),(Join-Path $root 'configs') | Out-Null
+          Set-Content (Join-Path $root 'infer/rtrvc.py') '# fixture only'
+          Set-Content (Join-Path $root 'configs/config.py') '# fixture only'
+          Set-Content (Join-Path $root 'underflow') 'fixture only'
+          Set-Content (Join-Path $root 'fixture.index') 'fixture only'
+          $python = (Get-Command python).Source
+          $ini = @('[Paths]', "RvcRoot=$root", "PythonPath=$python")
+          for ($i=1;$i -le 4;$i++) {
+            $ini += "ModelPath$i=$root\underflow"
+            $ini += "IndexPath$i=$root\fixture.index"
+          }
+          $settings = Join-Path $env:LOCALAPPDATA 'RVCRealtime'
+          New-Item -ItemType Directory -Force $settings | Out-Null
+          Set-Content (Join-Path $settings 'settings.ini') $ini -Encoding Ascii
+          $resources = Join-Path $env:GITHUB_WORKSPACE 'RVC-Official/RVCRealtimeVST/dist/RVCRealtime.resources/worker'
+          New-Item -ItemType Directory -Force $resources | Out-Null
+          Copy-Item integration/worker/rvc_worker.py (Join-Path $resources 'original_worker.py')
+          Copy-Item audit-only/timeline_host_worker.py (Join-Path $resources 'rvc_worker.py') -Force
+          $env:RVC_TIMELINE_ROOT=$root
+          & .\RVC-Official\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe (Join-Path $env:GITHUB_WORKSPACE 'RVC-Official/RVCRealtimeVST/dist/RVC Realtime.dll') --switch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
