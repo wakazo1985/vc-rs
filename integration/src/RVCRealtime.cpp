@@ -433,20 +433,18 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
         outputs[channel][frame] = mono;
     }
   };
-  auto silence = [&]() {
-    for (int channel = 0; channel < nOut; ++channel)
-      std::memset(outputs[channel], 0, static_cast<size_t>(nFrames) * sizeof(sample));
-  };
   const int target = std::clamp(mRequestedSlot.load(std::memory_order_relaxed), 0, kVoiceCount);
 
+  // Restore official RVCRealtime.cpp ProcessBlock's bypass guards.
+  // The existing mono-safe passthrough preserves the required mono output.
   if (nFrames > static_cast<int>(mMonoInput.size())) {
-    if (target == 0) passthrough(); else silence();
+    passthrough();
     return;
   }
 
   const bool requested = GetParam(kEngine)->Bool();
   if (!requested) {
-    if (target == 0) passthrough(); else silence();
+    passthrough();
     return;
   }
 

@@ -177,7 +177,21 @@ bool testSelection(AEffect* effect, std::size_t startCount)
         if (!success) break;
         prior = slot;
     }
+    // Keep a character selected while disabling the engine. The upstream
+    // bypass guard must still emit unmodified mono input, not silence.
+    effect->setParameter(effect, character, 0.5f);
     effect->setParameter(effect, engine, 0.0f);
+    if (effect->getParameter(effect, character) < 0.49f) return false;
+    for (int i = 0; i < 5; ++i) {
+        dispatchMessages();
+        const auto m = pump();
+        if (!m.finite || m.dryError > 1e-6 || m.stereoError > 1e-6) {
+            std::cerr << "ENGINE_OFF_BYPASS_FAIL dry_error=" << m.dryError << std::endl;
+            return false;
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+    std::cout << "ENGINE_OFF_BYPASS_PASS selected character, mono original" << std::endl;
     return success;
 }
 
