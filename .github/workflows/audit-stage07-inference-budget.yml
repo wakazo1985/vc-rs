@@ -1,0 +1,105 @@
+name: Stage 07 exact model inference budget measurement (audit only)
+on:
+  push:
+    branches:
+      - audit/stage07-inference-budget-20261203
+permissions:
+  contents: read
+jobs:
+  inference-budget:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify unchanged product
+        shell: powershell
+        run: |
+          git fetch --no-tags --depth=1 origin 3fb35ade653e031a2840434ddaa48929fdcf8870
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $changed = @(git diff --name-only 3fb35ade653e031a2840434ddaa48929fdcf8870 HEAD | Where-Object { $_ -notlike 'audit-only/*' -and $_ -ne '.github/workflows/audit-stage07-inference-budget.yml' })
+          if ($changed.Count -ne 0) { throw "Product changed: $changed" }
+      - name: Retrieve pinned official source and exact product worker
+        shell: powershell
+        run: |
+          git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C RVC-Official checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item integration/worker/rvc_worker.py RVC-Official/RVCRealtimeVST/worker/rvc_worker.py -Force
+          if ((Get-FileHash integration/worker/rvc_worker.py).Hash -ne (Get-FileHash RVC-Official/RVCRealtimeVST/worker/rvc_worker.py).Hash) { throw 'Worker differs from product' }
+          git -C RVC-Official diff --exit-code -- infer configs tools/cuda_graph.py
+          if ($LASTEXITCODE -ne 0) { throw 'Inference source changed' }
+      - name: Set up official Python version
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+      - name: Install official CPU requirements
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirments_cpu_py312.txt
+          python -c "import torch; print('torch:', torch.__version__); print('cuda:', torch.version.cuda); print('cuda available:', torch.cuda.is_available())"
+      - name: Download public original inference assets
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          hf download lj1995/VoiceConversionWebUI --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --include "hubert_base/*" --local-dir assets
+          hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --local-dir assets/rmvpe
+          hf download ttttdiva/rvc_okiba models/D/D.pth models/D/D.index --revision 43c1ecb --local-dir .model-downloads/D
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          hf download VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2 "roo-NH(WinnieThePooh).zip" --revision 0141f41 --local-dir .model-downloads/Roo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath ".model-downloads/Roo/roo-NH(WinnieThePooh).zip" -DestinationPath ".model-downloads/Roo/unpacked"
+          hf download Rokkonrol/RVC_models "Russell Archey [Explore With Us (EWU)].zip" --repo-type dataset --revision main --local-dir .model-downloads/Russell
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath ".model-downloads/Russell/Russell Archey [Explore With Us (EWU)].zip" -DestinationPath ".model-downloads/Russell/unpacked"
+          hf download rayzox57/Joyca_High_RVC Joyca_High_Voice_v2_600e.zip --revision main --local-dir .model-downloads/Joyca
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath ".model-downloads/Joyca/Joyca_High_Voice_v2_600e.zip" -DestinationPath ".model-downloads/Joyca/unpacked"
+      - name: Verify original models and configure plugin selection test
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Get-Location).Path
+          $python = (Get-Command python).Source
+          $models = @(
+            @{Name='Roo'; Dir='.model-downloads/Roo/unpacked'; Pth='d04640a69cf0d9f868044c7b4f758403c99557b07945f02b4f17f6255fb98015'; Index='94001083790305013917952e089c171f977cf8f7dba1d947669bbadd9462098d'},
+            @{Name='D'; Dir='.model-downloads/D/models/D'; Pth='bc0191b5447a8a1e884198b9465db54fb4da91b07f25a684d43f39688a6c8343'; Index='a7912aa4f47471a3d133425416dcb157541f5b68473644589be7f5207ba12cbd'},
+            @{Name='Russell'; Dir='.model-downloads/Russell/unpacked'; Pth='df8f49d094e57b0abe726d8650de5d865546bce4d893ec59841c51ee0777a08b'; Index='c5949511df6ae940dd1919c0fb2847e2a50aa2e40a64af6f047393ab42720112'},
+            @{Name='Joyca'; Dir='.model-downloads/Joyca/unpacked'; Pth='d0ea3825eeebaef3531a8eb928ab001908ab7147499f818cfac820bd35074d86'; Index='7fec5ee43d97e4688895de25bc265e2d9429770329c2141f203fc82f52bc19ed'}
+          )
+          foreach ($m in $models) {
+            $p = @(Get-ChildItem -LiteralPath $m.Dir -Recurse -File -Filter '*.pth')
+            $i = @(Get-ChildItem -LiteralPath $m.Dir -Recurse -File -Filter '*.index')
+            if ($p.Count -ne 1 -or $i.Count -ne 1) { throw "Unexpected model file count: $($m.Name)" }
+            Get-FileHash -Algorithm SHA256 -LiteralPath $p[0].FullName,$i[0].FullName
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $p[0].FullName).Hash -ne $m.Pth) { throw "PTH mismatch: $($m.Name)" }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $i[0].FullName).Hash -ne $m.Index) { throw "INDEX mismatch: $($m.Name)" }
+            $m.ModelFile = $p[0].FullName
+            $m.IndexFile = $i[0].FullName
+          }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/hubert_base/pytorch_model.bin').Hash -ne 'cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5') { throw 'HuBERT original mismatch' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/rmvpe/rmvpe.pt').Hash -ne '6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193') { throw 'RMVPE original mismatch' }
+          $manifest = @{
+            root = $root
+            worker = (Join-Path $root 'RVCRealtimeVST/worker/rvc_worker.py')
+            output = (Join-Path $env:GITHUB_WORKSPACE 'inference-budget.json')
+            models = @($models | ForEach-Object { @{name=$_.Name; pth=$_.ModelFile; index=$_.IndexFile} })
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $env:GITHUB_WORKSPACE 'budget-manifest.json') -Encoding UTF8
+          python (Join-Path $env:GITHUB_WORKSPACE 'audit-only/inference_budget.py') (Join-Path $env:GITHUB_WORKSPACE 'budget-manifest.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify original inference AST
+        shell: powershell
+        run: |
+          python integration/tests/audit_last_rvc.py RVC-Official
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Stage07-inference-budget
+          path: inference-budget.json
+          if-no-files-found: warn
