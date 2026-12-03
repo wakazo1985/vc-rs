@@ -305,7 +305,11 @@ void WorkerClient::resetAudio(uint64_t generation, uint64_t configVersion)
     inputRing_.resetUnsafe();
     outputRing_.resetUnsafe();
     audioOverflow_.store(false, std::memory_order_release);
-    primeRemaining_ = outputRing_.pushZeros(latencyFrames_.load(std::memory_order_relaxed));
+    // GStreamer queue min-threshold: wait for real data, not synthetic zeros.
+    // Preserve the existing two-block latency target; do not consume the
+    // converted reserve until the complete threshold is present.
+    // https://gstreamer.freedesktop.org/documentation/coreelements/queue.html
+    primeRemaining_ = latencyFrames_.load(std::memory_order_relaxed);
     if (convertedGeneration_.load(std::memory_order_acquire) != generation ||
         readyConfigVersion_.load(std::memory_order_acquire) != configVersion)
         convertedGeneration_.store(0, std::memory_order_release);
@@ -342,13 +346,18 @@ WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const
         droppedBlocks_.fetch_add(1, std::memory_order_relaxed);
         return trace(4,0,0);
     }
+    // One consumer owns the read cursor under audioResetMutex_. The
+    // producer only appends; no fake samples or partial startup reads.
+    queued = outputRing_.readable();
+    if (primeRemaining_ != 0 && queued < std::max(primeRemaining_, count))
+        return trace(6,0,primeRemaining_);
     const size_t got = outputRing_.pop(output, count);
-    const size_t priming = std::min(primeRemaining_, got);
-    primeRemaining_ -= priming;
-    if (!isCurrentGeneration(generation)) return trace(5,0,priming);
-    if (priming == 0 && got == count && count != 0)
+    if (!isCurrentGeneration(generation)) return trace(5,0,primeRemaining_);
+    if (got == count && count != 0) {
+        primeRemaining_ = 0;
         convertedGeneration_.store(generation, std::memory_order_release);
-    return trace(priming?6:got<count?7:8,got,priming);
+    }
+    return trace(got<count?7:8,got,primeRemaining_);
 }
 std::string WorkerClient::auditAudio() const
 {
