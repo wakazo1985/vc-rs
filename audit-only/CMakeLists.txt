@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(worker_faults LANGUAGES CXX)
+add_executable(worker_faults WorkerClient.cpp worker_faults.cpp)
+target_compile_features(worker_faults PRIVATE cxx_std_17)
+target_compile_definitions(worker_faults PRIVATE NOMINMAX UNICODE _UNICODE)
+target_compile_options(worker_faults PRIVATE /utf-8)
