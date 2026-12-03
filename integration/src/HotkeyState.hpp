@@ -56,6 +56,29 @@ public:
 };
 
 #if defined(_WIN32)
+// Microsoft CreateEventW: an existing named object returns ERROR_ALREADY_EXISTS.
+// Keep only the first handle, with lifetime independent of an owning thread.
+// Local namespace covers cooperating instances in the same Windows session.
+class InstanceLease {
+  HANDLE handle_=nullptr;
+  DWORD error_=0;
+public:
+  static constexpr const wchar_t* Name=L"Local\\RVCRealtime.Rvcr.Rvcp.SingleControl";
+  InstanceLease()=default;
+  InstanceLease(const InstanceLease&)=delete;
+  InstanceLease& operator=(const InstanceLease&)=delete;
+  ~InstanceLease(){if(handle_)CloseHandle(handle_);}
+  bool Acquire() noexcept {
+    if(handle_)return true;
+    SetLastError(ERROR_SUCCESS);
+    HANDLE h=CreateEventW(nullptr,TRUE,FALSE,Name);
+    const DWORD error=GetLastError();
+    if(!h){error_=error;return false;}
+    if(error==ERROR_ALREADY_EXISTS){CloseHandle(h);error_=error;return false;}
+    handle_=h;error_=0;return true;
+  }
+  DWORD Error()const noexcept{return error_;}
+};
 // Windows low-level keyboard events run on a dedicated message thread.
 // The callback does not suppress events, log keys, allocate or perform I/O.
 // Raw Input registration is deliberately avoided inside a plugin DLL.

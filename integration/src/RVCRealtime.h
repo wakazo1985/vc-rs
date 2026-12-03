@@ -72,6 +72,7 @@ public:
   int UnserializeState(const IByteChunk& chunk, int startPos) override;
 
 private:
+  bool AcquireControl();
   void PollHotkeys();
   void ServiceLocalControl();
   bool ApplyHtmlSettings(const voicebank::ControlCommand& command);
@@ -113,6 +114,11 @@ private:
 
   static constexpr int kVoiceCount = 4;
   int EditSlot() const noexcept { const int slot = mRequestedSlot.load(std::memory_order_relaxed); return slot > 0 ? slot - 1 : 0; }
+  // Reverse member destruction order: Worker joins before releasing the lease.
+  voicebank::InstanceLease mInstanceLease;
+  std::atomic<bool> mControlOwner{false};
+  bool mOwnerAttempted=false; // idle/editor thread
+  bool mWasStandby=false;
   rvc::WorkerClient mWorker; // official WorkerClient with model reload transport
   std::atomic<int> mConfiguredSlot {0};
   std::atomic<uint64_t> mWorkerGeneration {0};

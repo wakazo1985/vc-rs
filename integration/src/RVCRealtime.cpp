@@ -466,7 +466,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   mOutputSource = -1;
   ProcessVoiceBlock(inputs, outputs, nFrames);
   mAudibleSlot.store(mOutputSource, std::memory_order_release);
-  if (!mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) return;
+  if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) return;
   const auto echoState = mHotkeyCapture.EchoState();
   if (!(echoState & 1u) || NInChansConnected() <= 0) {
     if (mLastEchoState != 0) mHoldEcho->reset();
@@ -508,6 +508,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
         outputs[channel][frame] = mono;
     }
   };
+  if (!mControlOwner.load(std::memory_order_acquire)) { passthrough(); return; }
   const int target = std::clamp(mRequestedSlot.load(std::memory_order_relaxed), 0, kVoiceCount);
 
   // Restore official RVCRealtime.cpp ProcessBlock's bypass guards.
@@ -595,7 +596,7 @@ void RVCRealtime::LoadHotkeyMapping()
 
 bool RVCRealtime::SetHotkeyMapping(const voicebank::HotkeyMapping& keys)
 {
-  if (!voicebank::ValidHotkeys(keys))
+  if (!mControlOwner.load(std::memory_order_acquire) || !voicebank::ValidHotkeys(keys))
     return false;
   const auto path = SettingsFilePath(true);
   const wchar_t* names[] = {L"Original", L"Child", L"Girl", L"LowMale", L"Robot", L"Echo"};
@@ -617,8 +618,36 @@ bool RVCRealtime::SetHotkeyMapping(const voicebank::HotkeyMapping& keys)
   return true;
 }
 
+bool RVCRealtime::AcquireControl()
+{
+  if (mControlOwner.load(std::memory_order_acquire)) return true;
+  if (mOwnerAttempted) return false;
+  mOwnerAttempted=true;
+  if (!mInstanceLease.Acquire()) {
+    mWasStandby=true;
+    mSavePathsPending.store(false,std::memory_order_release);
+    return false;
+  }
+  if (mWasStandby) {
+    // A standby instance must not publish its stale paths or selection.
+    mSavePathsPending.store(false,std::memory_order_release);
+    LoadUserConfiguration();
+    LoadHtmlSettings();
+    LoadHotkeyMapping();
+    SetParameterValue(kCharacter,0.0);
+    mRequestedSlot.store(0,std::memory_order_release);
+    std::string error;
+    GetParam(kEngine)->Set(ValidateConfiguration(error)?1.0:0.0);
+    SyncParametersToWorker();
+    mWasStandby=false;
+  }
+  mControlOwner.store(true,std::memory_order_release);
+  return true;
+}
+
 void RVCRealtime::PollHotkeys()
 {
+  if (!mControlOwner.load(std::memory_order_acquire)) return;
   // One attempt initially, and one on a detected thread exit. Do not
   // repeatedly block the host idle loop if Windows refuses registration.
   if (!mHotkeyCapture.Active() && !mHotkeyStartFailed)
@@ -637,6 +666,7 @@ RVCRealtime::~RVCRealtime()
 
 void RVCRealtime::ServiceLocalControl()
 {
+  if (!mControlOwner.load(std::memory_order_acquire)) return;
   if (!mControlStarted) {
     mControlStarted = true;
     mLocalControl = std::make_unique<voicebank::LocalControl>();
@@ -679,6 +709,7 @@ void RVCRealtime::ServiceLocalControl()
 // when changing PTH/INDEX, and publish an explicit audio generation.
 void RVCRealtime::ServiceWorkerSelection()
 {
+  if (!mControlOwner.load(std::memory_order_acquire)) return;
   if (mConfigurationDirty.exchange(false, std::memory_order_acq_rel)) {
     mWorkerGeneration.store(0, std::memory_order_release);
     mConfiguredSlot.store(0, std::memory_order_release);
@@ -726,18 +757,24 @@ void RVCRealtime::ServiceWorkerSelection()
 
 void RVCRealtime::OnIdle()
 {
-  PollHotkeys();
-  if (mSavePathsPending.exchange(false,std::memory_order_acq_rel) && !SaveUserConfiguration()) {
-    std::lock_guard<std::mutex> lock(mStateMutex);
-    mValidationMessage.Set("Cannot save settings.ini.");
+  const bool owner=AcquireControl();
+  if (owner) {
+    PollHotkeys();
+    if (mSavePathsPending.exchange(false,std::memory_order_acq_rel) && !SaveUserConfiguration()) {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      mValidationMessage.Set("Cannot save settings.ini.");
+    }
+    ServiceLocalControl();
+    ServiceWorkerSelection(); // before the editor-closed early return
+  } else {
+    mSavePathsPending.store(false,std::memory_order_release);
   }
-  ServiceLocalControl();
-  ServiceWorkerSelection(); // before the editor-closed early return
 #if IPLUG_EDITOR
   if (GetUI() == nullptr)
     return;
   if (auto* url = GetUI()->GetControlWithTag(kCtrlControlURL))
-    url->As<ITextControl>()->SetStr(mLocalControl ? mLocalControl->URL().c_str() : "Control unavailable");
+    url->As<ITextControl>()->SetStr(!owner ? "Standby: control owned by another instance" :
+      mLocalControl ? mLocalControl->URL().c_str() : "Control unavailable");
   if (mDisplayedSlot != EditSlot()) {
     mDisplayedSlot = EditSlot();
     UpdateFileLabels();
@@ -748,10 +785,13 @@ void RVCRealtime::OnIdle()
     validationMessage = mValidationMessage.Get();
   }
   if (auto* status = GetUI()->GetControlWithTag(kCtrlStatus))
-    status->As<ITextControl>()->SetStr(validationMessage.empty() ? StatusName(mWorker.status()) : "CONFIG ERROR");
+    status->As<ITextControl>()->SetStr(!owner ? "ORIGINAL ONLY" :
+      validationMessage.empty() ? StatusName(mWorker.status()) : "CONFIG ERROR");
   if (auto* detail = GetUI()->GetControlWithTag(kCtrlStatusDetail)) {
     std::string message = validationMessage.empty() ? mWorker.statusText() : validationMessage;
-    if (!mHotkeyCapture.Active()) message += " / Hotkey error " + std::to_string(mHotkeyCapture.Error());
+    if (!owner) message = "Standby / lease error " + std::to_string(mInstanceLease.Error()) +
+      " / close owner and reopen this editor to retry";
+    else if (!mHotkeyCapture.Active()) message += " / Hotkey error " + std::to_string(mHotkeyCapture.Error());
     detail->As<ITextControl>()->SetStr(message.c_str());
   }
   if (auto* performance = GetUI()->GetControlWithTag(kCtrlPerformance))
@@ -763,6 +803,7 @@ void RVCRealtime::OnUIOpen()
 {
   Plugin::OnUIOpen(); // pushes current param values to the UI controls
   // Retry only on explicit editor reopen; preserve the fixed port.
+  if (!mControlOwner.load(std::memory_order_acquire)) mOwnerAttempted=false;
   if (mLocalControl && mLocalControl->Port() <= 0) {
     mLocalControl.reset();
     mControlStarted = false;
@@ -1040,6 +1081,7 @@ void RVCRealtime::LoadHtmlSettings()
 
 bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
 {
+  if (!mControlOwner.load(std::memory_order_acquire)) return false;
   const auto fail = [this](const char* message) {
     std::lock_guard<std::mutex> lock(mStateMutex);
     mValidationMessage.Set(message);
@@ -1137,6 +1179,7 @@ void RVCRealtime::LoadUserConfiguration()
 
 bool RVCRealtime::SaveUserConfiguration() const
 {
+  if (!mControlOwner.load(std::memory_order_acquire)) return false;
   std::string root, python;
   std::array<std::string, kVoiceCount> models, indices;
   {
