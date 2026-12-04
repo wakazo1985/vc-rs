@@ -1,8 +1,8 @@
-name: Voice HTML and diagnostic VST3 update
+name: Paired audio diagnostic ZIP VST3 update
 on:
   push:
     branches:
-      - build/voice-diagnostics-20261204
+      - build/diagnostic-bundle-20261204
 permissions:
   contents: read
 jobs:
@@ -12,8 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify changes limited to diagnostic UI, counters and tests
         run: |
-          git fetch --no-tags --depth=1 origin 38d6c3ae27f07ea605402f547ad03d294957bd69
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/LocalControl.hpp' ':!integration/src/http/control_page.hpp' ':!integration/tests/local_control_test.cpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/HotkeyState.hpp'
+          git fetch --no-tags --depth=1 origin c42399a7af2013e7fb6aacaccbe90d51f28ecec6
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/LocalControl.hpp' ':!integration/src/http/control_page.hpp' ':!integration/tests/local_control_test.cpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/http/DiagnosticCapture.hpp' ':!integration/src/http/DiagnosticBundle.hpp' ':!integration/src/WorkerClient.hpp' ':!integration/src/WorkerClient.cpp'
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
           python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
           python3 integration/audit/filter_matches.py
@@ -51,7 +51,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build hotkey-test --config Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:RVC_TEST_PYTHON = (Get-Command python).Source
           ctest --test-dir hotkey-test -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify actual exported ZIP and paired WAV samples
+        shell: powershell
+        run: |
+          $code = @'
+          import pathlib,zipfile,struct
+          p=pathlib.Path('hotkey-test/diagnostic-test.zip')
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
+              assert {'input.wav','output.wav','capture.txt','diagnostics.log','settings_start.txt','settings_export.txt','environment.txt','worker_logs.txt'} <= set(z.namelist())
+              for n,expected in [('input.wav',(0.25,-0.5,0.75,0.0)),('output.wav',(0.125,-0.25,0.375,0.0))]:
+                  b=z.read(n)
+                  assert b[:4]==b'RIFF' and b[8:12]==b'WAVE'
+                  assert struct.unpack_from('<HHI',b,20)==(3,1,48000)
+                  assert struct.unpack_from('<I',b,4)[0]==len(b)-8
+                  assert b[48:52]==b'data' and struct.unpack_from('<I',b,52)[0]==16
+                  assert struct.unpack_from('<4f',b,56)==expected
+              assert b'frames=4' in z.read('capture.txt')
+              assert b'p6=130' in z.read('settings_start.txt')
+              assert b'missing_wet_frames=64' in z.read('diagnostics.log')
+          print('DIAGNOSTIC_BUNDLE_ZIP_PASS')
+          '@
+          $code | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retrieve unchanged official source
         shell: powershell
@@ -88,7 +112,7 @@ jobs:
             $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
             if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
           }
-          $added = @('src/HotkeyState.hpp','src/echo/Delay.cpp','src/echo/Delay.h','src/echo/LICENSE','src/echo/SOURCE.md','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
+          $added = @('src/HotkeyState.hpp','src/echo/Delay.cpp','src/echo/Delay.h','src/echo/LICENSE','src/echo/SOURCE.md','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/DiagnosticCapture.hpp','src/http/DiagnosticBundle.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
           foreach ($relative in $added) {
             $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
             $file = Join-Path 'RVCRealtimeVST' $relative
@@ -115,13 +139,13 @@ jobs:
           $bundle = 'RVC-Official/RVCRealtimeVST/dist/RVCRealtime.vst3'
           if (!(Test-Path "$bundle/Contents/x86_64-win/RVCRealtime.vst3" -PathType Leaf)) { throw 'Missing VST3' }
           if ((Get-FileHash "$bundle/Contents/Resources/worker/rvc_worker.py").Hash -ne (Get-FileHash 'integration/worker/rvc_worker.py').Hash) { throw 'Worker mismatch' }
-          Compress-Archive -LiteralPath $bundle -DestinationPath VoiceBank-Diagnostics-VST3-Update.zip
-          $hash = (Get-FileHash VoiceBank-Diagnostics-VST3-Update.zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  VoiceBank-Diagnostics-VST3-Update.zip" | Set-Content VoiceBank-Diagnostics-VST3-Update.zip.sha256 -Encoding ascii
+          Compress-Archive -LiteralPath $bundle -DestinationPath VoiceBank-DiagnosticBundle-VST3-Update.zip
+          $hash = (Get-FileHash VoiceBank-DiagnosticBundle-VST3-Update.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  VoiceBank-DiagnosticBundle-VST3-Update.zip" | Set-Content VoiceBank-DiagnosticBundle-VST3-Update.zip.sha256 -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceBank-Diagnostics-VST3-Update
+          name: VoiceBank-DiagnosticBundle-VST3-Update
           path: |
-            VoiceBank-Diagnostics-VST3-Update.zip
-            VoiceBank-Diagnostics-VST3-Update.zip.sha256
+            VoiceBank-DiagnosticBundle-VST3-Update.zip
+            VoiceBank-DiagnosticBundle-VST3-Update.zip.sha256
           if-no-files-found: error
