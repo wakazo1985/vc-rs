@@ -94,7 +94,8 @@ private:
   std::atomic<bool> mDiagnosticEnabled{true};
   std::atomic<uint64_t> mDiagBlocks{0},mDiagFrames{0},mDiagQuietFrames{0},mDiagMissingFrames{0},mDiagClipSamples{0},mDiagInvalidSamples{0};
   std::atomic<float> mDiagInputPeak{0},mDiagOutputPeak{0};
-  uint64_t mDiagLastTick=0,mDiagSwitchTick=0;
+  uint64_t mDiagLastTick=0,mDiagSwitchTick=0,mDiagLastSettingsTick=0;
+  int mDiagLastConfigured=-1;
   int mDiagLastSelected=-1,mDiagLastAudible=-2,mDiagLastWorker=-999;
   uint64_t mDiagLastEcho=0;
   std::array<uint64_t,12> mDiagLastKeys{};
