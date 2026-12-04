@@ -1,0 +1,141 @@
+"""Drive the installed VST3 through its real browser UI, with paced synthetic audio."""
+import ctypes
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from playwright.sync_api import sync_playwright
+host, package, report_dir = map(lambda s:pathlib.Path(s).resolve(),sys.argv[1:])
+report_dir.mkdir(parents=True,exist_ok=True)
+binary=package/"VST3/RVCRealtime.vst3/Contents/x86_64-win/RVCRealtime.vst3"
+root=package/"RVC"
+origin="http://127.0.0.1:18765"
+report={"binary":str(binary),"host":"SDK VST3 mock host, not Wave Link","audio":"synthetic 48 kHz stereo input; 512 frames paced at nominal 10.67 ms","gpu":"not available on standard hosted runner","steps":[]}
+def step(name, passed, **detail):
+    report["steps"].append({"name":name,"pass":bool(passed),**detail})
+    print(name,"PASS" if passed else "FAIL",detail,flush=True)
+def fetch(path):
+    with urllib.request.urlopen(origin+path,timeout=2) as r:
+        return r.read().decode("utf-8")
+def status():return json.loads(fetch("/status"))
+def wait(fn,seconds=15):
+    deadline=time.monotonic()+seconds
+    last=None
+    while time.monotonic()<deadline:
+        try:
+            last=fn()
+            if last:return last
+        except (OSError,ValueError):pass
+        time.sleep(.15)
+    return None
+def run_host(name):
+    stop=report_dir/(name+".stop")
+    stop.unlink(missing_ok=True)
+    log=report_dir/(name+".log")
+    f=log.open("wb")
+    proc=subprocess.Popen([str(host),str(binary),str(stop)],stdout=f,stderr=subprocess.STDOUT)
+    f.close()
+    ready=wait(lambda: proc.poll() is None and status(),30)
+    if not ready:
+        stop.touch()
+        try:proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:proc.kill()
+        raise RuntimeError("VST3 host not ready: "+log.read_text(errors="replace")[-2000:])
+    return proc,stop,log
+def close_host(state):
+    proc,stop,log=state
+    stop.touch()
+    try:code=proc.wait(timeout=40)
+    except subprocess.TimeoutExpired:
+        proc.kill();proc.wait();code=-1
+    text=log.read_text(errors="replace")
+    summary=next((line for line in reversed(text.splitlines()) if line.startswith("AUDIO_FINAL")),None)
+    step(log.stem+"_audio",code==0 and bool(summary),exit_code=code,summary=summary)
+def key(number,release=False):
+    # Test only these explicitly assigned function keys, on the isolated runner.
+    ctypes.windll.user32.keybd_event(0x70+number-1,0,2 if release else 0,0)
+def press(number):
+    key(number);time.sleep(.15);key(number,True)
+state=None
+try:
+    state=run_host("first")
+    initial=status()
+    step("startup_original",initial["selected"]==0 and initial["output_slot"]==0,status=initial)
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(headless=True)
+        page=browser.new_page()
+        page.on("pageerror",lambda err:print("BROWSER_JS_ERROR",str(err),flush=True))
+        page.goto(origin+"/control.html")
+        page.locator("#autofill").wait_for()
+        page.wait_for_function("!document.getElementById('autofill').disabled")
+        page.locator("input[name=root]").fill(str(root))
+        page.locator("#autofill").click()
+        py=page.locator("input[name=python]").input_value()
+        step("browser_autofill",pathlib.Path(py)==root/"runtime/python.exe",python=py)
+        page.locator("#saveSettings").click()
+        page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
+        step("browser_setup",True)
+        routes=["original","child","girl","male","robot"]
+        for slot in (1,1,2,3,4,0):
+            voice=browser.new_page()
+            voice.goto(origin+"/"+routes[slot]+".html")
+            selected=wait(lambda: (s if (s:=status())["selected"]==slot and not s["pending"] else None),20)
+            if not selected:
+                step("html_select_"+str(slot),False,reason="selection not reflected");voice.close();continue
+            if slot:
+                # No GPU is available. Correct behavior is original output and an
+                # explicit error, not reporting that converted audio is ready.
+                observed=wait(lambda: (s if (s:=status())["selected"]==slot and s["worker_error"] else None),70)
+                current=status()
+                step("html_select_"+str(slot),bool(observed) and current["output_slot"]==0,
+                     status=current,html=voice.locator("#state").inner_text(),gpu_conversion="not tested")
+            else:
+                observed=wait(lambda: (s if (s:=status())["output_slot"]==0 and not s["switching"] else None),15)
+                step("html_original",bool(observed),status=status())
+            voice.close()
+        # Real OS key injection may be blocked on a noninteractive hosted runner.
+        press(8)
+        hot=wait(lambda:status()["selected"]==1,5)
+        step("physical_F8",bool(hot),status=status())
+        press(7)
+        original=wait(lambda:status()["selected"]==0 and status()["output_slot"]==0,5)
+        step("physical_F7",bool(original),status=status())
+        if not original:
+            recovery=browser.new_page();recovery.goto(origin+"/original.html")
+            wait(lambda:status()["selected"]==0 and status()["output_slot"]==0,10);recovery.close()
+        key(12)
+        try:held=wait(lambda:status()["echo"],5);time.sleep(1)
+        finally:key(12,True)
+        released=wait(lambda:not status()["echo"],5)
+        step("physical_F12_hold_release",bool(held and released),status=status())
+        diag=fetch("/diagnostics/recent")
+        (report_dir/"browser-diagnostics.log").write_text(diag,encoding="utf-8")
+        step("automatic_diagnostic_history","session_start" in diag and "audio interval_ms=" in diag and "selection slot=" in diag and "worker status=" in diag,rows=len(diag.splitlines()))
+        browser.close()
+    close_host(state);state=None
+    state=run_host("restart")
+    restored=status()
+    settings=fetch("/settings")
+    step("restart_original_and_config",restored["selected"]==0 and restored["output_slot"]==0 and "python.exe" in settings and "model.pth" in settings,status=restored)
+    close_host(state);state=None
+    logs=pathlib.Path(os.environ["TEMP"])/"RVCRealtime/logs"
+    if logs.exists():
+        for f in logs.glob("*.log"):
+            shutil.copy2(f,report_dir/f.name)
+    files=list(report_dir.glob("diagnostics_*.log"))
+    disk=any("audio interval_ms=" in f.read_text(errors="replace") for f in files)
+    step("automatic_log_persisted_after_exit",disk,files=len(files))
+except Exception as exc:
+    step("scenario_exception",False,error=repr(exc))
+finally:
+    if state:
+        try:close_host(state)
+        except Exception as exc:step("host_cleanup",False,error=repr(exc))
+    (report_dir/"simulation.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+print("SCENARIO_RESULT",sum(s["pass"] for s in report["steps"]),"/",len(report["steps"]),flush=True)
+sys.exit(0 if report["steps"] and all(s["pass"] for s in report["steps"]) else 1)
