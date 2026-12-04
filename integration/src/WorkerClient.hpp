@@ -65,6 +65,7 @@ public:
     std::string auditAudio() const;
 
 private:
+    friend struct StabilityRegression; // test-only access; no runtime hooks
     struct Paths {
         std::string model;
         std::string index;
