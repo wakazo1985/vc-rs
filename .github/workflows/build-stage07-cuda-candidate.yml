@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify exact corrected product sources
         run: |
-          git fetch --no-tags --depth=1 origin 6fbacfc8738ef7c6badbd1a18de478fd53b22c0a
+          git fetch --no-tags --depth=1 origin 60db4964129374ee18fa16e78461c8067e80ae25
           git diff --exit-code FETCH_HEAD HEAD -- integration
       - name: Compare retired code
         run: |
