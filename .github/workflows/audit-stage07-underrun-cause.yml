@@ -1,8 +1,8 @@
-name: Stage12 Windows instance exclusivity and VST regression
+name: Stage13 audio detector false-positive regression
 on:
   push:
     branches:
-      - audit/stage12-instance-20261204
+      - audit/stage13-detector-20261204
 permissions:
   contents: read
 jobs:
@@ -132,10 +132,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Verify only Stage12 test changed
+      - name: Verify only Stage13 test changed
         run: |
-          git fetch --no-tags --depth=1 origin 9689163f0fd7a2703462ea6f6d4f91036a960317
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/tests/hotkey_state_test.cpp'
+          git fetch --no-tags --depth=1 origin 8e1b741be88d987b5cfb8c3fcaa5e3d38b212ab9
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/tools/vst2_smoke.cpp'
       - name: Fetch retired code snapshot
         run: git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
       - name: Compare all tracked source lines and token runs
