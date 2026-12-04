@@ -359,6 +359,11 @@ WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const
     }
     return trace(got<count?7:8,got,primeRemaining_);
 }
+std::vector<std::string> WorkerClient::diagnosticLogPaths() const
+{
+    std::lock_guard<std::mutex> lock(diagnosticPathsMutex_);
+    return diagnosticPaths_;
+}
 std::string WorkerClient::auditAudio() const
 {
     return "reason="+std::to_string(auditReason_.load())+
@@ -554,6 +559,11 @@ bool WorkerClient::launchWorker(const Paths& paths, const uint64_t)
     SECURITY_ATTRIBUTES security {};
     security.nLength = sizeof(security);
     security.bInheritHandle = TRUE;
+    {
+        std::lock_guard<std::mutex> lock(diagnosticPathsMutex_);
+        if(diagnosticPaths_.size()>=16)diagnosticPaths_.erase(diagnosticPaths_.begin());
+        diagnosticPaths_.push_back(ipc_->configPath);
+    }
     const std::wstring logPath = utf8ToWide(ipc_->configPath + ".process.log");
     HANDLE logFile = CreateFileW(logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                  &security, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
