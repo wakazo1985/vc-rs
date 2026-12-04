@@ -3,6 +3,7 @@
 #include "httplib.h"
 #include "../HotkeyState.hpp"
 #include "control_page.hpp"
+#include "DiagnosticBundle.hpp"
 #include <atomic>
 #include <mutex>
 #include <thread>
@@ -94,6 +95,11 @@ public:
 };
 class LocalControl {
   DiagnosticLog diagnostics;
+  DiagnosticCapture* capture_=nullptr;
+  std::mutex exportMutex_;
+  std::string startSettings_;
+  std::vector<std::string> workerPaths_;
+  static std::string SettingsText(const httplib::Params& values){std::string out;for(const auto& kv:values)out+=kv.first+"="+kv.second+"\n";return out;}
   httplib::Server server;
   std::thread listener;
   std::mutex mutex;
@@ -129,7 +135,7 @@ class LocalControl {
     else res.set_content("accepted","text/plain");
   }
 public:
-  LocalControl() {
+  explicit LocalControl(DiagnosticCapture* capture=nullptr):capture_(capture) {
     server.set_default_headers({{"Cache-Control","no-store"},{"X-Content-Type-Options","nosniff"},{"X-Frame-Options","DENY"}});
     server.set_payload_max_length(65536); // URL-encoded local paths and parameter values
     server.set_pre_routing_handler([this](const httplib::Request& req,httplib::Response& res){
@@ -144,7 +150,39 @@ public:
       if(req.method=="POST")diagnostics.Record("http "+req.method+" "+req.path.substr(0,128)+" status="+std::to_string(res.status));
     });
     server.Get("/diagnostics/state",[this](const auto&,auto& res){res.set_content(diagnostics.State(),"application/json");});
-    server.Get("/diagnostics/download",[this](const auto&,auto& res){res.set_header("Content-Disposition","attachment; filename=RVC-diagnostics.log");res.set_content(diagnostics.Download(),"text/plain; charset=utf-8");});
+    server.Get("/diagnostics/capture",[this](const auto&,auto& res){
+      if(!capture_){res.status=503;return;}res.set_content(capture_->State(),"application/json");
+    });
+    server.Post("/diagnostics/start",[this](const auto& req,auto& res){
+      if(req.get_header_value("Origin")!="http://127.0.0.1:"+std::to_string(port)){res.status=403;return;}
+      std::unique_lock<std::mutex> guard(exportMutex_,std::try_to_lock);
+      if(!guard||!capture_||capture_->Active()){res.status=409;return;}
+      {std::lock_guard<std::mutex> lock(mutex);startSettings_=SettingsText(settings);}
+      if(!capture_->Start()){res.status=503;res.set_content("capture start failed","text/plain");return;}
+      diagnostics.SetEnabled(true);diagnostics.Record("capture_start");
+      res.set_content(capture_->State(),"application/json");
+    });
+    server.Post("/diagnostics/stop",[this](const auto& req,auto& res){
+      if(req.get_header_value("Origin")!="http://127.0.0.1:"+std::to_string(port)){res.status=403;return;}
+      std::unique_lock<std::mutex> guard(exportMutex_,std::try_to_lock);
+      if(!guard||!capture_){res.status=409;return;}
+      capture_->Stop();diagnostics.Record("capture_stop");res.set_content(capture_->State(),"application/json");
+    });
+    server.Get("/diagnostics/download",[this](const auto&,auto& res){
+      std::unique_lock<std::mutex> guard(exportMutex_,std::try_to_lock);
+      if(!guard||!capture_||capture_->Active()){res.status=409;res.set_content("stop recording before export","text/plain");return;}
+      std::string current,python,root;std::vector<std::string> paths;
+      {std::lock_guard<std::mutex> lock(mutex);current=SettingsText(settings);paths=workerPaths_;
+       const auto p=settings.find("python"),r=settings.find("root");
+       if(p!=settings.end())python=p->second;if(r!=settings.end())root=r->second;}
+      const auto executable=python.empty()?(std::filesystem::u8path(root)/"runtime"/"python.exe"):std::filesystem::u8path(python);
+      std::string zip,error;
+      if(!BuildDiagnosticBundle(*capture_,executable,diagnostics.Download(),startSettings_,current,paths,zip,error)){
+        res.status=503;res.set_content(error,"text/plain; charset=utf-8");return;
+      }
+      res.set_header("Content-Disposition","attachment; filename=RVC-diagnostics.zip");
+      res.set_content(std::move(zip),"application/zip");
+    });
     server.Post("/diagnostics/enable",[this](const auto& req,auto& res){
       if(req.get_header_value("Origin")!="http://127.0.0.1:"+std::to_string(port)){res.status=403;return;}
       int enabled=0;if(req.params.count("enabled")!=1||!ParseNumber(req.get_param_value("enabled"),0,1,enabled)){res.status=400;return;}
@@ -250,6 +288,8 @@ selectVoice();
     }
   }
   ~LocalControl(){server.stop();if(listener.joinable())listener.join();}
+  void PublishDiagnosticPaths(std::vector<std::string> paths){std::lock_guard<std::mutex> lock(mutex);workerPaths_=std::move(paths);}
+  std::string DiagnosticText(){return diagnostics.Download();}
   bool DiagnosticsEnabled()const noexcept{return diagnostics.Enabled();}
   void RecordDiagnostic(const std::string& line)noexcept{diagnostics.Record(line);}
   int Port()const{return listenerExited.load()?-1:port;}
