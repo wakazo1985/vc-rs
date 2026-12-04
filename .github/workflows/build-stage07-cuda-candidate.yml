@@ -13,7 +13,7 @@ jobs:
       - name: Verify only HTML routing and test changes
         run: |
           git fetch --no-tags --depth=1 origin b9941a77f75d6f70255adb60fa91b13e1cb2feed
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/LocalControl.hpp' ':!integration/tests/local_control_test.cpp'
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/LocalControl.hpp' ':!integration/src/http/control_page.hpp' ':!integration/tests/local_control_test.cpp'
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
           python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
           python3 integration/audit/filter_matches.py
