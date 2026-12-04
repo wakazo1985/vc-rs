@@ -15,6 +15,7 @@ int main(){
     std::ofstream(sandbox/"RVCRealtime")<<"blocked directory";
     {
       voicebank::DiagnosticLog log;
+      for(int i=0;i<2100;++i)log.Record("overflow_test "+std::to_string(i));
       log.Record("RETRY_SENTINEL");
       std::this_thread::sleep_for(std::chrono::milliseconds(1100));
       if(log.State().find("\"disk_error\":true")==std::string::npos)return 50;
@@ -26,14 +27,15 @@ int main(){
       std::this_thread::sleep_for(std::chrono::milliseconds(1600));
       if(log.State().find("\"disk_error\":false")==std::string::npos)return 51;
     }
-    unsigned count=0;bool found=false;
+    unsigned count=0;bool found=false,lossRecorded=false;
     const auto dir=sandbox/"RVCRealtime"/"logs";
     for(const auto& e:std::filesystem::directory_iterator(dir)){
       if(e.path().filename().string().rfind("diagnostics_",0)!=0)continue;
       ++count;std::ifstream f(e.path());std::string data((std::istreambuf_iterator<char>(f)),{});
       if(data.find("RETRY_SENTINEL")!=std::string::npos)found=true;
+      if(data.find("writer_queue_dropped_total=")!=std::string::npos)lossRecorded=true;
     }
-    if(!found||count!=9||!std::filesystem::exists(dir/"worker_do_not_delete.log"))return 52;
+    if(!found||!lossRecorded||count!=9||!std::filesystem::exists(dir/"worker_do_not_delete.log"))return 52;
     _wputenv_s(L"TEMP",savedTemp.c_str());_wputenv_s(L"TMP",savedTmp.c_str());
     std::filesystem::remove_all(sandbox);
     std::cout<<"LOG_RETRY_AND_RETENTION_PASS\n";
@@ -57,7 +59,7 @@ int main(){
       if(page->body.find(std::string("http://127.0.0.1:18765")+pages[slot])==std::string::npos)return 32;
       auto voice=client.Get(pages[slot]);
       if(!voice||voice->status!=200||voice->body.find("const slot="+std::to_string(slot)+";")==std::string::npos||
-        voice->body.find("fetch('/select',{method:'POST'")==std::string::npos)return 29;
+        voice->body.find("fetch('/select',{method:'POST'")==std::string::npos||voice->body.find("s.terminal_error")==std::string::npos||voice->body.find("s.engine_enabled")==std::string::npos||voice->body.find("i<240")!=std::string::npos)return 29;
       if(control.Take().kind!=voicebank::ControlCommand::None)return 30;
       auto cross=client.Get(pages[slot],httplib::Headers{{"Sec-Fetch-Site","cross-site"}});
       if(!cross||cross->status!=403)return 31;
