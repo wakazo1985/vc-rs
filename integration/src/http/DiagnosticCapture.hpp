@@ -21,9 +21,9 @@ class DiagnosticCapture {
   size_t used_=0,capacity_=0;
   uint32_t captureRate_=0;
   int64_t startMs_=0,stopMs_=0;
-  std::string reason_="not_started";
-  static int64_t Now(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
-  void StopLocked(const char* why){if(active_.exchange(false)){stopMs_=Now();reason_=why;}}
+  const char* reason_="not_started";
+  static int64_t Now()noexcept{return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
+  void StopLocked(const char* why)noexcept{if(active_.exchange(false)){stopMs_=Now();reason_=why;}}
   static void U16(std::ofstream& f,uint16_t v){const char b[]={char(v),char(v>>8)};f.write(b,2);}
   static void U32(std::ofstream& f,uint32_t v){const char b[]={char(v),char(v>>8),char(v>>16),char(v>>24)};f.write(b,4);}
   static bool Wav(const std::filesystem::path& path,const std::vector<float>& samples,size_t n,uint32_t rate){
