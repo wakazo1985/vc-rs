@@ -14,7 +14,17 @@
 
 公式RVC: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/tree/81eed5e8f68b6bed1789f682fe78cdd324495afc
 公式CUDA要件: requirments_cu128_py312.txt / torch 2.7.1+cu128 / torchaudio 2.7.1+cu128。
-Workerログ: %TEMP%\RVCRealtime\logs
+ボイス別切替HTML（Control.urlにも一覧表示）：
+- 原音: http://127.0.0.1:18765/original.html
+- 幼児: http://127.0.0.1:18765/child.html
+- 少女: http://127.0.0.1:18765/girl.html
+- 低音男性: http://127.0.0.1:18765/male.html
+- ロボット: http://127.0.0.1:18765/robot.html
+
+各URLをブラウザで開くと切替要求を送信します。準備中・完了・失敗は画面に表示されます。エコーはF12長押しです。
+
+自動診断ログ・Workerログ: %TEMP%\RVCRealtime\logs
+通常使用中に自動記録します。記録開始・停止・ダウンロード操作は不要です。Control.urlの「不具合診断ログ（自動保存）」から状態と直近ログを確認できます。診断履歴は1セッション約8MiB×4ファイルで循環保存。音声自体は録音しません。推論時間・無音疑い・音声不足・ピーク・異常値・切替・キー・設定・HTTP操作を記録します。無音疑い・フルスケール到達は確定した音質異常ではありません。
 設定: %LOCALAPPDATA%\RVCRealtime\settings.ini（HTMLで保存したPathsセクションの設定はホストが古い状態を復元した場合にも優先されます。Hotkeysセクションは保持されます。）
 
 複数インスタンス：同じWindowsセッションでは最初に制御権を取得した1インスタンスだけがWorker・キー監視・HTTP・INI保存を使用します。追加インスタンスは原音のみです。所有インスタンスを終了してから待機側の設定画面を開き直すと再取得を試みます。旧版との混在は対象外です。
