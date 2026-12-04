@@ -5,6 +5,7 @@
 #include "RvcParameters.hpp"
 #include "WorkerClient.hpp"
 #include "HotkeyState.hpp"
+#include "http/DiagnosticCapture.hpp"
 #include <memory>
 #include <cstddef>
 #include "echo/Delay.h"
@@ -79,6 +80,7 @@ private:
   void LoadHtmlSettings();
   void ServiceWorkerSelection();
   void ApplyVoiceParameters(int slot);
+  voicebank::DiagnosticCapture mDiagnosticCapture;
   std::unique_ptr<voicebank::LocalControl> mLocalControl;
   bool mControlStarted = false;
 #if IPLUG_DSP
