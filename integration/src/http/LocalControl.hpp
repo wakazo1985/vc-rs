@@ -121,15 +121,16 @@ class DiagnosticLog {
           }
         }catch(...){ok=false;}
         diskError_.store(!ok);
-        if(!ok&&stop&&shutdownRetries<3){++shutdownRetries;std::this_thread::sleep_for(std::chrono::milliseconds(250));}
+        const bool exhausted=!ok&&stop&&shutdownRetries>=3;
         if(!batch.empty()){
           if(batch.front().rfind("writer_queue_dropped_total=",0)==0)batch.pop_front();
           std::lock_guard<std::mutex> lock(mutex_);
-          if(stop&&shutdownRetries>=3){dropped_+=batch.size();break;}
+          if(exhausted){dropped_+=batch.size();break;}
           while(!batch.empty()){pending_.push_front(std::move(batch.back()));batch.pop_back();}
           while(pending_.size()>kPending){pending_.pop_front();++dropped_;}
         }
-        if(!ok&&stop&&shutdownRetries>=3)break;
+        if(exhausted)break;
+        if(!ok&&stop){++shutdownRetries;std::this_thread::sleep_for(std::chrono::milliseconds(250));}
       }
     }catch(...){diskError_.store(true);}
   }
@@ -170,6 +171,7 @@ class LocalControl {
   bool applying=false;
   int selected=0, outputSlot=-1;
   bool switching=false, workerError=false, engineEnabled=true, terminalError=false;
+  uint64_t audioCallbackId=0;
   bool echo=false, hotkeyActive=false;
   uint32_t hotkeyError=0;
   HotkeyMapping keys=kDefaultHotkeys;
@@ -230,12 +232,17 @@ async function selectVoice(){
     const id=response.headers.get('X-Control-Command-Id');
     if(!id)throw Error('受付番号なし');
     state.textContent='受付済み / 切替準備中';
+    let lastAudio=null, lastProgress=Date.now();
+    const acceptedAt=Date.now();
     for(;;){
       await new Promise(resolve=>setTimeout(resolve,500));
-      const result=await fetch('/status',{cache:'no-store'});
+      const result=await fetch('/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});
       if(!result.ok)throw Error('HTTP '+result.status);
       const s=await result.json();
       if(s.command_id!==id)throw Error('別の操作が実行されました');
+      if(s.completed_id!==id&&Date.now()-acceptedAt>=15000)throw Error('操作の反映を確認できません');
+      if(s.audio_callback_id!==lastAudio){lastAudio=s.audio_callback_id;lastProgress=Date.now();}
+      if(s.completed_id===id&&Date.now()-lastProgress>=15000)throw Error('音声処理の停止を検出・切替未確認（要求は取り消しません）');
       if(s.completed_id===id&&s.completed_result!=='selected')throw Error(s.completed_result);
       if(s.completed_id===id&&s.selected!==slot)throw Error('別のボイスが選択されました');
       if(s.completed_id===id&&slot!==0&&!s.engine_enabled)throw Error('エンジンOFF');
@@ -260,6 +267,7 @@ selectVoice();
       json+="],\"pending\":";json+=(pending.kind!=ControlCommand::None||applying)?"true":"false";
       json+=",\"output_slot\":"+std::to_string(outputSlot)+",\"switching\":"+(switching?"true":"false");
       json+=",\"worker_error\":";json+=(workerError?"true":"false");
+      json+=",\"audio_callback_id\":\""+std::to_string(audioCallbackId)+"\"";
       json+=",\"engine_enabled\":";json+=(engineEnabled?"true":"false");
       json+=",\"terminal_error\":";json+=(terminalError?"true":"false");
       json+=",\"hotkey_active\":";json+=(hotkeyActive?"true":"false");
@@ -331,10 +339,10 @@ selectVoice();
   }
   void Publish(int slot,bool held,const HotkeyMapping& mapping,const char* outcome,
                int audible=-1,bool transitioning=false,bool failed=false,
-               bool keyActive=false,uint32_t keyError=0,std::string audioAudit={},bool engine=true,bool terminal=false){
+               bool keyActive=false,uint32_t keyError=0,std::string audioAudit={},bool engine=true,bool terminal=false,uint64_t callbacks=0){
     std::lock_guard<std::mutex> lock(mutex);
     selected=slot;echo=held;keys=mapping;outputSlot=audible;switching=transitioning;workerError=failed;
-    hotkeyActive=keyActive;hotkeyError=keyError;auditAudio=std::move(audioAudit);engineEnabled=engine;terminalError=terminal;
+    hotkeyActive=keyActive;hotkeyError=keyError;auditAudio=std::move(audioAudit);engineEnabled=engine;terminalError=terminal;audioCallbackId=callbacks;
     if(outcome&&applying){result=outcome;completedId=commandId;completedResult=result;applying=false;
       if(result=="settings_saved"||result=="settings_failed")settingsOutcome=result;
     }
