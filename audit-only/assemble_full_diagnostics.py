@@ -29,7 +29,7 @@ def inventory(z):
         require(not p.is_absolute() and ".." not in p.parts and "\\" not in n and ":" not in n,"Unsafe archive member: "+n)
     return {i.filename:i for i in files}
 prefix="VST3/RVCRealtime.vst3/"
-changed_src=["HotkeyState.hpp","RVCRealtime.cpp","RVCRealtime.h","http/LocalControl.hpp","http/control_page.hpp"]
+changed_src=["HotkeyState.hpp","RVCRealtime.cpp","RVCRealtime.h","WorkerClient.cpp","WorkerClient.hpp","http/LocalControl.hpp","http/control_page.hpp"]
 overlay={"RVC/RVCRealtimeVST/src/"+p:root/"integration/src"/p for p in changed_src}
 overlay["README-JA.md"]=root/"integration/package/README-JA.md"
 require(set(overlay)<=set(old),"Missing original source")
