@@ -36,7 +36,7 @@ def browser():
     script="const state=document.getElementById('state');"+script.replace("selectVoice();","await selectVoice();")
     harness=r"""
 (async()=>{
-const state={textContent:''};const document={getElementById:()=>state};const slot=1;
+const mockState={textContent:''};const document={getElementById:()=>mockState};const slot=1;
 let polls=0,elapsed=0;const setTimeout=(fn,ms)=>{elapsed+=ms;fn();};
 const Date={now:()=>elapsed};
 const performance={now:()=>elapsed};
