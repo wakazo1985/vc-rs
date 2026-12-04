@@ -397,7 +397,7 @@ void RVCRealtime::OnReset()
   mHoldEcho = std::make_unique<Sherbert::Delay>(500, 0.6f, static_cast<float>(sampleRate));
   mLastEchoState = 0;
   mLastEchoSource = -1;
-  mAudibleSlot.store(-1, std::memory_order_release);
+  mAudibleState.store(0, std::memory_order_release);
   if (mInitialReset) {
     mInitialReset = false;
     GetParam(kCharacter)->Set(0.0);
@@ -466,7 +466,8 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   float inputPeak=0;
   if(diagnose&&NInChansConnected()>0){
     for(int i=0;i<nFrames;++i){
-      const float v=static_cast<float>(inputs[0][i]);
+      const float v=NInChansConnected()==1?static_cast<float>(inputs[0][i]):
+        static_cast<float>(0.5*(inputs[0][i]+inputs[1][i]));
       if(std::isfinite(v))inputPeak=std::max(inputPeak,std::abs(v));
     }
   }
@@ -490,9 +491,10 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
     mDiagInvalidSamples.fetch_add(invalid,std::memory_order_relaxed);
   };
   mOutputSource = -1;
+  mOutputGeneration = 0;
   mAuditRead.store(0,std::memory_order_relaxed);mAuditConverted.store(false,std::memory_order_relaxed);
   ProcessVoiceBlock(inputs, outputs, nFrames);
-  mAudibleSlot.store(mOutputSource, std::memory_order_release);
+  mAudibleState.store((mOutputGeneration<<3)|static_cast<uint64_t>(mOutputSource+1),std::memory_order_release);
   if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) { finishDiagnostics(); return; }
   const auto echoState = mHotkeyCapture.EchoState();
   if (!(echoState & 1u) || NInChansConnected() <= 0) {
@@ -559,6 +561,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     mMonoInput[static_cast<size_t>(frame)] = static_cast<float>(0.5 * (inL[frame] + inR[frame]));
 
   rvc::WorkerClient::AudioResult audio;
+  uint64_t outputGeneration=0;
   if (target > 0 && mConfiguredSlot.load(std::memory_order_acquire) == target) {
     const auto generation = mWorkerGeneration.load(std::memory_order_acquire);
     audio = mWorker.transferAudio(generation, mMonoInput.data(), mWetOutput.data(),
@@ -568,6 +571,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
         mWorkerGeneration.load(std::memory_order_acquire) != generation) audio = {};
     else if (!mWorker.isCurrentGeneration(generation))
       audio = {0, mWorker.hasConvertedGeneration(generation)};
+    else outputGeneration=generation;
   }
 
   mAuditRead.store(audio.read);mAuditConverted.store(audio.converted);
@@ -597,6 +601,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   }
 
   mOutputSource = target;
+  mOutputGeneration = outputGeneration;
   const float mix = static_cast<float>(GetParam(kDryWet)->Value() / 100.0);
   const float gain = static_cast<float>(std::pow(10.0, GetParam(kOutputGain)->Value() / 20.0));
   for (int frame = 0; frame < nFrames; ++frame) {
@@ -723,13 +728,15 @@ void RVCRealtime::ServiceLocalControl()
     if (i != kCharacter) settings.emplace("p"+std::to_string(i), std::to_string(GetParam(i)->Value()));
   mLocalControl->PublishSettings(std::move(settings));
   const int selected = mRequestedSlot.load(std::memory_order_acquire);
-  const int audible = mAudibleSlot.load(std::memory_order_acquire);
+  const auto audibleState=mAudibleState.load(std::memory_order_acquire);
+  const int audible=AudibleSlot(audibleState);
+  const auto audibleGeneration=AudibleGeneration(audibleState);
   const auto generation=mWorkerGeneration.load(std::memory_order_acquire);
   const bool active=GetParam(kEngine)->Bool() && selected>0;
   const bool configured=active && mConfiguredSlot.load(std::memory_order_acquire)==selected;
   const bool failed=configured && mWorker.errorForGeneration(generation);
   const int output=audible==selected && selected>0 &&
-      (!configured || !mWorker.isCurrentGeneration(generation)) ? -1 : audible;
+      (!configured || audibleGeneration!=generation || !mWorker.isCurrentGeneration(generation)) ? -1 : audible;
   mLocalControl->Publish(selected, mHotkeyCapture.EchoHeld(), mHotkeys, result,
                          output, active && output != selected,
                          failed,
@@ -794,8 +801,13 @@ void RVCRealtime::ServiceDiagnostics()
   if(!mLocalControl)return;
   const auto now=GetTickCount64();
   const auto keys=mHotkeyCapture.DiagnosticCounts();
-  const auto selected=mRequestedSlot.load(), audible=mAudibleSlot.load();
-  const auto worker=selected>0?mWorker.status():rvc::kStatusOff;
+  const auto selected=mRequestedSlot.load();
+  const auto audibleState=mAudibleState.load(std::memory_order_acquire);
+  const auto generation=mWorkerGeneration.load(std::memory_order_acquire);
+  const bool active=selected>0&&GetParam(kEngine)->Bool();
+  const auto audible=AudibleSlot(audibleState);
+  const auto worker=active?mWorker.status():rvc::kStatusOff;
+  const bool currentOutput=selected==0?audible==0:active&&audible==selected&&generation!=0&&AudibleGeneration(audibleState)==generation&&mWorker.isCurrentGeneration(generation);
   const auto echo=mHotkeyCapture.EchoState();
   auto record=[&](const std::string& row){mLocalControl->RecordDiagnostic(row);};
   for(unsigned i=0;i<keys.size();++i)if(keys[i]!=mDiagLastKeys[i]){
@@ -806,8 +818,8 @@ void RVCRealtime::ServiceDiagnostics()
   if(echo!=mDiagLastEcho){record("echo state="+std::to_string(echo&1u)+" transition="+std::to_string(echo));mDiagLastEcho=echo;}
   if(selected!=mDiagLastSelected){record("selection slot="+std::to_string(selected));mDiagLastSelected=selected;mDiagSwitchTick=now;}
   if(audible!=mDiagLastAudible){record("output slot="+std::to_string(audible));mDiagLastAudible=audible;}
-  if(mDiagSwitchTick&&selected==audible){record("switch_complete slot="+std::to_string(selected)+" ms="+std::to_string(now-mDiagSwitchTick));mDiagSwitchTick=0;}
-  if(worker!=mDiagLastWorker){record("worker status="+std::to_string(worker)+" detail="+mWorker.statusText());mDiagLastWorker=worker;}
+  if(mDiagSwitchTick&&currentOutput){record("switch_complete slot="+std::to_string(selected)+" ms="+std::to_string(now-mDiagSwitchTick));mDiagSwitchTick=0;}
+  if(worker!=mDiagLastWorker){record("worker status="+std::to_string(worker)+" detail="+(active?mWorker.statusText():std::string(selected==0?"Original":"Engine off")));mDiagLastWorker=worker;}
   if(mDiagLastTick&&now-mDiagLastTick<250)return;
   const bool firstSnapshot=mDiagLastTick==0;
   const auto elapsed=mDiagLastTick?now-mDiagLastTick:0;mDiagLastTick=now;
@@ -827,7 +839,7 @@ void RVCRealtime::ServiceDiagnostics()
     " suspected_quiet_frames="+std::to_string(quiet)+" missing_wet_frames="+std::to_string(missing)+
     " fullscale_samples="+std::to_string(clip)+" nonfinite_samples="+std::to_string(invalid)+
     " selected="+std::to_string(selected)+" output="+std::to_string(audible)+" worker="+std::to_string(worker)+
-    " "+mWorker.auditAudio(selected>0?mWorkerGeneration.load():0));
+    " "+mWorker.auditAudio(active?generation:0));
 }
 
 void RVCRealtime::OnIdle()
@@ -862,9 +874,12 @@ void RVCRealtime::OnIdle()
   }
   if (auto* status = GetUI()->GetControlWithTag(kCtrlStatus))
     status->As<ITextControl>()->SetStr(!owner ? "ORIGINAL ONLY" :
+      mRequestedSlot.load()==0 ? "ORIGINAL" : !GetParam(kEngine)->Bool() ? "OFF" :
       validationMessage.empty() ? StatusName(mWorker.status()) : "CONFIG ERROR");
   if (auto* detail = GetUI()->GetControlWithTag(kCtrlStatusDetail)) {
-    std::string message = validationMessage.empty() ? mWorker.statusText() : validationMessage;
+    std::string message = mRequestedSlot.load()==0 ? "Original (no inference)" :
+      !GetParam(kEngine)->Bool() ? "Engine off" : validationMessage.empty() ? mWorker.statusText() : validationMessage;
+    if(!validationMessage.empty()&&(mRequestedSlot.load()==0||!GetParam(kEngine)->Bool()))message += " / "+validationMessage;
     if (!owner) message = "Standby / lease error " + std::to_string(mInstanceLease.Error()) +
       " / close owner and reopen this editor to retry";
     else if (!mHotkeyCapture.Active()) message += " / Hotkey error " + std::to_string(mHotkeyCapture.Error());
