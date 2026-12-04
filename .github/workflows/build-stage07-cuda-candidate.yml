@@ -1,8 +1,8 @@
-name: Voice-specific HTML VST3 update
+name: Voice HTML and diagnostic VST3 update
 on:
   push:
     branches:
-      - build/voice-html-switch-20261204
+      - build/voice-diagnostics-20261204
 permissions:
   contents: read
 jobs:
@@ -10,10 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify only HTML routing and test changes
+      - name: Verify changes limited to diagnostic UI, counters and tests
         run: |
-          git fetch --no-tags --depth=1 origin b9941a77f75d6f70255adb60fa91b13e1cb2feed
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/LocalControl.hpp' ':!integration/src/http/control_page.hpp' ':!integration/tests/local_control_test.cpp'
+          git fetch --no-tags --depth=1 origin 38d6c3ae27f07ea605402f547ad03d294957bd69
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/LocalControl.hpp' ':!integration/src/http/control_page.hpp' ':!integration/tests/local_control_test.cpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/HotkeyState.hpp'
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
           python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
           python3 integration/audit/filter_matches.py
@@ -115,13 +115,13 @@ jobs:
           $bundle = 'RVC-Official/RVCRealtimeVST/dist/RVCRealtime.vst3'
           if (!(Test-Path "$bundle/Contents/x86_64-win/RVCRealtime.vst3" -PathType Leaf)) { throw 'Missing VST3' }
           if ((Get-FileHash "$bundle/Contents/Resources/worker/rvc_worker.py").Hash -ne (Get-FileHash 'integration/worker/rvc_worker.py').Hash) { throw 'Worker mismatch' }
-          Compress-Archive -LiteralPath $bundle -DestinationPath VoiceBank-HTML-VST3-Update.zip
-          $hash = (Get-FileHash VoiceBank-HTML-VST3-Update.zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  VoiceBank-HTML-VST3-Update.zip" | Set-Content VoiceBank-HTML-VST3-Update.zip.sha256 -Encoding ascii
+          Compress-Archive -LiteralPath $bundle -DestinationPath VoiceBank-Diagnostics-VST3-Update.zip
+          $hash = (Get-FileHash VoiceBank-Diagnostics-VST3-Update.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  VoiceBank-Diagnostics-VST3-Update.zip" | Set-Content VoiceBank-Diagnostics-VST3-Update.zip.sha256 -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceBank-HTML-VST3-Update
+          name: VoiceBank-Diagnostics-VST3-Update
           path: |
-            VoiceBank-HTML-VST3-Update.zip
-            VoiceBank-HTML-VST3-Update.zip.sha256
+            VoiceBank-Diagnostics-VST3-Update.zip
+            VoiceBank-Diagnostics-VST3-Update.zip.sha256
           if-no-files-found: error
