@@ -26,11 +26,12 @@ def compile_run(code):
         return subprocess.check_output([str(exe)],text=True).strip()
 def stale():
     expression=capture(r"const int output=(.*?) \? -1 : audible;",cpp)
-    # The production condition has no audible-generation check. Compile it
+    # Compile the actual production condition
     # with the old slot still published and the replacement worker ready.
     expression=expression.replace("mWorker.isCurrentGeneration(generation)","currentGeneration")
-    got=compile_run("#include <iostream>\nint main(){int audible=1,selected=1; bool configured=true,currentGeneration=true; unsigned long generation=5; int output="+expression+" ? -1 : audible;std::cout<<output;}")
-    return got!="1",dict(published=int(got),expected="not slot 1 until new-generation audio",old_generation=3,requested_generation=5)
+    got=compile_run("#include <iostream>\nint main(){int audible=1,selected=1; bool configured=true,currentGeneration=true; unsigned long generation=5,audibleGeneration=3; int output="+expression+" ? -1 : audible;std::cout<<output;}")
+    same=compile_run("#include <iostream>\nint main(){int audible=1,selected=1; bool configured=true,currentGeneration=true; unsigned long generation=5,audibleGeneration=5; int output="+expression+" ? -1 : audible;std::cout<<output;}")
+    return got=="-1" and same=="1",dict(published=int(got),current_published=int(same),expected="not slot 1 until new-generation audio",old_generation=3,requested_generation=5)
 def browser():
     script=http.split("const state=document.getElementById('state');",1)[1].split("\n</script></html>",1)[0]
     script="const state=document.getElementById('state');"+script.replace("selectVoice();","await selectVoice();")
@@ -41,13 +42,15 @@ let polls=0,elapsed=0;const setTimeout=(fn,ms)=>{elapsed+=ms;fn();};
 const Date={now:()=>elapsed};
 const performance={now:()=>elapsed};
 const fetch=async path=>path==='/select'?{status:202,headers:{get:()=>'1'}}:
-{ok:true,json:async()=>{if(++polls>2000)throw Error('PROBE_LIMIT');return {command_id:'1',completed_id:'1',completed_result:'selected',selected:1,engine_enabled:true,terminal_error:false,worker_error:false,output_slot:0,switching:true};}};
+{ok:true,json:async()=>{if(++polls>2000)throw Error('PROBE_LIMIT');return {command_id:'1',completed_id:'1',completed_result:'selected',selected:1,engine_enabled:true,terminal_error:false,worker_error:false,audio_callback_id:'0',output_slot:0,switching:true};}};
 """ + script + r"""
 console.log(JSON.stringify({polls,elapsed,state:state.textContent}));
 })().catch(e=>{console.error(e);process.exit(2)});
 """
     result=json.loads(subprocess.check_output(["node","-e",harness],text=True,timeout=10))
-    return "PROBE_LIMIT" not in result["state"] and result["polls"]<=2000,result
+    active_harness=harness.replace("audio_callback_id:\'0\',output_slot:0,switching:true","audio_callback_id:String(polls),output_slot:polls===700?1:0,switching:polls!==700")
+    active=json.loads(subprocess.check_output(["node","-e",active_harness],text=True,timeout=10))
+    return "音声処理の停止" in result["state"] and result["polls"]<=32 and active["state"]=="切替完了" and active["polls"]==700,dict(stalled=result,active_long_load=active)
 def peak():
     body=capture(r"float inputPeak=0;(.*?)auto finishDiagnostics",cpp)
     # Compile the actual production peak-calculation loop with asymmetric input.
@@ -62,9 +65,14 @@ def original_status():
     logguard="selected" in diag or "kStatusOff" in diag
     return guarded and logguard,dict(editor_guard=guarded,diagnostic_text_guard=logguard)
 def shutdown():
-    inc=capture(r"if\((!ok&&stop&&shutdownRetries<3)\)",http)
-    stop=capture(r"if\((!ok&&stop&&shutdownRetries>=3)\)break;",http)
-    code="#include <iostream>\nint main(){int shutdownRetries=0,attempt=0;bool stop=true;while(attempt<6){++attempt;bool ok=attempt>=4;if("+inc+")++shutdownRetries;if("+stop+")break;if(ok)break;}std::cout<<attempt;}"
+    if "const bool exhausted=" in http:
+        cond=capture(r"const bool exhausted=(.*?);",http)
+        inc=capture(r"if\((!ok&&stop)\)\{\+\+shutdownRetries;",http)
+        code="#include <iostream>\nint main(){int shutdownRetries=0,attempt=0;bool stop=true;while(attempt<6){++attempt;bool ok=attempt>=4;const bool exhausted="+cond+";if(exhausted)break;if("+inc+")++shutdownRetries;if(ok)break;}std::cout<<attempt;}"
+    else:
+        inc=capture(r"if\((!ok&&stop&&shutdownRetries<3)\)",http)
+        stop=capture(r"if\((!ok&&stop&&shutdownRetries>=3)\)break;",http)
+        code="#include <iostream>\nint main(){int shutdownRetries=0,attempt=0;bool stop=true;while(attempt<6){++attempt;bool ok=attempt>=4;if("+inc+")++shutdownRetries;if("+stop+")break;if(ok)break;}std::cout<<attempt;}"
     attempts=int(compile_run(code))
     return attempts==4,dict(attempts=attempts,expected=4,scenario="initial failure plus three retries; disk recovers on fourth attempt")
 for id,fn,kind in [
