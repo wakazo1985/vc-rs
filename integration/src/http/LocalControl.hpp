@@ -65,6 +65,7 @@ class DiagnosticLog {
       std::filesystem::path path;
       bool initialized=false;
       uint64_t reportedDrops=0;
+      unsigned shutdownRetries=0;
       auto lastPrune=std::chrono::steady_clock::time_point::min();
       for(;;){
         std::deque<std::string> batch;
@@ -74,7 +75,7 @@ class DiagnosticLog {
           wake_.wait_for(lock,std::chrono::milliseconds(500),[this]{return stopping_;});
           pending_.swap(batch);stop=stopping_;lost=dropped_;
         }
-        if(batch.empty()&&stop)break;
+        if(batch.empty()&&stop&&lost==reportedDrops)break;
         if(batch.empty()&&lost==reportedDrops)continue;
         bool ok=true;
         try{
@@ -120,13 +121,15 @@ class DiagnosticLog {
           }
         }catch(...){ok=false;}
         diskError_.store(!ok);
+        if(!ok&&stop&&shutdownRetries<3){++shutdownRetries;std::this_thread::sleep_for(std::chrono::milliseconds(250));}
         if(!batch.empty()){
           if(batch.front().rfind("writer_queue_dropped_total=",0)==0)batch.pop_front();
           std::lock_guard<std::mutex> lock(mutex_);
-          if(stop){dropped_+=batch.size();break;}
+          if(stop&&shutdownRetries>=3){dropped_+=batch.size();break;}
           while(!batch.empty()){pending_.push_front(std::move(batch.back()));batch.pop_back();}
           while(pending_.size()>kPending){pending_.pop_front();++dropped_;}
         }
+        if(!ok&&stop&&shutdownRetries>=3)break;
       }
     }catch(...){diskError_.store(true);}
   }
