@@ -351,6 +351,11 @@ WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const
     queued = outputRing_.readable();
     if (primeRemaining_ != 0 && queued < std::max(primeRemaining_, count))
         return trace(6,0,primeRemaining_);
+    // Never consume partial output: re-prime before resuming converted audio.
+    if (queued < count) {
+        primeRemaining_ = latencyFrames_.load(std::memory_order_relaxed);
+        return trace(7,0,primeRemaining_);
+    }
     const size_t got = outputRing_.pop(output, count);
     if (!isCurrentGeneration(generation)) return trace(5,0,primeRemaining_);
     if (got == count && count != 0) {
@@ -358,6 +363,18 @@ WorkerClient::AudioResult WorkerClient::transferAudio(uint64_t generation, const
         convertedGeneration_.store(generation, std::memory_order_release);
     }
     return trace(got<count?7:8,got,primeRemaining_);
+}
+bool WorkerClient::errorForGeneration(uint64_t generation) const noexcept
+{
+    return generation!=0 && status()==kStatusError &&
+        errorModel_.load(std::memory_order_acquire)==generation &&
+        errorConfig_.load(std::memory_order_acquire)==configVersion_.load(std::memory_order_acquire);
+}
+std::string WorkerClient::auditAudio(uint64_t generation) const
+{
+    if(!generation||auditGeneration_.load(std::memory_order_acquire)!=generation)
+        return "reason=0 got=0 prime=0 queued=0 input=0 inflight_ms_plus1=0 completed=0 last_roundtrip_ms=0 last_infer_ms=0 generation=0 dropped=0";
+    return auditAudio();
 }
 std::string WorkerClient::auditAudio() const
 {
@@ -407,9 +424,13 @@ WorkerClient::Paths WorkerClient::pathsSnapshot() const
 
 void WorkerClient::setStatus(const int status, const std::string& text)
 {
+    {
+        std::lock_guard<std::mutex> lock(statusTextMutex_);
+        statusText_ = text;
+    }
+    errorModel_.store(status==kStatusError?statusContextModel_:0,std::memory_order_release);
+    errorConfig_.store(status==kStatusError?statusContextConfig_:0,std::memory_order_release);
     status_.store(status, std::memory_order_release);
-    std::lock_guard<std::mutex> lock(statusTextMutex_);
-    statusText_ = text;
 }
 
 uint32_t WorkerClient::calculateBlockFrames() const noexcept
@@ -695,9 +716,17 @@ bool WorkerClient::processOneBlock()
     }
 
     const DWORD timeout = std::max<DWORD>(5000, static_cast<DWORD>(parameters_[kParamBlockMs].load() * 8.0f));
-    const DWORD wait = WaitForSingleObject(ipc_->responseEvent, timeout);
-    if (wait != WAIT_OBJECT_0) {
-        setStatus(kStatusError, "RVC inference timed out");
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeout);
+    DWORD wait=WAIT_TIMEOUT;
+    while(!stopRequested_.load(std::memory_order_acquire)&&enabled_.load(std::memory_order_acquire)){
+        wait=WaitForSingleObject(ipc_->responseEvent,20);
+        if(wait!=WAIT_TIMEOUT)break;
+        if(WaitForSingleObject(ipc_->process,0)==WAIT_OBJECT_0){setStatus(kStatusError,"Python worker exited during inference");return false;}
+        if(std::chrono::steady_clock::now()>=deadline)break;
+    }
+    if(stopRequested_.load(std::memory_order_acquire)||!enabled_.load(std::memory_order_acquire))return false;
+    if(wait!=WAIT_OBJECT_0){
+        setStatus(kStatusError,"RVC inference timed out or wait failed");
         return false;
     }
     const int workerState = readAt<int32_t>(ipc_->view, 8);
@@ -738,6 +767,8 @@ void WorkerClient::threadMain()
         const bool enabled = enabled_.load(std::memory_order_acquire);
         const uint64_t requestedVersion = configVersion_.load(std::memory_order_acquire);
         const uint64_t requestedModel = modelVersion_.load(std::memory_order_acquire);
+        statusContextModel_=ipc_?activeModel:requestedModel;
+        statusContextConfig_=ipc_?activeVersion:requestedVersion;
         if (retryConfig != requestedVersion || retryModel != requestedModel) {
             retryConfig = requestedVersion;
             retryModel = requestedModel;
@@ -778,6 +809,7 @@ void WorkerClient::threadMain()
                 continue;
             }
             activeVersion = requestedVersion;
+            statusContextModel_=activeModel;statusContextConfig_=activeVersion;
             blockFrames_.store(calculateBlockFrames(), std::memory_order_relaxed);
             latencyFrames_.store(blockFrames_.load() * 2, std::memory_order_relaxed);
             droppedBlocks_.store(0, std::memory_order_relaxed);
@@ -846,6 +878,7 @@ void WorkerClient::threadMain()
             Paths paths;
             uint64_t nextModel;
             { std::lock_guard<std::mutex> lock(pathsMutex_); paths = paths_; nextModel = modelVersion_.load(std::memory_order_acquire); }
+            statusContextModel_=nextModel;statusContextConfig_=activeVersion;
             if (!reloadModel(paths, activeVersion)) {
                 ++failures;
                 stopWorker();
