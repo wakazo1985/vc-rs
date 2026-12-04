@@ -1,8 +1,8 @@
-name: Stage15 deploy verified Stage14 CUDA distribution and validate packaged VST3
+name: Stage16 extracted CUDA runtime and official backend guard
 on:
   push:
     branches:
-      - audit/stage15-verified-deployment-20261204
+      - audit/stage16-packaged-runtime-20261204
 permissions:
   contents: read
   actions: read
@@ -13,12 +13,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify current product and retired sources
         run: |
-          git fetch --no-tags --depth=1 origin d4ec772623bcc0ba2007242f6b245833f67b7629
+          git fetch --no-tags --depth=1 origin 01176a4870c303436be9d71ee335002f0cd10732
           git diff --exit-code FETCH_HEAD HEAD -- integration .github/workflows/official-rvc-last-rvc-package.yml
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
           python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
           python3 integration/audit/filter_matches.py
-  deployed-vst3:
+  deployed-runtime:
     needs: source-audit
     runs-on: windows-2022
     timeout-minutes: 60
@@ -27,72 +27,83 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12.10'
-      - name: Download the actual Stage14 distribution
+      - name: Download exact Stage14 archive
         uses: actions/download-artifact@v4
         with:
           name: VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate
           run-id: 47274710963
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: candidate
-      - name: Verify distribution layout and deploy VST3 outside build directory
-        shell: powershell
-        run: |
-          $zip = Join-Path $PWD 'candidate\VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip'
-          $dest = Join-Path $env:RUNNER_TEMP 'Stage15 deployed VST3'
-          $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
-          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Distribution SHA256 mismatch' }
-          $script = @'
-          import pathlib, sys, zipfile
-          p,d=map(pathlib.Path,sys.argv[1:])
-          with zipfile.ZipFile(p) as z:
-              files=set(z.namelist())
-              required=['README-JA.md','Control.url','RVC/runtime/python.exe','RVC/infer/rtrvc.py','RVC/configs/config.py','RVC/assets/hubert_base/pytorch_model.bin','RVC/assets/rmvpe/rmvpe.pt','RVC/runtime/Lib/site-packages/torch/lib/torch_cuda.dll','VST3/RVCRealtime.vst3/Contents/x86_64-win/RVCRealtime.vst3','VST3/RVCRealtime.vst3/Contents/Resources/worker/rvc_worker.py']
-              required += [f'RVC/models/{m}/model.{e}' for m in ('Roo','D','Russell','Joyca') for e in ('pth','index')]
-              missing=[f for f in required if f not in files]
-              if missing: raise RuntimeError(f'Missing distribution paths: {missing}')
-              assert z.read('Control.url').decode('utf-8-sig').splitlines()==['[InternetShortcut]','URL=http://127.0.0.1:18765/control.html']
-              assert z.read('VST3/RVCRealtime.vst3/Contents/Resources/worker/rvc_worker.py')==pathlib.Path('integration/worker/rvc_worker.py').read_bytes()
-              prefix='VST3/RVCRealtime.vst3/'
-              for name in sorted(files):
-                  if name.startswith(prefix) and not name.endswith('/'):
-                      rel=pathlib.PurePosixPath(name).relative_to('VST3')
-                      if '..' in rel.parts: raise RuntimeError(name)
-                      target=d.joinpath(*rel.parts)
-                      target.parent.mkdir(parents=True,exist_ok=True)
-                      target.write_bytes(z.read(name))
-              print('STAGE15_DEPLOY_LAYOUT_PASS',len(required),'required paths')
-          '@
-          $script | python - "$zip" "$dest"
-          if ($LASTEXITCODE -ne 0) { throw 'Deployment layout failed' }
-          "DEPLOYED_VST3=$dest\RVCRealtime.vst3" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Retrieve official validator SDK revision
-        shell: powershell
-        run: |
-          git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C RVC-Official checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git -C RVC-Official submodule update --init --recursive
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (@(git -C RVC-Official submodule status --recursive | Where-Object { $_ -match '^[-+U]' }).Count -ne 0) { throw 'SDK revision mismatch' }
-      - name: Prepare SDK using unchanged official dependency script
+      - name: Extract actual installed runtime and source
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          & .\RVC-Official\RVCRealtimeVST\scripts\prepare-dependencies.ps1
-          if (!(Test-Path -LiteralPath 'RVC-Official\RVCRealtimeVST\third_party\iPlug2\Dependencies\IPlug\VST3_SDK\CMakeLists.txt' -PathType Leaf)) { throw 'SDK preparation failed' }
-      - name: Compile official Steinberg validator using upstream options
+          $zip = Join-Path $PWD 'candidate\VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip'
+          $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Archive SHA256 mismatch' }
+          $dest = Join-Path $env:RUNNER_TEMP 'RVC installed'
+          $code = @'
+          import pathlib, sys, zipfile, shutil
+          archive,dest=map(pathlib.Path,sys.argv[1:])
+          dest.mkdir(parents=True,exist_ok=True)
+          with zipfile.ZipFile(archive) as z:
+              entries=z.infolist()
+              size=sum(e.file_size for e in entries)
+              free=shutil.disk_usage(dest).free
+              print('STAGE16_EXTRACT',len(entries),'unpacked_bytes',size,'free_bytes',free)
+              if free<size+256*1024**2: raise RuntimeError('Insufficient extraction space')
+              for e in entries:
+                  p=pathlib.PurePosixPath(e.filename)
+                  if p.is_absolute() or '..' in p.parts or any(':' in k or chr(92) in k for k in p.parts):
+                      raise RuntimeError('Unsafe archive member')
+              z.extractall(dest)
+          '@
+          $code | python - "$zip" "$dest"
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime extraction failed' }
+          "DEPLOY_ROOT=$dest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Verify extracted runtime isolation and official inference imports
         shell: powershell
         run: |
-          $sdk = Join-Path $PWD 'RVC-Official\RVCRealtimeVST\third_party\iPlug2\Dependencies\IPlug\VST3_SDK'
-          $short = Join-Path $env:RUNNER_TEMP 'Stage15-vst3sdk'
-          New-Item -ItemType Junction -Path $short -Target $sdk | Out-Null
-          $build = Join-Path $env:RUNNER_TEMP 'Stage15-validator'
-          cmake -S $short -B $build -G "Visual Studio 17 2022" -A x64 -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build $build --config Release --target validator --parallel
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $validator = Join-Path $build 'bin\Release\validator.exe'
-          if (!(Test-Path -LiteralPath $validator -PathType Leaf)) { throw 'Validator executable missing' }
-          & $validator "$env:DEPLOYED_VST3"
-          if ($LASTEXITCODE -ne 0) { throw 'Deployed VST3 validator failed' }
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:DEPLOY_ROOT 'RVC'
+          $portable = Join-Path $root 'runtime\python.exe'
+          $worker = Join-Path $env:DEPLOY_ROOT 'VST3\RVCRealtime.vst3\Contents\Resources\worker\rvc_worker.py'
+          if ((Get-FileHash -LiteralPath $worker).Hash -ne (Get-FileHash -LiteralPath 'integration/worker/rvc_worker.py').Hash) { throw 'Worker source mismatch' }
+          Remove-Item Env:PYTHONPATH,Env:PYTHONHOME -ErrorAction SilentlyContinue
+          $code = @'
+          import importlib.util, os, pathlib, sys
+          root,worker=map(pathlib.Path,sys.argv[1:])
+          runtime=(root/'runtime').resolve()
+          assert pathlib.Path(sys.executable).resolve()==runtime/'python.exe'
+          assert pathlib.Path(sys.prefix).resolve()==runtime
+          os.chdir(root)
+          sys.path.insert(0,str(root))
+          sys.argv=[str(worker)]
+          import torch, torchaudio, faiss, librosa, transformers
+          from configs.config import Config
+          from infer import rtrvc
+          from tools.cuda_graph import run_cuda_graph
+          for mod in (torch,torchaudio,faiss,librosa,transformers):
+              assert pathlib.Path(mod.__file__).resolve().is_relative_to(runtime), mod.__file__
+          assert torch.__version__=='2.7.1+cu128'
+          assert torchaudio.__version__=='2.7.1+cu128'
+          assert torch.version.cuda=='12.8'
+          spec=importlib.util.spec_from_file_location('packaged_worker',worker)
+          module=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(module)
+          config=Config()
+          if torch.cuda.is_available():
+              module.verify_runtime_backend(torch,config)
+              print('STAGE16_CUDA_BACKEND_AVAILABLE')
+          else:
+              try:
+                  module.verify_runtime_backend(torch,config)
+              except RuntimeError as exc:
+                  assert 'CPU fallback is disabled' in str(exc),str(exc)
+                  print('STAGE16_CPU_FALLBACK_BLOCKED')
+              else:
+                  raise AssertionError('CUDA package silently accepted CPU')
+          print('STAGE16_PACKAGED_RUNTIME_PASS',sys.executable)
+          '@
+          $code | & $portable -I -B - "$root" "$worker"
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged runtime verification failed' }
