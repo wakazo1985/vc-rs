@@ -1,5 +1,4 @@
-#include "HotkeyState.hpp"
-#include "http/LocalControl.hpp"
+#include "http/LocalControl.hpp" // Winsock precedes Windows.h
 #include <iostream>
 #include <string>
 #include <thread>
