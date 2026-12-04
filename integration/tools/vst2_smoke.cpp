@@ -107,7 +107,8 @@ bool testDetector()
 }
 
 // Test-only: slow host pumping permits CPU functional checks without claiming realtime throughput.
-bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=false)
+using PluginEntry = AEffect* (VSTCALLBACK*)(audioMasterCallback);
+bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=false,PluginEntry standbyFactory=nullptr)
 {
     using namespace std::chrono_literals;
     constexpr VstInt32 frames = 6240;
@@ -171,6 +172,20 @@ bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=fals
         std::abs(effect->getParameter(effect,16)-expected[6]) > 1e-5f ||
         std::abs(effect->getParameter(effect,19)-expected[9]) > 1e-5f) return false;
     effect->setParameter(effect,13,expected[3]);
+    // Test-only lifetime: close a real competing plugin before releasing the owner.
+    struct Standby {
+        AEffect* e=nullptr;
+        ~Standby(){if(e){e->dispatcher(e,effMainsChanged,0,0,nullptr,0.f);e->dispatcher(e,effClose,0,0,nullptr,0.f);}}
+    } standby;
+    std::vector<float> standbyLeft(frames),standbyRight(frames);
+    float* standbyOutputs[]={standbyLeft.data(),standbyRight.data()};
+    auto pumpStandby=[&](){
+        if(!standby.e)return true;
+        std::fill(standbyLeft.begin(),standbyLeft.end(),std::numeric_limits<float>::quiet_NaN());
+        std::fill(standbyRight.begin(),standbyRight.end(),std::numeric_limits<float>::quiet_NaN());
+        standby.e->processReplacing(standby.e,inputs,standbyOutputs,frames);
+        return validDry(measure(in,standbyLeft,standbyRight));
+    };
     const int sequence[] = {1,1,2,2,0,2,3,3,4,4,0,4,1,0};
     bool success = true;
     int totalSilent=0;
@@ -194,6 +209,7 @@ bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=fals
         while (std::chrono::steady_clock::now() < deadline && valid < 3) {
             dispatchMessages();
             last = pump();
+            if(!pumpStandby())fail("standby did not emit original audio");
             if (!last.finite || last.stereoError > 1e-6) fail("nonfinite or stereo mismatch");
             const bool dry = validDry(last);
             const bool delayedDry=last.hasDelay && last.delayedDryError<=kTestTolerance && !dry;
@@ -245,6 +261,22 @@ bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=fals
         if (effect->getParameter(effect, engine) < 0.5f) fail("engine off");
         if (slot != 0 && slot != prior && dryBlocks == 0) fail("missing original output during transition");
         if (!success) break;
+        if(standbyFactory && slot==1 && !standby.e){
+            standby.e=standbyFactory(hostCallback);
+            if(!standby.e||!standby.e->dispatcher||!standby.e->processReplacing)return false;
+            standby.e->dispatcher(standby.e,effOpen,0,0,nullptr,0.f);
+            standby.e->dispatcher(standby.e,effSetSampleRate,0,0,nullptr,48000.f);
+            standby.e->dispatcher(standby.e,effSetBlockSize,0,frames,nullptr,0.f);
+            standby.e->dispatcher(standby.e,effMainsChanged,0,1,nullptr,0.f);
+            standby.e->setParameter(standby.e,engine,1.f);
+            standby.e->setParameter(standby.e,character,.75f);
+            for(int j=0;j<25;++j){
+                dispatchMessages();if(!pumpStandby())return false;
+                std::this_thread::sleep_for(20ms);
+            }
+            if(workerLaunchCount()!=startCount+1)return false;
+            std::cout<<"STAGE12_STANDBY_DRY_PASS owner converting, competing plugin original, one Worker launch"<<std::endl;
+        }
         prior = slot;
     }
     // Keep a character selected while disabling the engine. The upstream
@@ -266,6 +298,10 @@ bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=fals
              <<" steady_silent_blocks="<<totalSilent<<" paced_cpu_only=1"<<std::endl;
     // Functional tests and continuous-audio acceptance are distinct.
     // Strict mode must fail if any non-silent input produced a silent wet block.
+    if(standbyFactory){
+        if(!standby.e||workerLaunchCount()!=startCount+1)return false;
+        std::cout<<"STAGE12_ONE_WORKER_PASS across actual model selection sequence"<<std::endl;
+    }
     return success && (!strictAudio || totalSilent==0);
 }
 
@@ -368,7 +404,8 @@ int main(int argc, char** argv)
 {
     if(argc==2&&std::string(argv[1])=="--self-test")return testDetector()?EXIT_SUCCESS:EXIT_FAILURE;
     const bool strictAudio=argc==3&&std::string(argv[2])=="--switch-strict";
-    const bool switchTest=argc==3&&(std::string(argv[2])=="--switch"||strictAudio);
+    const bool ownerTest=argc==3&&std::string(argv[2])=="--switch-owner";
+    const bool switchTest=argc==3&&(std::string(argv[2])=="--switch"||strictAudio||ownerTest);
     const bool htmlTest = argc == 5 && (std::string(argv[2]) == "--html-settings" || std::string(argv[2]) == "--html-restore");
     if (argc != 2 && !switchTest && !htmlTest) {
         std::cerr << "Usage: rvc-vst2-smoke <plugin.dll>\n";
@@ -427,7 +464,7 @@ int main(int argc, char** argv)
         maxError = std::max(maxError, std::abs(outputRight[index] - mono));
     }
 
-    const bool selectionOk = (!switchTest || testSelection(effect, launchBaseline,strictAudio)) &&
+    const bool selectionOk = (!switchTest || testSelection(effect, launchBaseline,strictAudio,ownerTest?pluginMain:nullptr)) &&
         (!htmlTest || (testHtmlSettings(effect,argv[3],argv[4],std::string(argv[2])=="--html-restore") && workerLaunchCount()==launchBaseline));
     const VstInt32 inputsCount = effect->numInputs;
     const VstInt32 outputsCount = effect->numOutputs;
