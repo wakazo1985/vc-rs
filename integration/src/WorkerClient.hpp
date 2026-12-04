@@ -55,6 +55,7 @@ public:
     }
     // Status belongs to a model/config request, not merely the latest worker event.
     bool errorForGeneration(uint64_t generation) const noexcept;
+    bool terminalErrorForGeneration(uint64_t generation) const noexcept { return terminalError_.load(std::memory_order_acquire)&&errorForGeneration(generation); }
     std::string auditAudio(uint64_t generation) const;
     int status() const noexcept { return status_.load(std::memory_order_acquire); }
     float inferMs() const noexcept { return inferMs_.load(std::memory_order_relaxed); }
@@ -94,10 +95,10 @@ private:
     std::atomic<uint64_t> auditReason_{0},auditGot_{0},auditPrime_{0},auditOut_{0},auditIn_{0};
     std::atomic<uint64_t> auditInFlight_{0},auditLastCompleted_{0},auditLastRoundTrip_{0},auditGeneration_{0},auditDrops_{0};
     std::atomic<float> auditInfer_{0};
-    Paths pathsSnapshot() const;
-    void setStatus(int status, const std::string& text);
+    void setStatus(int status, const std::string& text, bool terminal=false);
     uint64_t statusContextModel_=0,statusContextConfig_=0; // worker thread only
     std::atomic<uint64_t> errorModel_{0},errorConfig_{0};
+    std::atomic<bool> terminalError_{false};
     uint32_t calculateBlockFrames() const noexcept;
     std::string writeWorkerConfig(const Paths& paths, std::string& error, const std::wstring& overridePath = {}) const;
 
