@@ -13,6 +13,8 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
+#include <vector>
 namespace voicebank {
 inline constexpr int kControlPort = 18765;
 struct ControlCommand {
@@ -32,42 +34,79 @@ class DiagnosticLog {
   uint64_t dropped_=0;
   std::thread writer_;
   static constexpr size_t kHistory=8192,kPending=2048,kBytes=8u*1024u*1024u;
+  // Keep eight historical diagnostic files in addition to the current four.
+  // Only our exact filename pattern is eligible; never remove Worker logs.
+  static void Prune(const std::filesystem::path& dir,const std::string& prefix) {
+    std::vector<std::filesystem::directory_entry> old;
+    for(const auto& e:std::filesystem::directory_iterator(dir)){
+      if(!e.is_regular_file())continue;
+      const auto n=e.path().filename().string();
+      if(n.rfind("diagnostics_",0)!=0||n.rfind(prefix,0)==0||n.size()<19||
+          n.substr(n.size()-4)!=".log")continue;
+      const auto token=n.substr(12,n.size()-16);
+      const auto split=token.find('_');
+      if(split==std::string::npos||split==0||split+2!=token.size()||
+         token.back()<'0'||token.back()>'3')continue;
+      if(token.substr(0,split).find_first_not_of("0123456789")!=std::string::npos)continue;
+      old.push_back(e);
+    }
+    std::sort(old.begin(),old.end(),[](const auto& a,const auto& b){return a.path().filename()>b.path().filename();});
+    for(size_t i=8;i<old.size();++i){std::error_code ec;std::filesystem::remove(old[i].path(),ec);}
+  }
   void Run() noexcept {
     try{
       const auto dir=std::filesystem::temp_directory_path()/"RVCRealtime"/"logs";
-      std::filesystem::create_directories(dir);
       const auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
       const std::string prefix="diagnostics_"+std::to_string(stamp)+"_";
       unsigned segment=0;
-      std::ofstream file;
       size_t bytes=0;
-      auto open=[&]{
-        file.close();file.clear();
-        const auto path=dir/(prefix+std::to_string(segment%4)+".log");
-        file.open(path,std::ios::binary|std::ios::trunc);
-        bytes=0;diskError_.store(!file);
-        if(file){file<<"RVC diagnostic session "<<stamp<<" segment "<<segment<<"\n";bytes=static_cast<size_t>(file.tellp());}
-      };
-      open();
+      std::filesystem::path path;
+      bool initialized=false;
       for(;;){
         std::deque<std::string> batch;
         uint64_t lost=0;
+        bool stop=false;
         {
           std::unique_lock<std::mutex> lock(mutex_);
           wake_.wait_for(lock,std::chrono::milliseconds(500),[this]{return stopping_;});
-          pending_.swap(batch);lost=dropped_;
-          if(stopping_&&batch.empty())break;
+          pending_.swap(batch);lost=dropped_;stop=stopping_;
         }
+        if(batch.empty()&&stop)break;
         if(batch.empty())continue;
-        if(!file)open();
-        for(const auto& row:batch){
-          if(!file){diskError_.store(true);break;}
-          if(bytes+row.size()+1>kBytes){++segment;open();}
-          if(!file)break;
-          file<<row<<'\n';bytes+=row.size()+1;
+        bool ok=true;
+        try{
+          if(!initialized){
+            std::filesystem::create_directories(dir);
+            Prune(dir,prefix);
+            path=dir/(prefix+"0.log");initialized=true;
+          }
+          while(!batch.empty()){
+            const auto& row=batch.front();
+            const std::string entry=row+"\n";
+            if(bytes+entry.size()>kBytes){
+              const auto next=dir/(prefix+std::to_string((segment+1)%4)+".log");
+              std::ofstream reset(next,std::ios::binary|std::ios::trunc);
+              if(!reset){ok=false;break;}
+              reset.close();if(!reset){ok=false;break;}
+              ++segment;bytes=0;path=next;
+            }
+            // Flush before removing a row from the pending batch. On failure,
+            // retain unsaved rows for a later attempt. Partial writes may repeat.
+            std::ofstream file(path,std::ios::binary|std::ios::app);
+            if(!file){ok=false;break;}
+            file.write(entry.data(),static_cast<std::streamsize>(entry.size()));
+            file.flush();file.close();
+            if(!file){ok=false;break;}
+            bytes+=entry.size();batch.pop_front();
+          }
+        }catch(...){ok=false;}
+        diskError_.store(!ok);
+        if(!batch.empty()){
+          std::lock_guard<std::mutex> lock(mutex_);
+          if(stop){dropped_+=batch.size();break;}
+          while(!batch.empty()){pending_.push_front(std::move(batch.back()));batch.pop_back();}
+          while(pending_.size()>kPending){pending_.pop_front();++dropped_;}
         }
-        if(file){file<<"writer_queue_dropped_total="<<lost<<'\n';bytes+=64;file.flush();}
-        diskError_.store(!file);
       }
     }catch(...){diskError_.store(true);}
   }
@@ -90,7 +129,7 @@ public:
   std::string State(){
     std::lock_guard<std::mutex> lock(mutex_);
     return std::string("{\"enabled\":true,\"disk_error\":")+(diskError_.load()?"true":"false")+
-      ",\"recent_rows\":"+std::to_string(history_.size())+",\"dropped_rows\":"+std::to_string(dropped_)+"}";
+      ",\"recent_rows\":"+std::to_string(history_.size())+",\"pending_rows\":"+std::to_string(pending_.size())+",\"dropped_rows\":"+std::to_string(dropped_)+"}";
   }
   std::string Recent(){
     std::lock_guard<std::mutex> lock(mutex_);
