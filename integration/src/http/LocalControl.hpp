@@ -80,12 +80,12 @@ public:
     });
     server.Post("/select",[this](const auto& req,auto& res){
       ControlCommand c;c.kind=ControlCommand::Select;
-      if(!req.has_param("slot")||!ParseNumber(req.get_param_value("slot"),0,4,c.slot)){res.status=400;return;}
+      if(req.params.count("slot")!=1||!ParseNumber(req.get_param_value("slot"),0,4,c.slot)){res.status=400;return;}
       Queue(c,res);
     });
     server.Post("/keys",[this](const auto& req,auto& res){
       ControlCommand c;c.kind=ControlCommand::SaveKeys;
-      for(unsigned i=0;i<c.keys.size();++i){auto name="k"+std::to_string(i);if(!req.has_param(name)||!ParseNumber(req.get_param_value(name),1,24,c.keys[i])){res.status=400;return;}}
+      for(unsigned i=0;i<c.keys.size();++i){auto name="k"+std::to_string(i);if(req.params.count(name)!=1||!ParseNumber(req.get_param_value(name),1,24,c.keys[i])){res.status=400;return;}}
       if(!ValidHotkeys(c.keys)){res.status=400;return;}Queue(c,res);
     });
     // Use the same pinned httplib form encoding as its Client::Post implementation.
@@ -99,6 +99,8 @@ public:
       // Unlike the existing Tanuesa select endpoint, settings can change executable
       // paths. Accept only same-origin browser requests, not cross-site forms.
       if(req.get_header_value("Origin")!="http://127.0.0.1:"+std::to_string(port)){res.status=403;return;}
+      // Reject ambiguous fields before accepting an operation. Params is a multimap.
+      for(const auto& item:req.params){if(req.params.count(item.first)!=1){res.status=400;return;}}
       ControlCommand c;c.kind=ControlCommand::SaveSettings;c.settings=req.params;
       Queue(std::move(c),res);
     });
