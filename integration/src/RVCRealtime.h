@@ -90,6 +90,7 @@ private:
  #endif
   // Publish slot and generation together (low 3 bits: slot+1).
   std::atomic<uint64_t> mAudibleState {0};
+  std::atomic<uint64_t> mAudioCallbackId{0};
   static int AudibleSlot(uint64_t state) noexcept {return static_cast<int>(state&7u)-1;}
   static uint64_t AudibleGeneration(uint64_t state) noexcept {return state>>3;}
   std::atomic<uint64_t> mAuditRead{0};
