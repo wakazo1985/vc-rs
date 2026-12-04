@@ -24,6 +24,7 @@ inline bool ValidHotkeys(const HotkeyMapping& keys) noexcept {
 // wins if multiple character presses precede a host idle. Echo level is separate.
 class HotkeyEvents {
   unsigned down_=0;
+  unsigned mismatch_=0;
   std::atomic<int> pending_{-1};
   // One snapshot contains both the held bit and the transition number.
   // A release/repress between audio callbacks must not look like one hold.
@@ -35,11 +36,12 @@ class HotkeyEvents {
   }
 public:
   void Reset(unsigned down=0) noexcept {
-    down_=down; pending_.store(-1); SetEcho(false);
+    down_=down; mismatch_=0; pending_.store(-1); SetEcho(false);
   }
   void Event(unsigned slot, bool pressed) noexcept {
     if (slot>=6) return;
     const unsigned bit=1u<<slot;
+    mismatch_ &= ~bit; // an actual hook event takes precedence
     if (!pressed) {
       down_ &= ~bit;
       if (slot==5) SetEcho(false);
@@ -49,6 +51,18 @@ public:
     down_ |= bit;
     if (slot==5) SetEcho(true);
     else pending_.store(static_cast<int>(slot));
+  }
+  // Recover a missed event using two consecutive physical-state samples.
+  // WH_KEYBOARD_LL is called before Windows updates async key state, so
+  // a single contradictory sample must not reverse a valid hook event.
+  void Reconcile(unsigned physicalDown) noexcept {
+    const unsigned mismatch=(physicalDown ^ down_) & 0x3fu;
+    const unsigned confirmed=mismatch & mismatch_;
+    for (unsigned i=0;i<6;++i) {
+      const unsigned bit=1u<<i;
+      if (confirmed & bit) Event(i,(physicalDown & bit)!=0);
+    }
+    mismatch_=mismatch & ~confirmed;
   }
   int TakeSelection() noexcept { return pending_.exchange(-1); }
   uint64_t EchoState() const noexcept { return echoState_.load(); }
@@ -91,6 +105,14 @@ class HotkeyCapture {
   std::atomic<bool> active_{false};
   std::atomic<DWORD> error_{0};
   static inline thread_local HotkeyCapture* instance_=nullptr;
+  // Recovery only: normal presses/releases still use the Windows hook.
+  static constexpr DWORD kRecoveryPollMs=10;
+  unsigned PhysicalDown() const noexcept {
+    unsigned down=0;
+    for (unsigned i=0;i<keys_.size();++i)
+      if (GetAsyncKeyState(VK_F1+keys_[i]-1)&0x8000) down|=1u<<i;
+    return down;
+  }
 
   static LRESULT CALLBACK Hook(int code, WPARAM message, LPARAM data) noexcept {
     if (code==HC_ACTION && instance_) {
@@ -123,22 +145,33 @@ class HotkeyCapture {
       error_.store(GetLastError()); instance_=nullptr;
       initialized.set_value(false); return;
     }
-    unsigned down=0;
-    for (unsigned i=0;i<keys_.size();++i)
-      if (GetAsyncKeyState(VK_F1+keys_[i]-1)&0x8000) down|=1u<<i;
-    events_.Reset(down);
+    events_.Reset(PhysicalDown());
     active_.store(true);
     initialized.set_value(true);
     // Microsoft MsgWaitForMultipleObjectsEx: a stop event remains
     // signaled even if the message queue cannot accept another message.
+    // Microsoft LowLevelKeyboardProc: hooks may be silently removed;
+    // GetAsyncKeyState must be queried outside the callback.
+    // https://learn.microsoft.com/windows/win32/winmsg/lowlevelkeyboardproc
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getasynckeystate
     bool quit=false;
+    auto lastPoll=GetTickCount64();
     while (!quit) {
-      const DWORD wait=MsgWaitForMultipleObjectsEx(1,&stopEvent_,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+      const DWORD wait=MsgWaitForMultipleObjectsEx(1,&stopEvent_,kRecoveryPollMs,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
       if (wait==WAIT_OBJECT_0) break;
-      if (wait!=WAIT_OBJECT_0+1) { error_.store(GetLastError()); break; }
-      while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
-        if (msg.message==WM_QUIT || WaitForSingleObject(stopEvent_,0)==WAIT_OBJECT_0) { quit=true; break; }
-        TranslateMessage(&msg); DispatchMessageW(&msg);
+      if (wait!=WAIT_OBJECT_0+1 && wait!=WAIT_TIMEOUT) { error_.store(GetLastError()); break; }
+      if (wait==WAIT_OBJECT_0+1) {
+        while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+          if (msg.message==WM_QUIT || WaitForSingleObject(stopEvent_,0)==WAIT_OBJECT_0) { quit=true; break; }
+          TranslateMessage(&msg); DispatchMessageW(&msg);
+          // Bound message draining so unrelated input cannot starve recovery.
+          if (GetTickCount64()-lastPoll>=kRecoveryPollMs) break;
+        }
+      }
+      const auto now=GetTickCount64();
+      if (!quit && now-lastPoll>=kRecoveryPollMs) {
+        events_.Reconcile(PhysicalDown());
+        lastPoll=now;
       }
     }
     UnhookWindowsHookEx(hook);
