@@ -76,11 +76,10 @@ private:
   void PollHotkeys();
   void ServiceLocalControl();
   bool ApplyHtmlSettings(const voicebank::ControlCommand& command);
-  void LoadHtmlSettings();
+  void LoadHtmlSettings(bool loadLegacyPaths=false);
   void ServiceWorkerSelection();
   void ApplyVoiceParameters(int slot);
   std::unique_ptr<voicebank::LocalControl> mLocalControl;
-  bool mControlStarted = false;
 #if IPLUG_DSP
   void ProcessVoiceBlock(sample** inputs, sample** outputs, int nFrames);
   std::unique_ptr<Sherbert::Delay> mHoldEcho;
@@ -91,7 +90,6 @@ private:
   std::atomic<int> mAudibleSlot {-1};
   std::atomic<uint64_t> mAuditRead{0};
   std::atomic<bool> mAuditConverted{false};
-  std::atomic<bool> mDiagnosticEnabled{true};
   std::atomic<uint64_t> mDiagBlocks{0},mDiagFrames{0},mDiagQuietFrames{0},mDiagMissingFrames{0},mDiagClipSamples{0},mDiagInvalidSamples{0};
   std::atomic<float> mDiagInputPeak{0},mDiagOutputPeak{0};
   uint64_t mDiagLastTick=0,mDiagSwitchTick=0,mDiagLastSettingsTick=0;
