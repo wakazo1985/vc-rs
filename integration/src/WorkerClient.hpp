@@ -45,7 +45,7 @@ public:
             readyConfigVersion_.load(std::memory_order_acquire) == configVersion_.load(std::memory_order_acquire);
     }
     // Separate selected-model conversion history from temporary queue readiness.
-    // Upstream wet shortages are zero-filled; do not switch voice on a recovery.
+    // Historical conversion flag is diagnostic only; full current blocks are required for wet output.
     bool hasConvertedGeneration(uint64_t generation) const noexcept {
         return generation != 0 && enabled_.load(std::memory_order_acquire) &&
             !paused_.load(std::memory_order_acquire) &&
@@ -53,6 +53,9 @@ public:
             modelVersion_.load(std::memory_order_acquire) == generation &&
             readyConfigVersion_.load(std::memory_order_acquire) == configVersion_.load(std::memory_order_acquire);
     }
+    // Status belongs to a model/config request, not merely the latest worker event.
+    bool errorForGeneration(uint64_t generation) const noexcept;
+    std::string auditAudio(uint64_t generation) const;
     int status() const noexcept { return status_.load(std::memory_order_acquire); }
     float inferMs() const noexcept { return inferMs_.load(std::memory_order_relaxed); }
     float droppedBlocks() const noexcept { return static_cast<float>(droppedBlocks_.load(std::memory_order_relaxed)); }
@@ -92,6 +95,8 @@ private:
     std::atomic<float> auditInfer_{0};
     Paths pathsSnapshot() const;
     void setStatus(int status, const std::string& text);
+    uint64_t statusContextModel_=0,statusContextConfig_=0; // worker thread only
+    std::atomic<uint64_t> errorModel_{0},errorConfig_{0};
     uint32_t calculateBlockFrames() const noexcept;
     std::string writeWorkerConfig(const Paths& paths, std::string& error, const std::wstring& overridePath = {}) const;
 
