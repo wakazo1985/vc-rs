@@ -15,6 +15,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <utility>
 #include <limits>
 #include <array>
 
@@ -137,11 +138,28 @@ bool testDetector()
     if(validWet(measure(in,bad,bad,&delayed))||validDry(measure(in,bad,bad,&delayed)))return false;
     if(validWet(measure(in,inf,inf,&delayed)))return false;
     if(validWet(measure(in,wet,std::vector<float>{.3f,-.1f},&delayed)))return false;
-    const std::vector<float> dc(4,.1f),gain{.05f,.1f,-.05f,-.1f},
-        shifted{.2f,.3f,0.f,-.1f}, delayedGain{.1f,-.05f,-.1f,.05f},
-        inverted{-.1f,-.2f,.1f,.2f}, dcOffsetGain{.15f,.2f,.05f,0.f};
-    for(const auto* fake:{&dc,&gain,&shifted,&delayedGain,&inverted,&dcOffsetGain})
-        if(validWet(measure(in,*fake,*fake,&delayed)))return false;
+    // Generate affine fixtures mathematically from the actual reference.
+    // A hand-typed sign error previously made delayedGain a non-affine signal.
+    const auto affine=[](const std::vector<float>& x,float a,float b){
+        auto y=x;for(auto& v:y)v=a*v+b;return y;
+    };
+    const std::vector<std::pair<const char*,std::vector<float>>> cases{
+        {"DC",affine(in,0.f,.1f)},
+        {"gain",affine(in,.5f,0.f)},
+        {"offset",affine(in,1.f,.1f)},
+        {"delayed gain",affine(delayed,.5f,0.f)},
+        {"polarity",affine(in,-1.f,0.f)},
+        {"gain plus offset",affine(in,.5f,.1f)}
+    };
+    for(const auto& item:cases){
+        const auto m=measure(in,item.second,item.second,&delayed);
+        if(validWet(m)){
+            std::cerr<<"STAGE13_DETECTOR_FAIL case="<<item.first
+                     <<" residual="<<m.affineDryError
+                     <<" delayed_residual="<<m.affineDelayedError<<"\n";
+            return false;
+        }
+    }
     if(validWet(measure(in,wet,wet,&bad)))return false;
     if(validWet(measure(in,wet,wet,&inf)))return false;
     if(!validWet(measure(in,wet,wet,&delayed)))return false;
