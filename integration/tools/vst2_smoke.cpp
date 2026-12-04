@@ -337,6 +337,16 @@ bool testHtmlSettings(AEffect* effect,const char* root,const char* python,bool r
             std::cerr<<"Invalid path was not rejected without changing runtime state\n";return false;
         }
         if(!waitSave(values,"settings_saved"))return false;
+        // Reject invalid updates after a valid save, not only during first setup.
+        auto badUpdate=values;
+        put(badUpdate,"p13","17"); put(badUpdate,"index3",index+".missing");
+        if(!waitSave(badUpdate,"settings_failed"))return false;
+        auto preserved=get();
+        if(value(preserved,"root")!=root||value(preserved,"index3")!=index||
+           std::abs(std::stod(value(preserved,"p13"))-16.0)>1e-6){
+            std::cerr<<"Rejected update changed the saved configuration\n";return false;
+        }
+        std::cout<<"HTML_INVALID_UPDATE_PRESERVED\n";
     }
     auto state=get();
     if(value(state,"root")!=root||value(state,"python")!=python||
