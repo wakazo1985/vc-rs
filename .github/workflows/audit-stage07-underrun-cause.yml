@@ -1,8 +1,8 @@
-name: Stage11 settings persistence and Windows VST regression (no package)
+name: Stage12 cross-process control ownership and Windows VST regression
 on:
   push:
     branches:
-      - audit/stage11-settings-persistence-20261204
+      - audit/stage12-control-ownership-20261204
 permissions:
   contents: read
 jobs:
@@ -148,10 +148,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Verify only Stage11 test changed
+      - name: Verify only Stage12 tests changed
         run: |
-          git fetch --no-tags --depth=1 origin 9689163f0fd7a2703462ea6f6d4f91036a960317
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/tools/vst2_smoke.cpp'
+          git fetch --no-tags --depth=1 origin 765c201adbd35c0f0db281b350a65353b5adc50d
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/tests/instance_lease_test.cpp' ':!integration/tests/CMakeLists.txt'
       - name: Fetch retired code snapshot
         run: git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
       - name: Compare all tracked source lines and token runs
