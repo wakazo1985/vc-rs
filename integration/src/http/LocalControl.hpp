@@ -26,7 +26,7 @@ struct ControlCommand {
 // Always-on bounded history. The audio callback only updates atomics.
 // Disk writes and rotation happen exclusively on the writer thread.
 class DiagnosticLog {
-  std::atomic<bool> diskError_{false};
+  std::atomic<bool> diskError_{false},retentionError_{false};
   std::mutex mutex_;
   std::condition_variable wake_;
   std::deque<std::string> history_,pending_;
@@ -36,7 +36,7 @@ class DiagnosticLog {
   static constexpr size_t kHistory=8192,kPending=2048,kBytes=8u*1024u*1024u;
   // Keep eight historical diagnostic files in addition to the current four.
   // Only our exact filename pattern is eligible; never remove Worker logs.
-  static void Prune(const std::filesystem::path& dir,const std::string& prefix) {
+  static bool Prune(const std::filesystem::path& dir,const std::string& prefix) {
     std::vector<std::filesystem::directory_entry> old;
     for(const auto& e:std::filesystem::directory_iterator(dir)){
       if(!e.is_regular_file())continue;
@@ -51,7 +51,9 @@ class DiagnosticLog {
       old.push_back(e);
     }
     std::sort(old.begin(),old.end(),[](const auto& a,const auto& b){return a.path().filename()>b.path().filename();});
-    for(size_t i=8;i<old.size();++i){std::error_code ec;std::filesystem::remove(old[i].path(),ec);}
+    bool ok=true;
+    for(size_t i=8;i<old.size();++i){std::error_code ec;std::filesystem::remove(old[i].path(),ec);if(ec)ok=false;}
+    return ok;
   }
   void Run() noexcept {
     try{
@@ -62,22 +64,31 @@ class DiagnosticLog {
       size_t bytes=0;
       std::filesystem::path path;
       bool initialized=false;
+      uint64_t reportedDrops=0;
+      auto lastPrune=std::chrono::steady_clock::time_point::min();
       for(;;){
         std::deque<std::string> batch;
-        bool stop=false;
+        bool stop=false;uint64_t lost=0;
         {
           std::unique_lock<std::mutex> lock(mutex_);
           wake_.wait_for(lock,std::chrono::milliseconds(500),[this]{return stopping_;});
-          pending_.swap(batch);stop=stopping_;
+          pending_.swap(batch);stop=stopping_;lost=dropped_;
         }
         if(batch.empty()&&stop)break;
-        if(batch.empty())continue;
+        if(batch.empty()&&lost==reportedDrops)continue;
         bool ok=true;
         try{
           if(!initialized){
             std::filesystem::create_directories(dir);
-            Prune(dir,prefix);
             path=dir/(prefix+"0.log");initialized=true;
+          }
+          const auto now=std::chrono::steady_clock::now();
+          if(lastPrune==std::chrono::steady_clock::time_point::min()||now-lastPrune>=std::chrono::seconds(60)){
+            try{retentionError_.store(!Prune(dir,prefix));}catch(...){retentionError_.store(true);}
+            lastPrune=now;
+          }
+          if(lost!=reportedDrops){
+            batch.push_front("writer_queue_dropped_total="+std::to_string(lost));
           }
           while(!batch.empty()){
             const auto& row=batch.front();
@@ -102,11 +113,15 @@ class DiagnosticLog {
             file.flush();file.close();
             if(!file){ok=false;break;}
             bytes+=chunk.size();
-            for(size_t i=0;i<rows;++i)batch.pop_front();
+            for(size_t i=0;i<rows;++i){
+              if(batch.front().rfind("writer_queue_dropped_total=",0)==0)reportedDrops=lost;
+              batch.pop_front();
+            }
           }
         }catch(...){ok=false;}
         diskError_.store(!ok);
         if(!batch.empty()){
+          if(batch.front().rfind("writer_queue_dropped_total=",0)==0)batch.pop_front();
           std::lock_guard<std::mutex> lock(mutex_);
           if(stop){dropped_+=batch.size();break;}
           while(!batch.empty()){pending_.push_front(std::move(batch.back()));batch.pop_back();}
@@ -134,7 +149,7 @@ public:
   std::string State(){
     std::lock_guard<std::mutex> lock(mutex_);
     return std::string("{\"enabled\":true,\"disk_error\":")+(diskError_.load()?"true":"false")+
-      ",\"recent_rows\":"+std::to_string(history_.size())+",\"pending_rows\":"+std::to_string(pending_.size())+",\"dropped_rows\":"+std::to_string(dropped_)+"}";
+      ",\"retention_error\":"+(retentionError_.load()?"true":"false")+",\"recent_rows\":"+std::to_string(history_.size())+",\"pending_rows\":"+std::to_string(pending_.size())+",\"dropped_rows\":"+std::to_string(dropped_)+"}";
   }
   std::string Recent(){
     std::lock_guard<std::mutex> lock(mutex_);
@@ -151,7 +166,7 @@ class LocalControl {
   ControlCommand pending;
   bool applying=false;
   int selected=0, outputSlot=-1;
-  bool switching=false, workerError=false;
+  bool switching=false, workerError=false, engineEnabled=true, terminalError=false;
   bool echo=false, hotkeyActive=false;
   uint32_t hotkeyError=0;
   HotkeyMapping keys=kDefaultHotkeys;
@@ -212,19 +227,22 @@ async function selectVoice(){
     const id=response.headers.get('X-Control-Command-Id');
     if(!id)throw Error('受付番号なし');
     state.textContent='受付済み / 切替準備中';
-    for(let i=0;i<240;i++){
+    for(;;){
       await new Promise(resolve=>setTimeout(resolve,500));
       const result=await fetch('/status',{cache:'no-store'});
       if(!result.ok)throw Error('HTTP '+result.status);
       const s=await result.json();
       if(s.command_id!==id)throw Error('別の操作が実行されました');
       if(s.completed_id===id&&s.completed_result!=='selected')throw Error(s.completed_result);
-      if(s.completed_id===id&&s.worker_error&&slot!==0)throw Error('Workerエラー');
+      if(s.completed_id===id&&s.selected!==slot)throw Error('別のボイスが選択されました');
+      if(s.completed_id===id&&slot!==0&&!s.engine_enabled)throw Error('エンジンOFF');
+      if(s.completed_id===id&&slot!==0&&s.terminal_error)throw Error('Worker再試行上限');
+      if(s.completed_id===id&&slot!==0&&s.worker_error)state.textContent='Workerエラー / 再試行待ち（原音出力）';
+      else state.textContent='受付済み / 切替準備中';
       if(s.completed_id===id&&s.selected===slot&&s.output_slot===slot&&!s.switching){
         state.textContent='切替完了';return;
       }
     }
-    state.textContent='切替完了未確認。設定画面をご確認ください。';
   }catch(error){state.textContent='切替未確認: '+error.message;}
 }
 selectVoice();
@@ -239,6 +257,8 @@ selectVoice();
       json+="],\"pending\":";json+=(pending.kind!=ControlCommand::None||applying)?"true":"false";
       json+=",\"output_slot\":"+std::to_string(outputSlot)+",\"switching\":"+(switching?"true":"false");
       json+=",\"worker_error\":";json+=(workerError?"true":"false");
+      json+=",\"engine_enabled\":";json+=(engineEnabled?"true":"false");
+      json+=",\"terminal_error\":";json+=(terminalError?"true":"false");
       json+=",\"hotkey_active\":";json+=(hotkeyActive?"true":"false");
       json+=",\"hotkey_error\":"+std::to_string(hotkeyError);
       json+=",\"command_id\":\""+std::to_string(commandId)+"\",\"completed_id\":\""+std::to_string(completedId)+"\",\"completed_result\":\""+completedResult+"\"";
@@ -308,10 +328,10 @@ selectVoice();
   }
   void Publish(int slot,bool held,const HotkeyMapping& mapping,const char* outcome,
                int audible=-1,bool transitioning=false,bool failed=false,
-               bool keyActive=false,uint32_t keyError=0,std::string audioAudit={}){
+               bool keyActive=false,uint32_t keyError=0,std::string audioAudit={},bool engine=true,bool terminal=false){
     std::lock_guard<std::mutex> lock(mutex);
     selected=slot;echo=held;keys=mapping;outputSlot=audible;switching=transitioning;workerError=failed;
-    hotkeyActive=keyActive;hotkeyError=keyError;auditAudio=std::move(audioAudit);
+    hotkeyActive=keyActive;hotkeyError=keyError;auditAudio=std::move(audioAudit);engineEnabled=engine;terminalError=terminal;
     if(outcome&&applying){result=outcome;completedId=commandId;completedResult=result;applying=false;
       if(result=="settings_saved"||result=="settings_failed")settingsOutcome=result;
     }
