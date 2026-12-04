@@ -60,6 +60,7 @@ public:
     uint32_t latencyFrames() const noexcept { return latencyFrames_.load(std::memory_order_relaxed); }
     std::string statusText() const;
     std::string auditAudio() const;
+    std::vector<std::string> diagnosticLogPaths() const;
 
 private:
     struct Paths {
@@ -113,6 +114,8 @@ private:
     std::atomic<double> sampleRate_ {48000.0};
     std::atomic<uint64_t> configVersion_ {1};
 
+    mutable std::mutex diagnosticPathsMutex_;
+    std::vector<std::string> diagnosticPaths_;
     mutable std::mutex pathsMutex_;
     Paths paths_;
     mutable std::mutex statusTextMutex_;
