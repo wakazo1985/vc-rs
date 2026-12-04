@@ -795,6 +795,7 @@ void WorkerClient::threadMain()
             if (!stopWorker()) continue;
             // Supervisor BACKOFF -> FATAL rule: initial attempt plus startretries.
             // Retain the error until a different selection or configuration request.
+            statusContextModel_=requestedModel;statusContextConfig_=requestedVersion;
             if (failures > kStartRetries) {
                 setStatus(kStatusError, "Worker retry limit reached; select original then a character, or re-enable engine");
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -802,6 +803,7 @@ void WorkerClient::threadMain()
             }
             Paths paths;
             { std::lock_guard<std::mutex> lock(pathsMutex_); paths = paths_; activeModel = modelVersion_.load(std::memory_order_acquire); }
+            statusContextModel_=activeModel;statusContextConfig_=requestedVersion;
             if (paths.model.empty() || paths.rvcRoot.empty() || paths.python.empty()) {
                 setStatus(kStatusError, "Select a model and RVC runtime");
                 ++failures;
