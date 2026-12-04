@@ -65,6 +65,40 @@ public:
     });
     server.Get("/",[](const auto&,auto& res){res.set_redirect("/control.html");});
     server.Get("/control.html",[](const auto&,auto& res){res.set_content(kControlPage,"text/html; charset=utf-8");});
+    // Dedicated same-origin pages use the existing selection queue, never GET mutations.
+    const char* voicePages[]={"/original.html","/child.html","/girl.html","/male.html","/robot.html"};
+    for(int slot=0;slot<5;++slot){
+      server.Get(voicePages[slot],[slot](const auto&,auto& res){
+        std::string html=R"HTML(<!doctype html><html lang="ja"><meta charset="utf-8"><title>VoiceBank</title><p id="state">切替要求中...</p><a href="/control.html">設定画面</a><script>
+const slot=)HTML"+std::to_string(slot)+R"HTML(;
+const state=document.getElementById('state');
+async function selectVoice(){
+  try {
+    const response=await fetch('/select',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'slot='+slot});
+    if(response.status!==202)throw Error('HTTP '+response.status);
+    const id=response.headers.get('X-Control-Command-Id');
+    if(!id)throw Error('受付番号なし');
+    state.textContent='受付済み / 切替準備中';
+    for(let i=0;i<240;i++){
+      await new Promise(resolve=>setTimeout(resolve,500));
+      const result=await fetch('/status',{cache:'no-store'});
+      if(!result.ok)throw Error('HTTP '+result.status);
+      const s=await result.json();
+      if(s.command_id!==id)throw Error('別の操作が実行されました');
+      if(s.completed_id===id&&s.completed_result!=='selected')throw Error(s.completed_result);
+      if(s.completed_id===id&&s.worker_error&&slot!==0)throw Error('Workerエラー');
+      if(s.completed_id===id&&s.selected===slot&&s.output_slot===slot&&!s.switching){
+        state.textContent='切替完了';return;
+      }
+    }
+    state.textContent='切替完了未確認。設定画面をご確認ください。';
+  }catch(error){state.textContent='切替未確認: '+error.message;}
+}
+selectVoice();
+</script></html>)HTML";
+        res.set_content(html,"text/html; charset=utf-8");
+      });
+    }
     server.Get("/status",[this](const auto&,auto& res){
       std::lock_guard<std::mutex> lock(mutex);
       std::string json="{\"selected\":"+std::to_string(selected)+",\"echo\":"+(echo?"true":"false")+",\"keys\":[";
