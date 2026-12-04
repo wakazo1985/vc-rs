@@ -1,0 +1,11 @@
+name: Execute Stage07 candidate archive audit
+on:
+  push:
+    branches:
+      - audit/stage07-candidate-archive-20261204
+permissions:
+  contents: read
+  actions: read
+jobs:
+  archive:
+    uses: ./.github/workflows/audit-stage07-candidate-archive.yml
