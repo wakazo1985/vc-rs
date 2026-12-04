@@ -204,6 +204,46 @@ jobs:
           if ((Get-FileHash -LiteralPath (Join-Path $vstSource 'worker/rvc_worker.py')).Hash -ne (Get-FileHash -LiteralPath $worker).Hash) { throw 'Packaged source and resource worker differ' }
           if (!(Test-Path (Join-Path $package 'VST3\RVCRealtime.vst3\Contents\x86_64-win\RVCRealtime.vst3') -PathType Leaf)) { throw 'Missing VST3 binary' }
           "PACKAGE_DIR=$package" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Remove only regenerable runtime bytecode and download metadata
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rvc = Join-Path $env:PACKAGE_DIR 'RVC'
+          $runtime = Join-Path $rvc 'runtime'
+          $portable = Join-Path $runtime 'python.exe'
+          $cleanup = @'
+          import importlib.util, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          count = size = 0
+          for p in root.rglob("*.pyc"):
+              if p.parent.name != "__pycache__" or p.is_symlink():
+                  continue
+              try:
+                  source = pathlib.Path(importlib.util.source_from_cache(str(p)))
+              except ValueError:
+                  continue
+              if source.is_file():
+                  size += p.stat().st_size
+                  p.unlink()
+                  count += 1
+          print(f"STAGE14_CACHE_REMOVED count={count} bytes={size}")
+          '@
+          $cleanup | & $portable -I -B - "$runtime"
+          if ($LASTEXITCODE -ne 0) { throw 'Cache cleanup failed' }
+          $downloadMetadata = Join-Path $rvc 'assets\hubert_base\.cache\huggingface'
+          if (Test-Path -LiteralPath $downloadMetadata) {
+            Remove-Item -LiteralPath $downloadMetadata -Recurse -Force
+          }
+          & $portable -I -B -c "import sys,torch,torchaudio,faiss,librosa,transformers; assert torch.__version__=='2.7.1+cu128'; assert torchaudio.__version__=='2.7.1+cu128'; assert torch.version.cuda=='12.8'; print('STAGE14_RUNTIME_IMPORT_PASS',sys.executable)"
+          if ($LASTEXITCODE -ne 0) { throw 'Cleaned runtime import failed' }
+          foreach ($name in @('Roo','D','Russell','Joyca')) {
+            foreach ($ext in @('pth','index')) {
+              if (!(Test-Path -LiteralPath (Join-Path $rvc "models\$name\model.$ext") -PathType Leaf)) { throw "Missing $name $ext" }
+            }
+          }
+          foreach ($relative in @('infer\rtrvc.py','configs\config.py','assets\hubert_base\pytorch_model.bin','assets\rmvpe\rmvpe.pt')) {
+            if (!(Test-Path -LiteralPath (Join-Path $rvc $relative) -PathType Leaf)) { throw "Missing $relative" }
+          }
       - name: Create ZIP64 and verify content
         shell: powershell
         run: |
