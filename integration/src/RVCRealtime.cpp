@@ -263,8 +263,7 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kIndexJoyca)->InitDouble("Joyca Index", 0.0, 0.0, 1.0, 0.001);
   GetParam(kRmsJoyca)->InitDouble("Joyca RMS Mix", 1.0, 0.0, 1.0, 0.001);
 
-  LoadUserConfiguration();
-  LoadHtmlSettings();
+  LoadHtmlSettings(true);
   LoadHotkeyMapping();
   if (mPythonPath.GetLength() == 0 && mRvcRoot.GetLength() > 0) {
     const std::string detected = JoinPath(mRvcRoot.Get(), "runtime\\python.exe");
@@ -463,7 +462,7 @@ void RVCRealtime::OnParamChange(const int paramIdx)
 
 void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFrames)
 {
-  const bool diagnose=mControlOwner.load(std::memory_order_relaxed)&&mDiagnosticEnabled.load(std::memory_order_relaxed)&&nFrames>0&&NOutChansConnected()>0;
+  const bool diagnose=mControlOwner.load(std::memory_order_relaxed)&&nFrames>0&&NOutChansConnected()>0;
   float inputPeak=0;
   if(diagnose&&NInChansConnected()>0){
     for(int i=0;i<nFrames;++i){
@@ -569,21 +568,18 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
         mWorkerGeneration.load(std::memory_order_acquire) != generation) audio = {};
     else if (!mWorker.isCurrentGeneration(generation))
       audio = {0, mWorker.hasConvertedGeneration(generation)};
-    std::fill(mWetOutput.begin() + static_cast<ptrdiff_t>(audio.read),
-              mWetOutput.begin() + nFrames, 0.0f);
   }
 
   mAuditRead.store(audio.read);mAuditConverted.store(audio.converted);
-  if(mDiagnosticEnabled.load(std::memory_order_relaxed)&&audio.converted&&audio.read<static_cast<size_t>(nFrames))
+  if(audio.converted&&audio.read<static_cast<size_t>(nFrames))
     mDiagMissingFrames.fetch_add(static_cast<size_t>(nFrames)-audio.read,std::memory_order_relaxed);
   // Maintain the upstream dry delay continuously for intentional Mix changes.
-  const int maxDelay = static_cast<int>(mDryDelay.size() / 2);
+  const int maxDelay = static_cast<int>(mDryDelay.size());
   const int delay = std::clamp(mTargetDelayFrames.load(std::memory_order_relaxed), 0, maxDelay - 1);
   const int readPosition = (mDryWritePosition + maxDelay - delay) % maxDelay;
   for (int frame = 0; frame < nFrames; ++frame) {
     const int write = (mDryWritePosition + frame) % maxDelay;
-    mDryDelay[static_cast<size_t>(write) * 2] = mMonoInput[frame];
-    mDryDelay[static_cast<size_t>(write) * 2 + 1] = mMonoInput[frame];
+    mDryDelay[static_cast<size_t>(write)] = mMonoInput[frame];
   }
 
   if (target == 0) {
@@ -606,7 +602,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   for (int frame = 0; frame < nFrames; ++frame) {
     const int read = (readPosition + frame) % maxDelay;
     const float wet = mWetOutput[static_cast<size_t>(frame)] * gain;
-    const sample mono = static_cast<sample>(mDryDelay[static_cast<size_t>(read) * 2] * (1.0f - mix) + wet * mix);
+    const sample mono = static_cast<sample>(mDryDelay[static_cast<size_t>(read)] * (1.0f - mix) + wet * mix);
     for (int channel = 0; channel < nOut; ++channel)
       outputs[channel][frame] = mono;
   }
@@ -664,8 +660,7 @@ bool RVCRealtime::AcquireControl()
   if (mWasStandby) {
     // A standby instance must not publish its stale paths or selection.
     mSavePathsPending.store(false,std::memory_order_release);
-    LoadUserConfiguration();
-    LoadHtmlSettings();
+    LoadHtmlSettings(true);
     LoadHotkeyMapping();
     SetParameterValue(kCharacter,0.0);
     mRequestedSlot.store(0,std::memory_order_release);
@@ -700,10 +695,7 @@ RVCRealtime::~RVCRealtime()
 void RVCRealtime::ServiceLocalControl()
 {
   if (!mControlOwner.load(std::memory_order_acquire)) return;
-  if (!mControlStarted) {
-    mControlStarted = true;
-    mLocalControl = std::make_unique<voicebank::LocalControl>();
-  }
+  if (!mLocalControl) mLocalControl = std::make_unique<voicebank::LocalControl>();
   if (!mLocalControl) return;
   auto command = mLocalControl->Take();
   const char* result = nullptr;
@@ -743,7 +735,8 @@ void RVCRealtime::ServiceLocalControl()
                          failed,
                          mHotkeyCapture.Active(), mHotkeyCapture.Error(),
                          (configured?mWorker.auditAudio(generation):mWorker.auditAudio(0))+" actual_read="+std::to_string(configured?mAuditRead.load():0)+
-                         " converted="+std::to_string(configured&&mAuditConverted.load()));
+                         " converted="+std::to_string(configured&&mAuditConverted.load()),
+                         GetParam(kEngine)->Bool(), configured&&mWorker.terminalErrorForGeneration(generation));
 }
 
 // One persistent Python process; reuse the official last_rvc constructor
@@ -799,20 +792,11 @@ void RVCRealtime::ServiceWorkerSelection()
 void RVCRealtime::ServiceDiagnostics()
 {
   if(!mLocalControl)return;
-  const bool enabled=mLocalControl->DiagnosticsEnabled();
-  mDiagnosticEnabled.store(enabled,std::memory_order_relaxed);
   const auto now=GetTickCount64();
   const auto keys=mHotkeyCapture.DiagnosticCounts();
   const auto selected=mRequestedSlot.load(), audible=mAudibleSlot.load();
   const auto worker=selected>0?mWorker.status():rvc::kStatusOff;
   const auto echo=mHotkeyCapture.EchoState();
-  if(!enabled){
-    mDiagLastKeys=keys;mDiagLastSelected=selected;mDiagLastAudible=audible;
-    mDiagLastWorker=worker;mDiagLastEcho=echo;mDiagLastTick=0;mDiagSwitchTick=0;
-    mDiagBlocks.exchange(0);mDiagFrames.exchange(0);mDiagQuietFrames.exchange(0);
-    mDiagMissingFrames.exchange(0);mDiagClipSamples.exchange(0);mDiagInvalidSamples.exchange(0);
-    mDiagInputPeak.exchange(0);mDiagOutputPeak.exchange(0);return;
-  }
   auto record=[&](const std::string& row){mLocalControl->RecordDiagnostic(row);};
   for(unsigned i=0;i<keys.size();++i)if(keys[i]!=mDiagLastKeys[i]){
     record("hotkey slot="+std::to_string(i/2)+" F"+std::to_string(mHotkeys[i/2])+
@@ -900,7 +884,6 @@ void RVCRealtime::OnUIOpen()
   if (!mControlOwner.load(std::memory_order_acquire)) mOwnerAttempted=false;
   if (mLocalControl && mLocalControl->Port() <= 0) {
     mLocalControl.reset();
-    mControlStarted = false;
   }
   UpdateFileLabels();
 }
@@ -1000,7 +983,7 @@ void RVCRealtime::ResizeBuffers(const int blockSize, const double sampleRate)
   const size_t scratch = static_cast<size_t>(std::max(blockSize, 131072));
   mMonoInput.assign(scratch, 0.0f);
   mWetOutput.assign(scratch, 0.0f);
-  mDryDelay.assign(static_cast<size_t>(std::max(1.0, sampleRate * 4.0)) * 2, 0.0f);
+  mDryDelay.assign(static_cast<size_t>(std::max(1.0, sampleRate * 4.0)), 0.0f);
   mDryWritePosition = 0;
 }
 
@@ -1159,10 +1142,11 @@ bool HtmlPath(const std::string& path)
 }
 }
 
-void RVCRealtime::LoadHtmlSettings()
+void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
 {
-  if (ReadSetting(L"HtmlSaved") != "1") return;
-  LoadUserConfiguration();
+  const bool htmlSaved=ReadSetting(L"HtmlSaved") == "1";
+  if (loadLegacyPaths || htmlSaved) LoadUserConfiguration();
+  if (!htmlSaved) return;
   for (int i = 0; i < kNumParams; ++i) {
     if (i == kCharacter || i == kEngine) continue;
     const auto key = L"Param" + std::to_wstring(i);
