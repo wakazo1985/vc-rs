@@ -393,6 +393,7 @@ void RVCRealtime::OnReset()
   const double sampleRate = GetSampleRate() > 0.0 ? GetSampleRate() : 48000.0;
   const int blockSize = std::max(1, GetBlockSize());
   mWorker.setSampleRate(sampleRate);
+  mDiagnosticCapture.SetRate(sampleRate);
   ResizeBuffers(blockSize, sampleRate);
   // Upstream example values for candidate test; not approved final tuning.
   mHoldEcho = std::make_unique<Sherbert::Delay>(500, 0.6f, static_cast<float>(sampleRate));
@@ -463,6 +464,7 @@ void RVCRealtime::OnParamChange(const int paramIdx)
 
 void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFrames)
 {
+  auto capture=mDiagnosticCapture.Begin(inputs,NInChansConnected(),nFrames);
   const bool diagnose=mControlOwner.load(std::memory_order_relaxed)&&mDiagnosticEnabled.load(std::memory_order_relaxed)&&nFrames>0&&NOutChansConnected()>0;
   float inputPeak=0;
   if(diagnose&&NInChansConnected()>0){
@@ -472,6 +474,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
     }
   }
   auto finishDiagnostics=[&]() noexcept {
+    mDiagnosticCapture.Finish(capture,outputs,NOutChansConnected(),nFrames);
     if(!diagnose)return;
     float peak=0;uint64_t clip=0,invalid=0;
     for(int i=0;i<nFrames;++i){
@@ -701,7 +704,7 @@ void RVCRealtime::ServiceLocalControl()
   if (!mControlOwner.load(std::memory_order_acquire)) return;
   if (!mControlStarted) {
     mControlStarted = true;
-    mLocalControl = std::make_unique<voicebank::LocalControl>();
+    mLocalControl = std::make_unique<voicebank::LocalControl>(&mDiagnosticCapture);
   }
   if (!mLocalControl) return;
   auto command = mLocalControl->Take();
