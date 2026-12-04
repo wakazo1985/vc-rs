@@ -1,8 +1,8 @@
-name: Stage12 actual Worker ownership with two plugin instances
+name: Stage13 corrected detector and actual two-instance conversion regression
 on:
   push:
     branches:
-      - audit/stage12-worker-ownership-20261204
+      - audit/stage13-detector-corrected-20261204
 permissions:
   contents: read
 jobs:
@@ -262,9 +262,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Verify only Stage12 inference test changed
+      - name: Verify only Stage13 detector test changed
         run: |
-          git fetch --no-tags --depth=1 origin 19a10bede2fc3f077dfa717ab41863c3a42dd1b0
+          git fetch --no-tags --depth=1 origin 9e9be1497563ec23df42766f2ec7fd2eab0f9308
           git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/tools/vst2_smoke.cpp'
       - name: Fetch retired code snapshot
         run: git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
