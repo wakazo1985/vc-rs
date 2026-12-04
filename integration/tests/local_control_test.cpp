@@ -16,6 +16,13 @@ int main(){
     auto page=client.Get("/control.html");if(!page||page->status!=200||page->body.find("VoiceBank Control")==std::string::npos)return 2;
     auto bad=client.Post("/select", "slot=5","application/x-www-form-urlencoded");if(!bad||bad->status!=400)return 3;
     auto forbidden=client.Post("/select",httplib::Headers{{"Origin","https://example.com"}},"slot=2","application/x-www-form-urlencoded");if(!forbidden||forbidden->status!=403)return 4;
+    auto duplicate=client.Post("/select","slot=2&slot=3","application/x-www-form-urlencoded");
+    if(!duplicate||duplicate->status!=400)return 25;
+    duplicate=client.Post("/keys","k0=7&k0=8&k1=8&k2=9&k3=10&k4=11&k5=12","application/x-www-form-urlencoded");
+    if(!duplicate||duplicate->status!=400)return 26;
+    duplicate=client.Post("/settings",httplib::Headers{{"Origin","http://127.0.0.1:18765"}},"root=C%3A%5CRVC&root=C%3A%5Cother","application/x-www-form-urlencoded");
+    if(!duplicate||duplicate->status!=400)return 27;
+    if(control.Take().kind!=voicebank::ControlCommand::None)return 28;
     auto accepted=client.Post("/select","slot=2","application/x-www-form-urlencoded");if(!accepted||accepted->status!=202)return 5;
     if(accepted->get_header_value("X-Control-Command-Id")!="1")return 20;
     auto busy=client.Post("/select","slot=3","application/x-www-form-urlencoded");
