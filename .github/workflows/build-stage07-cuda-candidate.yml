@@ -1,8 +1,8 @@
-name: Stability fixes full package
+name: Cleanup stability full package
 on:
   push:
     branches:
-      - build/stability-fixes-20261204
+      - build/cleanup-stability-20261204
 permissions:
   contents: read
   actions: read
@@ -11,13 +11,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify changes limited to diagnostic UI, counters and tests
+      - name: Verify cleanup scope and unchanged official inference
         run: |
-          git fetch --no-tags --depth=1 origin f533cce796f22c4688151dd49f095c65396fcfbd
+          git fetch --no-tags --depth=1 origin b6104ae09bd20fdcb1eb3a55cfbff64aa6ad164c
           git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/LocalControl.hpp' ':!integration/src/http/control_page.hpp' ':!integration/tests/local_control_test.cpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/WorkerClient.cpp' ':!integration/src/WorkerClient.hpp' ':!integration/tests/CMakeLists.txt' ':!integration/tests/stability_regression.cpp' ':!integration/package/README-JA.md'
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
           python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
           python3 integration/audit/filter_matches.py
+          python3 - <<'PY'
+          from pathlib import Path
+          cpp=Path("integration/src/RVCRealtime.cpp").read_text()
+          hdr=Path("integration/src/RVCRealtime.h").read_text()
+          worker=Path("integration/src/WorkerClient.cpp").read_text()+Path("integration/src/WorkerClient.hpp").read_text()
+          for obsolete in ("mDiagnosticEnabled","mControlStarted","std::fill(mWetOutput"):
+              assert obsolete not in cpp+hdr, obsolete
+          assert "pathsSnapshot" not in worker
+          assert "mDryDelay[static_cast<size_t>(write)] = mMonoInput[frame];" in cpp
+          assert "mDryDelay[static_cast<size_t>(read)]" in cpp
+          assert "mDryDelay.size() / 2" not in cpp
+          assert cpp.count("outputs[channel][frame] = mono;")==2
+          assert "outputs[ch][i] = mono;" in cpp
+          print("CLEANUP_STATIC_CONTRACT_PASS")
+          PY
+
   windows-build:
     needs: source-audit
     runs-on: windows-2022
@@ -126,15 +142,15 @@ jobs:
           $bundle = 'RVC-Official/RVCRealtimeVST/dist/RVCRealtime.vst3'
           if (!(Test-Path "$bundle/Contents/x86_64-win/RVCRealtime.vst3" -PathType Leaf)) { throw 'Missing VST3' }
           if ((Get-FileHash "$bundle/Contents/Resources/worker/rvc_worker.py").Hash -ne (Get-FileHash 'integration/worker/rvc_worker.py').Hash) { throw 'Worker mismatch' }
-          Compress-Archive -LiteralPath $bundle -DestinationPath VoiceBank-Stability-VST3-Update.zip
-          $hash = (Get-FileHash VoiceBank-Stability-VST3-Update.zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  VoiceBank-Stability-VST3-Update.zip" | Set-Content VoiceBank-Stability-VST3-Update.zip.sha256 -Encoding ascii
+          Compress-Archive -LiteralPath $bundle -DestinationPath VoiceBank-Cleanup-VST3-Update.zip
+          $hash = (Get-FileHash VoiceBank-Cleanup-VST3-Update.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  VoiceBank-Cleanup-VST3-Update.zip" | Set-Content VoiceBank-Cleanup-VST3-Update.zip.sha256 -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceBank-Stability-VST3-Update
+          name: VoiceBank-Cleanup-VST3-Update
           path: |
-            VoiceBank-Stability-VST3-Update.zip
-            VoiceBank-Stability-VST3-Update.zip.sha256
+            VoiceBank-Cleanup-VST3-Update.zip
+            VoiceBank-Cleanup-VST3-Update.zip.sha256
           if-no-files-found: error
 
   full-distribution:
@@ -156,7 +172,7 @@ jobs:
       - name: Retrieve passed stability VST3
         uses: actions/download-artifact@v4
         with:
-          name: VoiceBank-Stability-VST3-Update
+          name: VoiceBank-Cleanup-VST3-Update
           path: update
       - name: Retrieve independent original manifest
         uses: actions/download-artifact@v4
@@ -169,18 +185,18 @@ jobs:
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force final | Out-Null
-          python audit-only/assemble_full_diagnostics.py base/VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip update/VoiceBank-Stability-VST3-Update.zip audit/archive-audit.json final/VoiceBank-WaveLink-RVC-Stability-Full-Windows-x64.zip
+          python audit-only/assemble_full_diagnostics.py base/VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip update/VoiceBank-Cleanup-VST3-Update.zip audit/archive-audit.json final/VoiceBank-WaveLink-RVC-Cleanup-Full-Windows-x64.zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: VoiceBank-WaveLink-RVC-Stability-Full-Windows-x64
+          name: VoiceBank-WaveLink-RVC-Cleanup-Full-Windows-x64
           path: |
-            final/VoiceBank-WaveLink-RVC-Stability-Full-Windows-x64.zip
-            final/VoiceBank-WaveLink-RVC-Stability-Full-Windows-x64.zip.sha256
+            final/VoiceBank-WaveLink-RVC-Cleanup-Full-Windows-x64.zip
+            final/VoiceBank-WaveLink-RVC-Cleanup-Full-Windows-x64.zip.sha256
           compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: Stability-Full-Integrity-Report
+          name: Cleanup-Full-Integrity-Report
           path: final/full-package-audit.json
           if-no-files-found: error
