@@ -18,7 +18,7 @@ origin="http://127.0.0.1:18765"
 report={"binary":str(binary),"host":"SDK VST3 mock host, not Wave Link","audio":"synthetic 48 kHz stereo input; 512 frames paced at nominal 10.67 ms","gpu":"not available on standard hosted runner","steps":[]}
 def step(name, passed, **detail):
     report["steps"].append({"name":name,"pass":bool(passed),**detail})
-    print(name,"PASS" if passed else "FAIL",detail,flush=True)
+    print(name,"PASS" if passed else "FAIL",json.dumps(detail,ensure_ascii=True),flush=True)
 def fetch(path):
     with urllib.request.urlopen(origin+path,timeout=2) as r:
         return r.read().decode("utf-8")
@@ -69,7 +69,7 @@ try:
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True)
         page=browser.new_page()
-        page.on("pageerror",lambda err:print("BROWSER_JS_ERROR",str(err),flush=True))
+        page.on("pageerror",lambda err:print("BROWSER_JS_ERROR",ascii(str(err)),flush=True))
         page.goto(origin+"/control.html")
         page.locator("#autofill").wait_for()
         page.wait_for_function("!document.getElementById('autofill').disabled")
