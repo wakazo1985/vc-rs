@@ -817,7 +817,14 @@ void RVCRealtime::ServiceDiagnostics()
   if(mDiagSwitchTick&&selected==audible){record("switch_complete slot="+std::to_string(selected)+" ms="+std::to_string(now-mDiagSwitchTick));mDiagSwitchTick=0;}
   if(worker!=mDiagLastWorker){record("worker status="+std::to_string(worker)+" detail="+mWorker.statusText());mDiagLastWorker=worker;}
   if(mDiagLastTick&&now-mDiagLastTick<250)return;
+  const bool firstSnapshot=mDiagLastTick==0;
   const auto elapsed=mDiagLastTick?now-mDiagLastTick:0;mDiagLastTick=now;
+  if(firstSnapshot)record("session_start auto_diagnostics=1 raw_audio=0");
+  if(firstSnapshot||selected!=mDiagLastConfigured||mDiagLastSettingsTick==0||now-mDiagLastSettingsTick>=10000){
+    std::string line="settings selected="+std::to_string(selected);
+    for(int i=0;i<kNumParams;++i)line+=" p"+std::to_string(i)+"="+std::to_string(GetParam(i)->Value());
+    record(line);mDiagLastConfigured=selected;mDiagLastSettingsTick=now;
+  }
   const auto blocks=mDiagBlocks.exchange(0),frames=mDiagFrames.exchange(0);
   const auto quiet=mDiagQuietFrames.exchange(0),missing=mDiagMissingFrames.exchange(0);
   const auto clip=mDiagClipSamples.exchange(0),invalid=mDiagInvalidSamples.exchange(0);
