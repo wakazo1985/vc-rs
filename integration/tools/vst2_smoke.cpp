@@ -58,8 +58,32 @@ std::size_t workerLaunchCount()
 // Test-only metrics. A changed waveform is not proof of valid RVC output.
 // Compare the known original and two-block dry delay, reject unwritten or
 // nonfinite samples, and use the existing numerical tolerance.
-struct Metrics { double rms=0,dryError=0,stereoError=0,delayedDryError=0; bool finite=true,hasDelay=false; };
+struct Metrics {
+    double rms=0,dryError=0,stereoError=0,delayedDryError=0;
+    double centeredRms=0,affineDryError=0,affineDelayedError=0;
+    bool finite=true,hasDelay=false;
+};
 constexpr double kTestTolerance=1e-6;
+// Residual after fitting y = a*x+b, including constant and gain-only output.
+// Test-only least-squares fit: no change to product audio or parameters.
+double affineResidual(const std::vector<float>& x,const std::vector<float>& y)
+{
+    double mx=0,my=0;
+    for(size_t i=0;i<x.size();++i){mx+=x[i];my+=y[i];}
+    mx/=x.size();my/=x.size();
+    double xx=0,xy=0;
+    for(size_t i=0;i<x.size();++i){
+        const double dx=double(x[i])-mx,dy=double(y[i])-my;
+        xx+=dx*dx;xy+=dx*dy;
+    }
+    const double gain=xx>0?xy/xx:0;
+    double error=0;
+    for(size_t i=0;i<x.size();++i){
+        const double diff=(double(y[i])-my)-gain*(double(x[i])-mx);
+        error=std::max(error,std::abs(diff));
+    }
+    return error;
+}
 Metrics measure(const std::vector<float>& input,const std::vector<float>& left,
                 const std::vector<float>& right,const std::vector<float>* delayed=nullptr)
 {
@@ -68,7 +92,8 @@ Metrics measure(const std::vector<float>& input,const std::vector<float>& left,
     if(input.empty()||left.size()!=input.size()||right.size()!=input.size()||
        (delayed&&delayed->size()!=input.size())){m.finite=false;return m;}
     for(size_t i=0;i<input.size();++i){
-        if(!std::isfinite(input[i])||!std::isfinite(left[i])||!std::isfinite(right[i])){
+        if(!std::isfinite(input[i])||!std::isfinite(left[i])||!std::isfinite(right[i])||
+           (delayed&&!std::isfinite((*delayed)[i]))){
             m.finite=false;continue;
         }
         m.rms+=double(left[i])*left[i];
@@ -77,6 +102,16 @@ Metrics measure(const std::vector<float>& input,const std::vector<float>& left,
         if(delayed)m.delayedDryError=std::max(m.delayedDryError,double(std::abs(left[i]-(*delayed)[i])));
     }
     m.rms=std::sqrt(m.rms/input.size());
+    if(m.finite){
+        double mean=0;
+        for(float v:left)mean+=v;
+        mean/=left.size();
+        double centered=0;
+        for(float v:left){const double d=double(v)-mean;centered+=d*d;}
+        m.centeredRms=std::sqrt(centered/left.size());
+        m.affineDryError=affineResidual(input,left);
+        if(delayed)m.affineDelayedError=affineResidual(*delayed,left);
+    }
     return m;
 }
 bool validDry(const Metrics& m)
@@ -86,7 +121,8 @@ bool validDry(const Metrics& m)
 bool validWet(const Metrics& m)
 {
     return m.finite&&m.stereoError<=kTestTolerance&&m.rms>kTestTolerance&&
-        m.dryError>kTestTolerance&&(!m.hasDelay||m.delayedDryError>kTestTolerance);
+        m.centeredRms>kTestTolerance&&m.dryError>kTestTolerance&&m.affineDryError>kTestTolerance&&
+        (!m.hasDelay||(m.delayedDryError>kTestTolerance&&m.affineDelayedError>kTestTolerance));
 }
 bool testDetector()
 {
@@ -101,7 +137,15 @@ bool testDetector()
     if(validWet(measure(in,bad,bad,&delayed))||validDry(measure(in,bad,bad,&delayed)))return false;
     if(validWet(measure(in,inf,inf,&delayed)))return false;
     if(validWet(measure(in,wet,std::vector<float>{.3f,-.1f},&delayed)))return false;
+    const std::vector<float> dc(4,.1f),gain{.05f,.1f,-.05f,-.1f},
+        shifted{.2f,.3f,0.f,-.1f}, delayedGain{.1f,-.05f,-.1f,.05f},
+        inverted{-.1f,-.2f,.1f,.2f}, dcOffsetGain{.15f,.2f,.05f,0.f};
+    for(const auto* fake:{&dc,&gain,&shifted,&delayedGain,&inverted,&dcOffsetGain})
+        if(validWet(measure(in,*fake,*fake,&delayed)))return false;
+    if(validWet(measure(in,wet,wet,&bad)))return false;
+    if(validWet(measure(in,wet,wet,&inf)))return false;
     if(!validWet(measure(in,wet,wet,&delayed)))return false;
+    std::cout<<"STAGE13_DETECTOR_PASS: DC, gain, offset, polarity inversion, delayed gain and invalid reference rejected\n";
     std::cout<<"AUDIO_DETECTOR_PASS: current dry, delayed dry, silence, mismatch, NaN, infinity, short buffer rejected; known wet accepted\n";
     return true;
 }
