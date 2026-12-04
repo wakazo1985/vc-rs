@@ -416,13 +416,7 @@ std::string WorkerClient::statusText() const
     return statusText_;
 }
 
-WorkerClient::Paths WorkerClient::pathsSnapshot() const
-{
-    std::lock_guard<std::mutex> lock(pathsMutex_);
-    return paths_;
-}
-
-void WorkerClient::setStatus(const int status, const std::string& text)
+void WorkerClient::setStatus(const int status, const std::string& text, bool terminal)
 {
     {
         std::lock_guard<std::mutex> lock(statusTextMutex_);
@@ -430,6 +424,7 @@ void WorkerClient::setStatus(const int status, const std::string& text)
     }
     errorModel_.store(status==kStatusError?statusContextModel_:0,std::memory_order_release);
     errorConfig_.store(status==kStatusError?statusContextConfig_:0,std::memory_order_release);
+    terminalError_.store(status==kStatusError&&terminal,std::memory_order_release);
     status_.store(status, std::memory_order_release);
 }
 
@@ -797,7 +792,7 @@ void WorkerClient::threadMain()
             // Retain the error until a different selection or configuration request.
             statusContextModel_=requestedModel;statusContextConfig_=requestedVersion;
             if (failures > kStartRetries) {
-                setStatus(kStatusError, "Worker retry limit reached; select original then a character, or re-enable engine");
+                setStatus(kStatusError, "Worker retry limit reached; select original then a character, or re-enable engine",true);
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
                 continue;
             }
