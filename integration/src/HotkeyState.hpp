@@ -26,6 +26,7 @@ class HotkeyEvents {
   unsigned down_=0;
   unsigned mismatch_=0;
   std::atomic<int> pending_{-1};
+  std::array<std::atomic<uint64_t>,12> diagnosticCounts_{};
   // One snapshot contains both the held bit and the transition number.
   // A release/repress between audio callbacks must not look like one hold.
   // Single producer, including Reset only before start or after join.
@@ -42,6 +43,7 @@ public:
     if (slot>=6) return;
     const unsigned bit=1u<<slot;
     mismatch_ &= ~bit; // an actual hook event takes precedence
+    if(((down_&bit)!=0)!=pressed)diagnosticCounts_[slot*2+(pressed?0:1)].fetch_add(1,std::memory_order_relaxed);
     if (!pressed) {
       down_ &= ~bit;
       if (slot==5) SetEcho(false);
@@ -65,6 +67,7 @@ public:
     mismatch_=mismatch & ~confirmed;
   }
   int TakeSelection() noexcept { return pending_.exchange(-1); }
+  std::array<uint64_t,12> DiagnosticCounts()const noexcept{std::array<uint64_t,12> out{};for(unsigned i=0;i<out.size();++i)out[i]=diagnosticCounts_[i].load(std::memory_order_relaxed);return out;}
   uint64_t EchoState() const noexcept { return echoState_.load(); }
   bool EchoHeld() const noexcept { return (EchoState() & 1u) != 0; }
 };
@@ -212,6 +215,7 @@ public:
   bool Active() const noexcept { return active_.load(); }
   DWORD Error() const noexcept { return error_.load(); }
   int TakeSelection() noexcept { return events_.TakeSelection(); }
+  std::array<uint64_t,12> DiagnosticCounts()const noexcept{return events_.DiagnosticCounts();}
   uint64_t EchoState() const noexcept { return active_.load() ? events_.EchoState() : 0; }
   bool EchoHeld() const noexcept { return (EchoState() & 1u) != 0; }
 };
