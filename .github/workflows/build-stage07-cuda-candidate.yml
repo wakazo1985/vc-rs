@@ -1,8 +1,8 @@
-name: Full Windows RVC distribution with automatic diagnostics
+name: Actual full-package VST3 usage simulation
 on:
   push:
     branches:
-      - build/full-auto-diagnostics-20261204
+      - audit/full-package-user-simulation-20261204
 permissions:
   contents: read
   actions: read
@@ -11,60 +11,61 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify tested product source unchanged except instructions
+      - name: Ensure product unchanged
         run: |
-          git fetch --no-tags --depth=1 origin 5d933fea40a9d87d77917a071240184cad208942
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/package/README-JA.md'
-          git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
-          python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
-          python3 integration/audit/filter_matches.py
-  full-distribution:
+          git fetch --no-tags --depth=1 origin f533cce796f22c4688151dd49f095c65396fcfbd
+          git diff --exit-code FETCH_HEAD HEAD -- integration
+  simulate:
     needs: source-audit
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12.10'
-      - name: Retrieve exact previously audited full package
+      - name: Get actual released full package
         uses: actions/download-artifact@v4
-        with:
-          name: VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate
-          run-id: 47274710963
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: base
-      - name: Retrieve exact passed automatic-diagnostics VST3
-        uses: actions/download-artifact@v4
-        with:
-          name: VoiceBank-AutoDiagnostics-VST3-Update
-          run-id: 47286348539
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: update
-      - name: Retrieve independent full-file manifest
-        uses: actions/download-artifact@v4
-        with:
-          name: Stage17-final-candidate-archive-audit
-          run-id: 47279688396
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: audit
-      - name: Reassemble and hash every file
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force final | Out-Null
-          python audit-only/assemble_full_diagnostics.py base/VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip update/VoiceBank-AutoDiagnostics-VST3-Update.zip audit/archive-audit.json final/VoiceBank-WaveLink-RVC-AutoDiagnostics-Full-Windows-x64.zip
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
         with:
           name: VoiceBank-WaveLink-RVC-AutoDiagnostics-Full-Windows-x64
-          path: |
-            final/VoiceBank-WaveLink-RVC-AutoDiagnostics-Full-Windows-x64.zip
-            final/VoiceBank-WaveLink-RVC-AutoDiagnostics-Full-Windows-x64.zip.sha256
-          compression-level: 0
-          if-no-files-found: error
+          run-id: 47287416509
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: candidate
+      - name: Verify and extract exact release
+        shell: powershell
+        run: |
+          $zip = 'candidate/VoiceBank-WaveLink-RVC-AutoDiagnostics-Full-Windows-x64.zip'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne '902118b432ca898d509c68877bc0dfd32574c0d56e7dc682cf8ca56fb9725dfc') { throw 'Wrong release' }
+          python -m zipfile -e $zip deployed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & deployed/RVC/runtime/python.exe -I -B -c "import torch,torchaudio; print('BUNDLED_RUNTIME',torch.__version__,torch.version.cuda,'GPU',torch.cuda.is_available()); assert torch.__version__=='2.7.1+cu128'; assert not torch.cuda.is_available()"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build test-only host against pinned original SDK
+        shell: powershell
+        run: |
+          git clone --no-checkout https://github.com/steinbergmedia/vst3sdk.git sdk
+          git -C sdk checkout --detach 58f8da7936800732561402d7936584ca4505de07
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C sdk submodule update --init --recursive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (@(git -C sdk submodule status --recursive | Where-Object { $_ -match '^[-+U]' }).Count -ne 0) { throw 'SDK revision mismatch' }
+          cmake -S audit-only/simulation -B sim-build -A x64 "-DSDK_ROOT=$env:GITHUB_WORKSPACE/sdk"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build sim-build --config Release --target deployed_host --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install browser testing dependency on runner only
+        run: |
+          python -m pip install playwright
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Use deployed VST3 with real HTML UI and simulated audio
+        run: |
+          python audit-only/simulation/drive_browser.py sim-build/Release/deployed_host.exe deployed simulation-report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: Full-AutoDiagnostics-Integrity-Report
-          path: final/full-package-audit.json
-          if-no-files-found: error
+          name: FullPackage-UsageSimulation-Report
+          path: simulation-report/
+          if-no-files-found: warn
