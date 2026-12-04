@@ -21,51 +21,61 @@ struct ControlCommand {
   HotkeyMapping keys=kDefaultHotkeys;
   httplib::Params settings;
 };
-// Bounded diagnostics: no audio callback accesses this object or the filesystem.
+// Always-on bounded history. The audio callback only updates atomics.
+// Disk writes and rotation happen exclusively on the writer thread.
 class DiagnosticLog {
-  std::atomic<bool> enabled_{true};
-  std::atomic<bool> diskError_{false}, diskLimit_{false};
+  std::atomic<bool> diskError_{false};
   std::mutex mutex_;
   std::condition_variable wake_;
-  std::deque<std::string> history_, pending_;
+  std::deque<std::string> history_,pending_;
   bool stopping_=false;
   uint64_t dropped_=0;
   std::thread writer_;
-  static constexpr size_t kHistory=8192, kPending=2048, kBytes=8u*1024u*1024u;
+  static constexpr size_t kHistory=8192,kPending=2048,kBytes=8u*1024u*1024u;
   void Run() noexcept {
-    try {
+    try{
       const auto dir=std::filesystem::temp_directory_path()/"RVCRealtime"/"logs";
       std::filesystem::create_directories(dir);
       const auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
-      const auto path=dir/("diagnostics_"+std::to_string(stamp)+".log");
-      std::ofstream file(path,std::ios::binary|std::ios::trunc);
-      if(!file) diskError_.store(true);
+      const std::string prefix="diagnostics_"+std::to_string(stamp)+"_";
+      unsigned segment=0;
+      std::ofstream file;
       size_t bytes=0;
+      auto open=[&]{
+        file.close();file.clear();
+        const auto path=dir/(prefix+std::to_string(segment%4)+".log");
+        file.open(path,std::ios::binary|std::ios::trunc);
+        bytes=0;diskError_.store(!file);
+        if(file){file<<"RVC diagnostic session "<<stamp<<" segment "<<segment<<"\n";bytes=static_cast<size_t>(file.tellp());}
+      };
+      open();
       for(;;){
         std::deque<std::string> batch;
+        uint64_t lost=0;
         {
           std::unique_lock<std::mutex> lock(mutex_);
           wake_.wait_for(lock,std::chrono::milliseconds(500),[this]{return stopping_;});
-          pending_.swap(batch);
+          pending_.swap(batch);lost=dropped_;
           if(stopping_&&batch.empty())break;
         }
+        if(batch.empty())continue;
+        if(!file)open();
         for(const auto& row:batch){
-          if(diskError_.load()||diskLimit_.load())continue;
-          if(bytes+row.size()+1>kBytes){diskLimit_.store(true);continue;}
+          if(!file){diskError_.store(true);break;}
+          if(bytes+row.size()+1>kBytes){++segment;open();}
+          if(!file)break;
           file<<row<<'\n';bytes+=row.size()+1;
-          if(!file)diskError_.store(true);
         }
-        if(file){file.flush();if(!file)diskError_.store(true);}
+        if(file){file<<"writer_queue_dropped_total="<<lost<<'\n';bytes+=64;file.flush();}
+        diskError_.store(!file);
       }
     }catch(...){diskError_.store(true);}
   }
 public:
   DiagnosticLog(){try{writer_=std::thread([this]{Run();});}catch(...){diskError_.store(true);}}
   ~DiagnosticLog(){{std::lock_guard<std::mutex> lock(mutex_);stopping_=true;}wake_.notify_one();if(writer_.joinable())writer_.join();}
-  bool Enabled()const noexcept{return enabled_.load(std::memory_order_relaxed);}
-  void SetEnabled(bool value)noexcept{enabled_.store(value,std::memory_order_relaxed);}
+  bool Enabled()const noexcept{return true;}
   void Record(const std::string& message) noexcept {
-    if(!Enabled())return;
     try{
       const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
       auto line=std::to_string(now)+" "+message.substr(0,4096);
@@ -79,15 +89,12 @@ public:
   }
   std::string State(){
     std::lock_guard<std::mutex> lock(mutex_);
-    return std::string("{\"enabled\":")+(Enabled()?"true":"false")+
-      ",\"disk_error\":"+(diskError_.load()?"true":"false")+
-      ",\"disk_limit\":"+(diskLimit_.load()?"true":"false")+
-      ",\"recent_rows\":"+std::to_string(history_.size())+
-      ",\"dropped_rows\":"+std::to_string(dropped_)+"}";
+    return std::string("{\"enabled\":true,\"disk_error\":")+(diskError_.load()?"true":"false")+
+      ",\"recent_rows\":"+std::to_string(history_.size())+",\"dropped_rows\":"+std::to_string(dropped_)+"}";
   }
-  std::string Download(){
+  std::string Recent(){
     std::lock_guard<std::mutex> lock(mutex_);
-    std::string out="unix_epoch_ms event; recent 8192 rows; no raw audio\n";
+    std::string out;
     for(const auto& row:history_)out+=row+"\n";
     return out;
   }
@@ -144,12 +151,7 @@ public:
       if(req.method=="POST")diagnostics.Record("http "+req.method+" "+req.path.substr(0,128)+" status="+std::to_string(res.status));
     });
     server.Get("/diagnostics/state",[this](const auto&,auto& res){res.set_content(diagnostics.State(),"application/json");});
-    server.Get("/diagnostics/download",[this](const auto&,auto& res){res.set_header("Content-Disposition","attachment; filename=RVC-diagnostics.log");res.set_content(diagnostics.Download(),"text/plain; charset=utf-8");});
-    server.Post("/diagnostics/enable",[this](const auto& req,auto& res){
-      if(req.get_header_value("Origin")!="http://127.0.0.1:"+std::to_string(port)){res.status=403;return;}
-      int enabled=0;if(req.params.count("enabled")!=1||!ParseNumber(req.get_param_value("enabled"),0,1,enabled)){res.status=400;return;}
-      diagnostics.SetEnabled(enabled!=0);res.set_content(diagnostics.State(),"application/json");
-    });
+    server.Get("/diagnostics/recent",[this](const auto&,auto& res){res.set_content(diagnostics.Recent(),"text/plain; charset=utf-8");});
     server.Get("/",[](const auto&,auto& res){res.set_redirect("/control.html");});
     server.Get("/control.html",[](const auto&,auto& res){res.set_content(kControlPage,"text/html; charset=utf-8");});
     // Dedicated same-origin pages use the existing selection queue, never GET mutations.
