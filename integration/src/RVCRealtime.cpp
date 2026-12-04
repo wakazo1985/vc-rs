@@ -495,6 +495,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   mAuditRead.store(0,std::memory_order_relaxed);mAuditConverted.store(false,std::memory_order_relaxed);
   ProcessVoiceBlock(inputs, outputs, nFrames);
   mAudibleState.store((mOutputGeneration<<3)|static_cast<uint64_t>(mOutputSource+1),std::memory_order_release);
+  if(nFrames>0&&NOutChansConnected()>0)mAudioCallbackId.fetch_add(1,std::memory_order_relaxed);
   if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) { finishDiagnostics(); return; }
   const auto echoState = mHotkeyCapture.EchoState();
   if (!(echoState & 1u) || NInChansConnected() <= 0) {
@@ -743,7 +744,8 @@ void RVCRealtime::ServiceLocalControl()
                          mHotkeyCapture.Active(), mHotkeyCapture.Error(),
                          (configured?mWorker.auditAudio(generation):mWorker.auditAudio(0))+" actual_read="+std::to_string(configured?mAuditRead.load():0)+
                          " converted="+std::to_string(configured&&mAuditConverted.load()),
-                         GetParam(kEngine)->Bool(), configured&&mWorker.terminalErrorForGeneration(generation));
+                         GetParam(kEngine)->Bool(), configured&&mWorker.terminalErrorForGeneration(generation),
+                         mAudioCallbackId.load(std::memory_order_relaxed));
 }
 
 // One persistent Python process; reuse the official last_rvc constructor
