@@ -24,6 +24,22 @@ int main(){
       auto cross=client.Get(pages[slot],httplib::Headers{{"Sec-Fetch-Site","cross-site"}});
       if(!cross||cross->status!=403)return 31;
     }
+    auto ds=client.Get("/diagnostics/state");
+    if(!ds||ds->status!=200||ds->body.find("\"enabled\":true")==std::string::npos)return 33;
+    control.RecordDiagnostic("test audio missing_wet_frames=64");
+    auto dl=client.Get("/diagnostics/download");
+    if(!dl||dl->status!=200||dl->body.find("missing_wet_frames=64")==std::string::npos)return 34;
+    auto deny=client.Post("/diagnostics/enable","enabled=0","application/x-www-form-urlencoded");
+    if(!deny||deny->status!=403)return 35;
+    const httplib::Headers origin{{"Origin","http://127.0.0.1:18765"}};
+    auto off=client.Post("/diagnostics/enable",origin,"enabled=0","application/x-www-form-urlencoded");
+    if(!off||off->status!=200||control.DiagnosticsEnabled())return 36;
+    control.RecordDiagnostic("test disabled sentinel");
+    dl=client.Get("/diagnostics/download");
+    if(!dl||dl->body.find("test disabled sentinel")!=std::string::npos)return 37;
+    auto on=client.Post("/diagnostics/enable",origin,"enabled=1","application/x-www-form-urlencoded");
+    if(!on||on->status!=200||!control.DiagnosticsEnabled())return 38;
+    if(page->body.find("/diagnostics/download")==std::string::npos||page->body.find("/diagnostics/enable")==std::string::npos)return 39;
     auto bad=client.Post("/select", "slot=5","application/x-www-form-urlencoded");if(!bad||bad->status!=400)return 3;
     auto forbidden=client.Post("/select",httplib::Headers{{"Origin","https://example.com"}},"slot=2","application/x-www-form-urlencoded");if(!forbidden||forbidden->status!=403)return 4;
     auto duplicate=client.Post("/select","slot=2&slot=3","application/x-www-form-urlencoded");
