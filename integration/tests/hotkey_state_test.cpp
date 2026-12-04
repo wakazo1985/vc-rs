@@ -45,5 +45,38 @@ int main(){
   const auto third=events.EchoState();
   events.Reset(); events.Event(5,true);
   CHECK(events.EchoHeld() && events.EchoState()!=third);
+  // Hook loss: recover a held character press and its release, without repeats.
+  for (unsigned slot=0;slot<5;++slot) {
+    events.Reset();
+    const unsigned bit=1u<<slot;
+    events.Reconcile(bit); CHECK(events.TakeSelection()==-1);
+    events.Reconcile(bit); CHECK(events.TakeSelection()==static_cast<int>(slot));
+    events.Reconcile(bit); CHECK(events.TakeSelection()==-1);
+    events.Reconcile(0); events.Reconcile(0);
+    events.Event(slot,true); CHECK(events.TakeSelection()==static_cast<int>(slot));
+  }
+  // A transient async-state mismatch must not undo a real press or release.
+  events.Reset(); events.Event(5,true);
+  const auto echo=events.EchoState();
+  events.Reconcile(0); CHECK(events.EchoState()==echo);
+  events.Reconcile(1u<<5); CHECK(events.EchoState()==echo);
+  events.Reconcile(0); events.Reconcile(0); CHECK(!events.EchoHeld());
+  events.Reconcile(1u<<5); CHECK(!events.EchoHeld());
+  events.Reconcile(1u<<5); CHECK(events.EchoHeld());
+  events.Event(5,false); events.Reconcile(1u<<5);
+  events.Reconcile(0); CHECK(!events.EchoHeld());
+  // A key held across start/remap must not activate until released/repressed.
+  events.Reset((1u<<5)|(1u<<2));
+  events.Reconcile((1u<<5)|(1u<<2)); events.Reconcile((1u<<5)|(1u<<2));
+  CHECK(!events.EchoHeld()); CHECK(events.TakeSelection()==-1);
+  events.Reconcile(0); events.Reconcile(0);
+  events.Reconcile((1u<<5)|(1u<<2)); events.Reconcile((1u<<5)|(1u<<2));
+  CHECK(events.EchoHeld()); CHECK(events.TakeSelection()==2);
+  // Character selection remains independent of an active echo hold.
+  events.Reconcile((1u<<5)|(1u<<4)); events.Reconcile((1u<<5)|(1u<<4));
+  CHECK(events.EchoHeld()); CHECK(events.TakeSelection()==4);
+  events.Reset();
+  CHECK(!events.EchoHeld()); CHECK(events.TakeSelection()==-1);
   std::cout << "Hotkey state and event delivery tests passed; echo activation sequence verified\n";
+  std::cout << "Stage08 missed transition recovery tests passed\n";
 }
