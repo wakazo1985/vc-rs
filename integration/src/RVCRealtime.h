@@ -85,9 +85,13 @@ private:
   std::unique_ptr<Sherbert::Delay> mHoldEcho;
   uint64_t mLastEchoState = 0;
   int mOutputSource = -1;
+  uint64_t mOutputGeneration = 0;
   int mLastEchoSource = -1;
  #endif
-  std::atomic<int> mAudibleSlot {-1};
+  // Publish slot and generation together (low 3 bits: slot+1).
+  std::atomic<uint64_t> mAudibleState {0};
+  static int AudibleSlot(uint64_t state) noexcept {return static_cast<int>(state&7u)-1;}
+  static uint64_t AudibleGeneration(uint64_t state) noexcept {return state>>3;}
   std::atomic<uint64_t> mAuditRead{0};
   std::atomic<bool> mAuditConverted{false};
   std::atomic<uint64_t> mDiagBlocks{0},mDiagFrames{0},mDiagQuietFrames{0},mDiagMissingFrames{0},mDiagClipSamples{0},mDiagInvalidSamples{0};
