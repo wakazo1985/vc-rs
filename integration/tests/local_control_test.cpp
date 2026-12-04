@@ -14,6 +14,15 @@ int main(){
     if(control.Port()!=port || control.URL()!="http://127.0.0.1:18765/control.html")return 1;
     httplib::Client client("127.0.0.1",port);
     auto page=client.Get("/control.html");if(!page||page->status!=200||page->body.find("VoiceBank Control")==std::string::npos)return 2;
+    const char* pages[]={"/original.html","/child.html","/girl.html","/male.html","/robot.html"};
+    for(int slot=0;slot<5;++slot){
+      auto voice=client.Get(pages[slot]);
+      if(!voice||voice->status!=200||voice->body.find("const slot="+std::to_string(slot)+";")==std::string::npos||
+        voice->body.find("fetch('/select',{method:'POST'")==std::string::npos)return 29;
+      if(control.Take().kind!=voicebank::ControlCommand::None)return 30;
+      auto cross=client.Get(pages[slot],httplib::Headers{{"Sec-Fetch-Site","cross-site"}});
+      if(!cross||cross->status!=403)return 31;
+    }
     auto bad=client.Post("/select", "slot=5","application/x-www-form-urlencoded");if(!bad||bad->status!=400)return 3;
     auto forbidden=client.Post("/select",httplib::Headers{{"Origin","https://example.com"}},"slot=2","application/x-www-form-urlencoded");if(!forbidden||forbidden->status!=403)return 4;
     auto duplicate=client.Post("/select","slot=2&slot=3","application/x-www-form-urlencoded");
