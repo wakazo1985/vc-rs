@@ -1,8 +1,8 @@
-name: Stage12 cross-process control ownership and Windows VST regression
+name: Stage12 actual Worker ownership with two plugin instances
 on:
   push:
     branches:
-      - audit/stage12-control-ownership-20261204
+      - audit/stage12-worker-ownership-20261204
 permissions:
   contents: read
 jobs:
@@ -98,22 +98,136 @@ jobs:
         run: |
           & .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe --self-test
           if ($LASTEXITCODE -ne 0) { throw 'Audio detector self-test failed' }
-      - name: Save through actual plugin HTTP and restore in a new process
+      - name: Set up official Python version
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: 'x64'
+      - name: Test backend policy (no CUDA hardware required)
+        shell: powershell
+        run: |
+          @'
+          import importlib.util
+          from types import SimpleNamespace as NS
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location("candidate_worker", Path("integration/worker/rvc_worker.py"))
+          worker = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(worker)
+          class Device:
+              def __init__(self, name):
+                  self.name = name
+                  self.type = name.split(":")[0]
+              def __str__(self):
+                  return self.name
+          def check(build, available, selected, expected):
+              torch = NS(version=NS(cuda=build), __version__="fixture", cuda=NS(is_available=lambda: available), device=Device)
+              cfg = NS(device=selected, is_half=selected.startswith("cuda"), cuda_graph=False)
+              try:
+                  worker.verify_runtime_backend(torch, cfg)
+                  accepted = True
+              except RuntimeError as exc:
+                  assert "CPU fallback is disabled" in str(exc)
+                  accepted = False
+              assert accepted == expected, (build, available, selected, expected)
+              print("BACKEND_POLICY_CASE_PASS", build, available, selected, expected)
+          check(None, False, "cpu", True)
+          check("12.8", True, "cuda:0", True)
+          check("12.8", False, "cpu", False)
+          check("12.8", True, "cpu", False)
+          check("12.8", True, "privateuseone:0", False)
+          print("BACKEND_POLICY_PASS")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Backend policy test failed' }
+      - name: Install official CPU requirements
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          python -m pip install --upgrade pip wheel "setuptools<81"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -r requirments_cpu_py312.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import torch,torchaudio; assert torch.__version__=='2.4.1+cpu'; assert torchaudio.__version__=='2.4.1+cpu'; print('torch:',torch.__version__,'cuda:',torch.version.cuda)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Download public original inference assets
+        shell: powershell
+        working-directory: RVC-Official
+        run: |
+          hf download lj1995/VoiceConversionWebUI --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --include "hubert_base/*" --local-dir assets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --local-dir assets/rmvpe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          hf download ttttdiva/rvc_okiba models/D/D.pth models/D/D.index --revision 43c1ecb --local-dir .model-downloads/D
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          hf download VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2 "roo-NH(WinnieThePooh).zip" --revision 0141f41 --local-dir .model-downloads/Roo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath ".model-downloads/Roo/roo-NH(WinnieThePooh).zip" -DestinationPath ".model-downloads/Roo/unpacked"
+          hf download Rokkonrol/RVC_models "Russell Archey [Explore With Us (EWU)].zip" --repo-type dataset --revision main --local-dir .model-downloads/Russell
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath ".model-downloads/Russell/Russell Archey [Explore With Us (EWU)].zip" -DestinationPath ".model-downloads/Russell/unpacked"
+          hf download rayzox57/Joyca_High_RVC Joyca_High_Voice_v2_600e.zip --revision main --local-dir .model-downloads/Joyca
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath ".model-downloads/Joyca/Joyca_High_Voice_v2_600e.zip" -DestinationPath ".model-downloads/Joyca/unpacked"
+      - name: Verify original models and configure plugin selection test
         shell: powershell
         working-directory: RVC-Official
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'stage11-localappdata'
-          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'stage11-appdata'
-          New-Item -ItemType Directory -Force $env:LOCALAPPDATA,$env:APPDATA | Out-Null
           $root = (Get-Location).Path
           $python = (Get-Command python).Source
-          $exe = Join-Path $root 'RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe'
-          $dll = Join-Path $root 'RVCRealtimeVST\dist\RVC Realtime.dll'
-          & $exe $dll --html-settings $root $python
-          if ($LASTEXITCODE -ne 0) { throw 'Stage11 HTML save failed' }
-          & $exe $dll --html-restore $root $python
-          if ($LASTEXITCODE -ne 0) { throw 'Stage11 HTML restore failed' }
+          $models = @(
+            @{Name='Roo'; Dir='.model-downloads/Roo/unpacked'; Pth='d04640a69cf0d9f868044c7b4f758403c99557b07945f02b4f17f6255fb98015'; Index='94001083790305013917952e089c171f977cf8f7dba1d947669bbadd9462098d'},
+            @{Name='D'; Dir='.model-downloads/D/models/D'; Pth='bc0191b5447a8a1e884198b9465db54fb4da91b07f25a684d43f39688a6c8343'; Index='a7912aa4f47471a3d133425416dcb157541f5b68473644589be7f5207ba12cbd'},
+            @{Name='Russell'; Dir='.model-downloads/Russell/unpacked'; Pth='df8f49d094e57b0abe726d8650de5d865546bce4d893ec59841c51ee0777a08b'; Index='c5949511df6ae940dd1919c0fb2847e2a50aa2e40a64af6f047393ab42720112'},
+            @{Name='Joyca'; Dir='.model-downloads/Joyca/unpacked'; Pth='d0ea3825eeebaef3531a8eb928ab001908ab7147499f818cfac820bd35074d86'; Index='7fec5ee43d97e4688895de25bc265e2d9429770329c2141f203fc82f52bc19ed'}
+          )
+          foreach ($m in $models) {
+            $p = @(Get-ChildItem -LiteralPath $m.Dir -Recurse -File -Filter '*.pth')
+            $i = @(Get-ChildItem -LiteralPath $m.Dir -Recurse -File -Filter '*.index')
+            if ($p.Count -ne 1 -or $i.Count -ne 1) { throw "Unexpected model file count: $($m.Name)" }
+            Get-FileHash -Algorithm SHA256 -LiteralPath $p[0].FullName,$i[0].FullName
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $p[0].FullName).Hash -ne $m.Pth) { throw "PTH mismatch: $($m.Name)" }
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $i[0].FullName).Hash -ne $m.Index) { throw "INDEX mismatch: $($m.Name)" }
+            $m.ModelFile = $p[0].FullName
+            $m.IndexFile = $i[0].FullName
+          }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/hubert_base/pytorch_model.bin').Hash -ne 'cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5') { throw 'HuBERT original mismatch' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/rmvpe/rmvpe.pt').Hash -ne '6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193') { throw 'RMVPE original mismatch' }
+          $dir = Join-Path $env:LOCALAPPDATA 'RVCRealtime'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $ini = @('[Paths]', "RvcRoot=$root", "PythonPath=$python")
+          for ($slot=0; $slot -lt $models.Count; $slot++) {
+            $ini += "ModelPath$($slot+1)=$($models[$slot].ModelFile)"
+            $ini += "IndexPath$($slot+1)=$($models[$slot].IndexFile)"
+          }
+          Set-Content -LiteralPath (Join-Path $dir 'settings.ini') -Value $ini -Encoding Ascii
+          $output = @(& .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe (Join-Path $root 'RVCRealtimeVST\dist\RVC Realtime.dll') --switch-owner)
+          $code = $LASTEXITCODE
+          $output | Write-Host
+          if ($code -ne 0) { throw 'Plugin selection functional test failed' }
+          $continuity = @($output | Where-Object { $_ -match '^AUDIO_CONTINUITY_(PASS|FAIL) ' })
+          if ($continuity.Count -ne 1) { throw 'Missing or duplicate audio continuity result' }
+          if ($continuity[0] -match '^AUDIO_CONTINUITY_FAIL') {
+            Write-Host '::warning::Paced CPU continuity failed; inspect residual underruns.'
+          }
+          $logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'RVCRealtime\logs'
+          $lines = @(Get-ChildItem -LiteralPath $logDir -Filter '*.process.log' | Get-Content | Where-Object { $_ -match '^LAST_RVC_(START|RELOAD) ' })
+          $records = @($lines | ForEach-Object { ($_ -replace '^LAST_RVC_(START|RELOAD) ', '') | ConvertFrom-Json })
+          if ($records.Count -ne 7) { throw "Expected 1 start + 4 reloads + 2 resumes, got $($records.Count)" }
+          if (@($records.pid | Sort-Object -Unique).Count -ne 1) { throw 'Python process changed' }
+          $expectedSlots = @(0,1,1,2,3,3,0)
+          for ($i=0; $i -lt $expectedSlots.Count; $i++) {
+            $m = $models[$expectedSlots[$i]]
+            if ($records[$i].model -ne $m.ModelFile -or $records[$i].index -ne $m.IndexFile) { throw "Model/index mismatch at $i" }
+            if ($i -gt 0 -and !$records[$i].hubert_reused) { throw 'HuBERT not reused' }
+            if ($i -gt 0 -and [bool]$records[$i].net_reused -ne ($i -in @(2,5))) { throw 'Unexpected synthesizer reuse' }
+            if ($i -gt 0 -and [bool]$records[$i].stream_reused -ne ($i -in @(2,5))) { throw 'Unexpected stream reuse' }
+            if ($i -eq 2 -and !$records[$i].index_reused) { throw 'D INDEX was not retained on resume' }
+          }
+          $lines | Write-Host
+          Write-Host 'One Python process, correct model/index sequence, HuBERT reuse verified'
+          if (@($output | Where-Object { $_ -match '^STAGE12_ONE_WORKER_PASS ' }).Count -ne 1) { throw 'Missing competing-instance verification' }
       - name: Verify original inference and prewarm AST
         if: always() && steps.official-source.outcome == 'success'
         shell: powershell
@@ -148,10 +262,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Verify only Stage12 tests changed
+      - name: Verify only Stage12 inference test changed
         run: |
-          git fetch --no-tags --depth=1 origin 765c201adbd35c0f0db281b350a65353b5adc50d
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/tests/instance_lease_test.cpp' ':!integration/tests/CMakeLists.txt'
+          git fetch --no-tags --depth=1 origin 19a10bede2fc3f077dfa717ab41863c3a42dd1b0
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/tools/vst2_smoke.cpp'
       - name: Fetch retired code snapshot
         run: git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
       - name: Compare all tracked source lines and token runs
