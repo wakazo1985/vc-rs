@@ -1,0 +1,36 @@
+name: Stage09 exact echo control regression
+on:
+  push:
+    branches:
+      - audit/stage09-echo-hold-20261204
+permissions:
+  contents: read
+jobs:
+  echo-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check product source unchanged and retired code comparison
+        run: |
+          git fetch --no-tags --depth=1 origin 6db9e25be238f6432b186111758253c436a86903
+          git diff --exit-code FETCH_HEAD HEAD -- integration/src integration/worker integration/config.h
+          git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
+          python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
+          python3 integration/audit/filter_matches.py
+      - name: Extract and compile exact production echo code
+        run: |
+          mkdir -p echo-build
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('integration/src/RVCRealtime.cpp').read_text()
+          start=s.index('void RVCRealtime::ProcessBlock(')
+          end=s.index('void RVCRealtime::ProcessVoiceBlock(',start)
+          Path('echo-build/production_echo_block.inc').write_text(s[start:end])
+          PY
+          g++ -std=c++17 -O2 -Iintegration/src -Iecho-build integration/tests/production_echo_test.cpp integration/src/echo/Delay.cpp -o echo-build/echo-test
+          echo-build/echo-test
+      - name: Verify unchanged original echo source
+        run: |
+          test "$(git hash-object integration/src/echo/Delay.cpp)" = 6dc83f93f5ede2442b5e017efd0ea4fa29c04118
+          test "$(git hash-object integration/src/echo/Delay.h)" = 930c2814174cf3a8edc5666c9e956816043b5878
+          test "$(git hash-object integration/src/echo/LICENSE)" = 49f093e8031e4a2521cd84eb59f0d3f99b545c46
