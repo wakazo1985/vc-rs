@@ -491,6 +491,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
     mDiagInvalidSamples.fetch_add(invalid,std::memory_order_relaxed);
   };
   mOutputSource = -1;
+  mAuditRead.store(0,std::memory_order_relaxed);mAuditConverted.store(false,std::memory_order_relaxed);
   ProcessVoiceBlock(inputs, outputs, nFrames);
   mAudibleSlot.store(mOutputSource, std::memory_order_release);
   if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) { finishDiagnostics(); return; }
@@ -593,7 +594,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
 
   // User-requested dry output during model switching, including ring priming.
   // Resume wet output only after a full non-priming block from the new worker.
-  if (!audio.converted) {
+  if (!audio.converted || audio.read != static_cast<size_t>(nFrames)) {
     mDryWritePosition = (mDryWritePosition + nFrames) % maxDelay;
     passthrough();
     return;
@@ -731,12 +732,18 @@ void RVCRealtime::ServiceLocalControl()
   mLocalControl->PublishSettings(std::move(settings));
   const int selected = mRequestedSlot.load(std::memory_order_acquire);
   const int audible = mAudibleSlot.load(std::memory_order_acquire);
+  const auto generation=mWorkerGeneration.load(std::memory_order_acquire);
+  const bool active=GetParam(kEngine)->Bool() && selected>0;
+  const bool configured=active && mConfiguredSlot.load(std::memory_order_acquire)==selected;
+  const bool failed=configured && mWorker.errorForGeneration(generation);
+  const int output=audible==selected && selected>0 &&
+      (!configured || !mWorker.isCurrentGeneration(generation)) ? -1 : audible;
   mLocalControl->Publish(selected, mHotkeyCapture.EchoHeld(), mHotkeys, result,
-                         audible, GetParam(kEngine)->Bool() && selected > 0 && audible != selected,
-                         mWorker.status() == rvc::kStatusError,
+                         output, active && output != selected,
+                         failed,
                          mHotkeyCapture.Active(), mHotkeyCapture.Error(),
-                         mWorker.auditAudio()+" actual_read="+std::to_string(mAuditRead.load())+
-                         " converted="+std::to_string(mAuditConverted.load()));
+                         (configured?mWorker.auditAudio(generation):mWorker.auditAudio(0))+" actual_read="+std::to_string(configured?mAuditRead.load():0)+
+                         " converted="+std::to_string(configured&&mAuditConverted.load()));
 }
 
 // One persistent Python process; reuse the official last_rvc constructor
@@ -796,7 +803,8 @@ void RVCRealtime::ServiceDiagnostics()
   mDiagnosticEnabled.store(enabled,std::memory_order_relaxed);
   const auto now=GetTickCount64();
   const auto keys=mHotkeyCapture.DiagnosticCounts();
-  const auto selected=mRequestedSlot.load(), audible=mAudibleSlot.load(), worker=mWorker.status();
+  const auto selected=mRequestedSlot.load(), audible=mAudibleSlot.load();
+  const auto worker=selected>0?mWorker.status():rvc::kStatusOff;
   const auto echo=mHotkeyCapture.EchoState();
   if(!enabled){
     mDiagLastKeys=keys;mDiagLastSelected=selected;mDiagLastAudible=audible;
@@ -835,7 +843,7 @@ void RVCRealtime::ServiceDiagnostics()
     " suspected_quiet_frames="+std::to_string(quiet)+" missing_wet_frames="+std::to_string(missing)+
     " fullscale_samples="+std::to_string(clip)+" nonfinite_samples="+std::to_string(invalid)+
     " selected="+std::to_string(selected)+" output="+std::to_string(audible)+" worker="+std::to_string(worker)+
-    " "+mWorker.auditAudio());
+    " "+mWorker.auditAudio(selected>0?mWorkerGeneration.load():0));
 }
 
 void RVCRealtime::OnIdle()
@@ -847,7 +855,7 @@ void RVCRealtime::OnIdle()
       std::lock_guard<std::mutex> lock(mStateMutex);
       mValidationMessage.Set("Cannot save settings.ini.");
     }
-    ServiceLocalControl();
+    ServiceLocalControl(); // apply HTML command
     ServiceWorkerSelection(); // before the editor-closed early return
     ServiceDiagnostics();
   } else {
@@ -878,8 +886,10 @@ void RVCRealtime::OnIdle()
     else if (!mHotkeyCapture.Active()) message += " / Hotkey error " + std::to_string(mHotkeyCapture.Error());
     detail->As<ITextControl>()->SetStr(message.c_str());
   }
-  if (auto* performance = GetUI()->GetControlWithTag(kCtrlPerformance))
-    performance->As<ITextControl>()->SetStrFmt(80, "%.0f ms / %.0f drop", mWorker.inferMs(), mWorker.droppedBlocks());
+  if (auto* performance = GetUI()->GetControlWithTag(kCtrlPerformance)) {
+    const bool current=mRequestedSlot.load()>0 && GetParam(kEngine)->Bool() && mWorker.isCurrentGeneration(mWorkerGeneration.load());
+    performance->As<ITextControl>()->SetStrFmt(80, "%.0f ms / %.0f drop", current?mWorker.inferMs():0.f, current?mWorker.droppedBlocks():0.f);
+  }
 #endif
 }
 
