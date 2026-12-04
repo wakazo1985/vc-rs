@@ -1,281 +1,98 @@
-name: Stage13 corrected detector and actual two-instance conversion regression
+name: Stage15 deploy verified Stage14 CUDA distribution and validate packaged VST3
 on:
   push:
     branches:
-      - audit/stage13-detector-corrected-20261204
+      - audit/stage15-verified-deployment-20261204
 permissions:
   contents: read
+  actions: read
 jobs:
-  windows-build:
+  source-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify current product and retired sources
+        run: |
+          git fetch --no-tags --depth=1 origin d4ec772623bcc0ba2007242f6b245833f67b7629
+          git diff --exit-code FETCH_HEAD HEAD -- integration .github/workflows/official-rvc-last-rvc-package.yml
+          git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
+          python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
+          python3 integration/audit/filter_matches.py
+  deployed-vst3:
     needs: source-audit
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Retrieve pinned HTTP original
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - name: Download the actual Stage14 distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate
+          run-id: 47274710963
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: candidate
+      - name: Verify distribution layout and deploy VST3 outside build directory
         shell: powershell
         run: |
-          git clone https://github.com/yhirose/cpp-httplib.git httplib-original
-          git -C httplib-original checkout --detach 22a57ffeba9f319d529ae8a1380773eaee591678
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $header = git hash-object httplib-original/httplib.h
-          $license = git hash-object httplib-original/LICENSE
-          if ($header -ne '91b7beec7969c4789085d789aee4d513e2f715b7' -or $license -ne '3e5ed359a2bb16f52c383745c25f14bb7a81c9e4') { throw 'HTTP source hash mismatch' }
-          Copy-Item httplib-original/httplib.h integration/src/http/
-          Copy-Item httplib-original/LICENSE integration/src/http/httplib-LICENSE
-          $echoHashes = @{
-            'Delay.cpp' = '6dc83f93f5ede2442b5e017efd0ea4fa29c04118'
-            'Delay.h' = '930c2814174cf3a8edc5666c9e956816043b5878'
-            'LICENSE' = '49f093e8031e4a2521cd84eb59f0d3f99b545c46'
-          }
-          foreach ($name in $echoHashes.Keys) {
-            if ((git hash-object "integration/src/echo/$name") -ne $echoHashes[$name]) { throw "Original echo mismatch: $name" }
-          }
-      - name: Test key state, echo and actual loopback HTTP
-        env:
-          CL: /utf-8
-        shell: powershell
-        run: |
-          cmake -S integration/tests -B hotkey-test -A x64
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build hotkey-test --config Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir hotkey-test -C Release --output-on-failure
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Retrieve unchanged official source
-        id: official-source
+          $zip = Join-Path $PWD 'candidate\VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'Stage15 deployed VST3'
+          $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Distribution SHA256 mismatch' }
+          $script = @'
+          import pathlib, sys, zipfile
+          p,d=map(pathlib.Path,sys.argv[1:])
+          with zipfile.ZipFile(p) as z:
+              files=set(z.namelist())
+              required=['README-JA.md','Control.url','RVC/runtime/python.exe','RVC/infer/rtrvc.py','RVC/configs/config.py','RVC/assets/hubert_base/pytorch_model.bin','RVC/assets/rmvpe/rmvpe.pt','RVC/runtime/Lib/site-packages/torch/lib/torch_cuda.dll','VST3/RVCRealtime.vst3/Contents/x86_64-win/RVCRealtime.vst3','VST3/RVCRealtime.vst3/Contents/Resources/worker/rvc_worker.py']
+              required += [f'RVC/models/{m}/model.{e}' for m in ('Roo','D','Russell','Joyca') for e in ('pth','index')]
+              missing=[f for f in required if f not in files]
+              if missing: raise RuntimeError(f'Missing distribution paths: {missing}')
+              assert z.read('Control.url').decode('utf-8-sig').splitlines()==['[InternetShortcut]','URL=http://127.0.0.1:18765/control.html']
+              assert z.read('VST3/RVCRealtime.vst3/Contents/Resources/worker/rvc_worker.py')==pathlib.Path('integration/worker/rvc_worker.py').read_bytes()
+              prefix='VST3/RVCRealtime.vst3/'
+              for name in sorted(files):
+                  if name.startswith(prefix) and not name.endswith('/'):
+                      rel=pathlib.PurePosixPath(name).relative_to('VST3')
+                      if '..' in rel.parts: raise RuntimeError(name)
+                      target=d.joinpath(*rel.parts)
+                      target.parent.mkdir(parents=True,exist_ok=True)
+                      target.write_bytes(z.read(name))
+              print('STAGE15_DEPLOY_LAYOUT_PASS',len(required),'required paths')
+          '@
+          $script | python - "$zip" "$dest"
+          if ($LASTEXITCODE -ne 0) { throw 'Deployment layout failed' }
+          "DEPLOYED_VST3=$dest\RVCRealtime.vst3" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Retrieve official validator SDK revision
         shell: powershell
         run: |
           git clone https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git RVC-Official
-          Set-Location RVC-Official
-          git checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ((git rev-parse HEAD) -ne '81eed5e8f68b6bed1789f682fe78cdd324495afc') { throw 'Wrong official revision' }
-          git submodule update --init --recursive
+          git -C RVC-Official checkout --detach 81eed5e8f68b6bed1789f682fe78cdd324495afc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (@(git submodule status --recursive | Where-Object { $_ -match '^[-+U]' }).Count -ne 0) { throw 'Submodule revision mismatch' }
-      - name: Apply candidate
+          git -C RVC-Official submodule update --init --recursive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (@(git -C RVC-Official submodule status --recursive | Where-Object { $_ -match '^[-+U]' }).Count -ne 0) { throw 'SDK revision mismatch' }
+      - name: Prepare SDK using unchanged official dependency script
         shell: powershell
-        run: |
-          Copy-Item integration/src/RVCRealtime.cpp RVC-Official/RVCRealtimeVST/src/
-          Copy-Item integration/src/RVCRealtime.h RVC-Official/RVCRealtimeVST/src/
-          Copy-Item integration/src/WorkerClient.cpp RVC-Official/RVCRealtimeVST/src/
-          Copy-Item integration/src/WorkerClient.hpp RVC-Official/RVCRealtimeVST/src/
-          Copy-Item integration/worker/rvc_worker.py RVC-Official/RVCRealtimeVST/worker/
-          Copy-Item integration/src/HotkeyState.hpp RVC-Official/RVCRealtimeVST/src/
-          Copy-Item integration/src/echo RVC-Official/RVCRealtimeVST/src/ -Recurse
-          Copy-Item integration/src/http RVC-Official/RVCRealtimeVST/src/ -Recurse
-          Copy-Item integration/config.h RVC-Official/RVCRealtimeVST/config.h
-          Copy-Item integration/tools/vst2_smoke.cpp RVC-Official/RVCRealtimeVST/tools/
-          Set-Location RVC-Official
-          git diff --exit-code -- infer configs tools/cuda_graph.py RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/SpscRing.hpp
-          if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }
-          $allowed = @('RVCRealtimeVST/config.h','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/tools/vst2_smoke.cpp')
-          $unexpected = @(git diff --name-only | Where-Object { $_ -notin $allowed })
-          if ($unexpected.Count -gt 0) { throw "Unexpected tracked source change: $unexpected" }
-          foreach ($file in $allowed) {
-            $relative = $file.Substring('RVCRealtimeVST/'.Length)
-            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
-            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
-          }
-          $added = @('src/HotkeyState.hpp','src/echo/Delay.cpp','src/echo/Delay.h','src/echo/LICENSE','src/echo/SOURCE.md','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
-          foreach ($relative in $added) {
-            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
-            $file = Join-Path 'RVCRealtimeVST' $relative
-            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Added source differs: $file" }
-          }
-      - name: Windows VST build and format tests
-        env:
-          CL: /utf-8
-        shell: powershell
-        working-directory: RVC-Official
-        run: |
-          powershell -ExecutionPolicy Bypass -File .\RVCRealtimeVST\scripts\test-all.ps1 -SkipWorker
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify compiled audio detector
-        shell: powershell
-        working-directory: RVC-Official
-        run: |
-          & .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe --self-test
-          if ($LASTEXITCODE -ne 0) { throw 'Audio detector self-test failed' }
-      - name: Set up official Python version
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12.10'
-          architecture: 'x64'
-      - name: Test backend policy (no CUDA hardware required)
-        shell: powershell
-        run: |
-          @'
-          import importlib.util
-          from types import SimpleNamespace as NS
-          from pathlib import Path
-          spec = importlib.util.spec_from_file_location("candidate_worker", Path("integration/worker/rvc_worker.py"))
-          worker = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(worker)
-          class Device:
-              def __init__(self, name):
-                  self.name = name
-                  self.type = name.split(":")[0]
-              def __str__(self):
-                  return self.name
-          def check(build, available, selected, expected):
-              torch = NS(version=NS(cuda=build), __version__="fixture", cuda=NS(is_available=lambda: available), device=Device)
-              cfg = NS(device=selected, is_half=selected.startswith("cuda"), cuda_graph=False)
-              try:
-                  worker.verify_runtime_backend(torch, cfg)
-                  accepted = True
-              except RuntimeError as exc:
-                  assert "CPU fallback is disabled" in str(exc)
-                  accepted = False
-              assert accepted == expected, (build, available, selected, expected)
-              print("BACKEND_POLICY_CASE_PASS", build, available, selected, expected)
-          check(None, False, "cpu", True)
-          check("12.8", True, "cuda:0", True)
-          check("12.8", False, "cpu", False)
-          check("12.8", True, "cpu", False)
-          check("12.8", True, "privateuseone:0", False)
-          print("BACKEND_POLICY_PASS")
-          '@ | python -
-          if ($LASTEXITCODE -ne 0) { throw 'Backend policy test failed' }
-      - name: Install official CPU requirements
-        shell: powershell
-        working-directory: RVC-Official
-        run: |
-          python -m pip install --upgrade pip wheel "setuptools<81"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip install -r requirments_cpu_py312.txt
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -c "import torch,torchaudio; assert torch.__version__=='2.4.1+cpu'; assert torchaudio.__version__=='2.4.1+cpu'; print('torch:',torch.__version__,'cuda:',torch.version.cuda)"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Download public original inference assets
-        shell: powershell
-        working-directory: RVC-Official
-        run: |
-          hf download lj1995/VoiceConversionWebUI --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --include "hubert_base/*" --local-dir assets
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision e6d0c1a17da07c33557852f9dfa2bd44cc75737d --local-dir assets/rmvpe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          hf download ttttdiva/rvc_okiba models/D/D.pth models/D/D.index --revision 43c1ecb --local-dir .model-downloads/D
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          hf download VofVoices/roo-nikita-hopkins-winnie-the-pooh-RVC-v2 "roo-NH(WinnieThePooh).zip" --revision 0141f41 --local-dir .model-downloads/Roo
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Expand-Archive -LiteralPath ".model-downloads/Roo/roo-NH(WinnieThePooh).zip" -DestinationPath ".model-downloads/Roo/unpacked"
-          hf download Rokkonrol/RVC_models "Russell Archey [Explore With Us (EWU)].zip" --repo-type dataset --revision main --local-dir .model-downloads/Russell
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Expand-Archive -LiteralPath ".model-downloads/Russell/Russell Archey [Explore With Us (EWU)].zip" -DestinationPath ".model-downloads/Russell/unpacked"
-          hf download rayzox57/Joyca_High_RVC Joyca_High_Voice_v2_600e.zip --revision main --local-dir .model-downloads/Joyca
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Expand-Archive -LiteralPath ".model-downloads/Joyca/Joyca_High_Voice_v2_600e.zip" -DestinationPath ".model-downloads/Joyca/unpacked"
-      - name: Verify original models and configure plugin selection test
-        shell: powershell
-        working-directory: RVC-Official
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = (Get-Location).Path
-          $python = (Get-Command python).Source
-          $models = @(
-            @{Name='Roo'; Dir='.model-downloads/Roo/unpacked'; Pth='d04640a69cf0d9f868044c7b4f758403c99557b07945f02b4f17f6255fb98015'; Index='94001083790305013917952e089c171f977cf8f7dba1d947669bbadd9462098d'},
-            @{Name='D'; Dir='.model-downloads/D/models/D'; Pth='bc0191b5447a8a1e884198b9465db54fb4da91b07f25a684d43f39688a6c8343'; Index='a7912aa4f47471a3d133425416dcb157541f5b68473644589be7f5207ba12cbd'},
-            @{Name='Russell'; Dir='.model-downloads/Russell/unpacked'; Pth='df8f49d094e57b0abe726d8650de5d865546bce4d893ec59841c51ee0777a08b'; Index='c5949511df6ae940dd1919c0fb2847e2a50aa2e40a64af6f047393ab42720112'},
-            @{Name='Joyca'; Dir='.model-downloads/Joyca/unpacked'; Pth='d0ea3825eeebaef3531a8eb928ab001908ab7147499f818cfac820bd35074d86'; Index='7fec5ee43d97e4688895de25bc265e2d9429770329c2141f203fc82f52bc19ed'}
-          )
-          foreach ($m in $models) {
-            $p = @(Get-ChildItem -LiteralPath $m.Dir -Recurse -File -Filter '*.pth')
-            $i = @(Get-ChildItem -LiteralPath $m.Dir -Recurse -File -Filter '*.index')
-            if ($p.Count -ne 1 -or $i.Count -ne 1) { throw "Unexpected model file count: $($m.Name)" }
-            Get-FileHash -Algorithm SHA256 -LiteralPath $p[0].FullName,$i[0].FullName
-            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $p[0].FullName).Hash -ne $m.Pth) { throw "PTH mismatch: $($m.Name)" }
-            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $i[0].FullName).Hash -ne $m.Index) { throw "INDEX mismatch: $($m.Name)" }
-            $m.ModelFile = $p[0].FullName
-            $m.IndexFile = $i[0].FullName
-          }
-          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/hubert_base/pytorch_model.bin').Hash -ne 'cc8c20f4b90a520757260197a3ff2505705a7adbd20ad9eeaa4e1a9b38442ef5') { throw 'HuBERT original mismatch' }
-          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'assets/rmvpe/rmvpe.pt').Hash -ne '6d62215f4306e3ca278246188607209f09af3dc77ed4232efdd069798c4ec193') { throw 'RMVPE original mismatch' }
-          $dir = Join-Path $env:LOCALAPPDATA 'RVCRealtime'
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          $ini = @('[Paths]', "RvcRoot=$root", "PythonPath=$python")
-          for ($slot=0; $slot -lt $models.Count; $slot++) {
-            $ini += "ModelPath$($slot+1)=$($models[$slot].ModelFile)"
-            $ini += "IndexPath$($slot+1)=$($models[$slot].IndexFile)"
-          }
-          Set-Content -LiteralPath (Join-Path $dir 'settings.ini') -Value $ini -Encoding Ascii
-          $output = @(& .\RVCRealtimeVST\build\Release\rvc-vst2-smoke.exe (Join-Path $root 'RVCRealtimeVST\dist\RVC Realtime.dll') --switch-owner)
-          $code = $LASTEXITCODE
-          $output | Write-Host
-          if ($code -ne 0) { throw 'Plugin selection functional test failed' }
-          $continuity = @($output | Where-Object { $_ -match '^AUDIO_CONTINUITY_(PASS|FAIL) ' })
-          if ($continuity.Count -ne 1) { throw 'Missing or duplicate audio continuity result' }
-          if ($continuity[0] -match '^AUDIO_CONTINUITY_FAIL') {
-            Write-Host '::warning::Paced CPU continuity failed; inspect residual underruns.'
-          }
-          $logDir = Join-Path ([System.IO.Path]::GetTempPath()) 'RVCRealtime\logs'
-          $lines = @(Get-ChildItem -LiteralPath $logDir -Filter '*.process.log' | Get-Content | Where-Object { $_ -match '^LAST_RVC_(START|RELOAD) ' })
-          $records = @($lines | ForEach-Object { ($_ -replace '^LAST_RVC_(START|RELOAD) ', '') | ConvertFrom-Json })
-          if ($records.Count -ne 7) { throw "Expected 1 start + 4 reloads + 2 resumes, got $($records.Count)" }
-          if (@($records.pid | Sort-Object -Unique).Count -ne 1) { throw 'Python process changed' }
-          $expectedSlots = @(0,1,1,2,3,3,0)
-          for ($i=0; $i -lt $expectedSlots.Count; $i++) {
-            $m = $models[$expectedSlots[$i]]
-            if ($records[$i].model -ne $m.ModelFile -or $records[$i].index -ne $m.IndexFile) { throw "Model/index mismatch at $i" }
-            if ($i -gt 0 -and !$records[$i].hubert_reused) { throw 'HuBERT not reused' }
-            if ($i -gt 0 -and [bool]$records[$i].net_reused -ne ($i -in @(2,5))) { throw 'Unexpected synthesizer reuse' }
-            if ($i -gt 0 -and [bool]$records[$i].stream_reused -ne ($i -in @(2,5))) { throw 'Unexpected stream reuse' }
-            if ($i -eq 2 -and !$records[$i].index_reused) { throw 'D INDEX was not retained on resume' }
-          }
-          $lines | Write-Host
-          Write-Host 'One Python process, correct model/index sequence, HuBERT reuse verified'
-          if (@($output | Where-Object { $_ -match '^STAGE12_ONE_WORKER_PASS ' }).Count -ne 1) { throw 'Missing competing-instance verification' }
-      - name: Verify original inference and prewarm AST
-        if: always() && steps.official-source.outcome == 'success'
+          & .\RVC-Official\RVCRealtimeVST\scripts\prepare-dependencies.ps1
+          if (!(Test-Path -LiteralPath 'RVC-Official\RVCRealtimeVST\third_party\iPlug2\Dependencies\IPlug\VST3_SDK\CMakeLists.txt' -PathType Leaf)) { throw 'SDK preparation failed' }
+      - name: Compile official Steinberg validator using upstream options
         shell: powershell
         run: |
-          python -O integration/tests/audit_last_rvc.py RVC-Official
+          $sdk = Join-Path $PWD 'RVC-Official\RVCRealtimeVST\third_party\iPlug2\Dependencies\IPlug\VST3_SDK'
+          $short = Join-Path $env:RUNNER_TEMP 'Stage15-vst3sdk'
+          New-Item -ItemType Junction -Path $short -Target $sdk | Out-Null
+          $build = Join-Path $env:RUNNER_TEMP 'Stage15-validator'
+          cmake -S $short -B $build -G "Visual Studio 17 2022" -A x64 -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Audit official source
-        if: ${{ always() && steps.official-source.outcome == 'success' }}
-        shell: powershell
-        working-directory: RVC-Official
-        run: |
-          git status --short
-          git diff --stat
-          git diff --exit-code -- infer configs tools/cuda_graph.py RVCRealtimeVST/src/RvcParameters.hpp RVCRealtimeVST/src/SpscRing.hpp
-          if ($LASTEXITCODE -ne 0) { throw 'Inference changed' }
-          $allowed = @('RVCRealtimeVST/config.h','RVCRealtimeVST/src/RVCRealtime.cpp','RVCRealtimeVST/src/RVCRealtime.h','RVCRealtimeVST/src/WorkerClient.cpp','RVCRealtimeVST/src/WorkerClient.hpp','RVCRealtimeVST/worker/rvc_worker.py','RVCRealtimeVST/tools/vst2_smoke.cpp')
-          $unexpected = @(git diff --name-only | Where-Object { $_ -notin $allowed })
-          if ($unexpected.Count -gt 0) { throw "Unexpected tracked source change: $unexpected" }
-          foreach ($file in $allowed) {
-            $relative = $file.Substring('RVCRealtimeVST/'.Length)
-            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
-            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
-          }
-          $added = @('src/HotkeyState.hpp','src/echo/Delay.cpp','src/echo/Delay.h','src/echo/LICENSE','src/echo/SOURCE.md','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
-          foreach ($relative in $added) {
-            $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
-            $file = Join-Path 'RVCRealtimeVST' $relative
-            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Added source differs: $file" }
-          }
-  source-audit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify only Stage13 detector test changed
-        run: |
-          git fetch --no-tags --depth=1 origin 9e9be1497563ec23df42766f2ec7fd2eab0f9308
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/tools/vst2_smoke.cpp'
-      - name: Fetch retired code snapshot
-        run: git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
-      - name: Compare all tracked source lines and token runs
-        run: python3 integration/audit/compare_sources.py f0165e99b7ebb330d3bf313547c5287947f6bc44 HEAD
-      - name: Classify possible retired code matches
-        run: python3 integration/audit/filter_matches.py
-      - name: Upload comparison evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Hotkey-Event-Source-Audit
-          path: audit-results/
-          if-no-files-found: error
+          cmake --build $build --config Release --target validator --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $validator = Join-Path $build 'bin\Release\validator.exe'
+          if (!(Test-Path -LiteralPath $validator -PathType Leaf)) { throw 'Validator executable missing' }
+          & $validator "$env:DEPLOYED_VST3"
+          if ($LASTEXITCODE -ne 0) { throw 'Deployed VST3 validator failed' }
