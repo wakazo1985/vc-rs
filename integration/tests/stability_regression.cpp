@@ -32,9 +32,11 @@ struct StabilityRegression {
         w.setStatus(kStatusError,"old generation");
         if(w.errorForGeneration(gen))return 10;
         w.statusContextModel_=gen;w.setStatus(kStatusError,"current generation");
-        if(!w.errorForGeneration(gen))return 11;
+        if(!w.errorForGeneration(gen)||w.terminalErrorForGeneration(gen))return 11;
+        w.setStatus(kStatusError,"retry exhausted",true);
+        if(!w.terminalErrorForGeneration(gen))return 14;
         w.configVersion_=version+1;
-        if(w.errorForGeneration(gen))return 12;
+        if(w.errorForGeneration(gen)||w.terminalErrorForGeneration(gen))return 12;
         if(w.auditAudio(0).find("generation=0")==std::string::npos)return 13;
         std::cout<<"STABILITY_RING_REPRIME_AND_GENERATION_PASS\n";
         return 0;
