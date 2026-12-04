@@ -463,14 +463,42 @@ void RVCRealtime::OnParamChange(const int paramIdx)
 
 void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFrames)
 {
+  const bool diagnose=mControlOwner.load(std::memory_order_relaxed)&&mDiagnosticEnabled.load(std::memory_order_relaxed)&&nFrames>0&&NOutChansConnected()>0;
+  float inputPeak=0;
+  if(diagnose&&NInChansConnected()>0){
+    for(int i=0;i<nFrames;++i){
+      const float v=static_cast<float>(inputs[0][i]);
+      if(std::isfinite(v))inputPeak=std::max(inputPeak,std::abs(v));
+    }
+  }
+  auto finishDiagnostics=[&]() noexcept {
+    if(!diagnose)return;
+    float peak=0;uint64_t clip=0,invalid=0;
+    for(int i=0;i<nFrames;++i){
+      const float v=static_cast<float>(outputs[0][i]);
+      if(!std::isfinite(v)){++invalid;continue;}
+      const float a=std::abs(v);peak=std::max(peak,a);if(a>=1.0f)++clip;
+    }
+    auto updatePeak=[](std::atomic<float>& target,float value) noexcept {
+      float old=target.load(std::memory_order_relaxed);
+      while(value>old&&!target.compare_exchange_weak(old,value,std::memory_order_relaxed)){}
+    };
+    updatePeak(mDiagInputPeak,inputPeak);updatePeak(mDiagOutputPeak,peak);
+    mDiagBlocks.fetch_add(1,std::memory_order_relaxed);
+    mDiagFrames.fetch_add(nFrames,std::memory_order_relaxed);
+    if(inputPeak>=0.01f&&peak<0.0001f)mDiagQuietFrames.fetch_add(nFrames,std::memory_order_relaxed);
+    mDiagClipSamples.fetch_add(clip,std::memory_order_relaxed);
+    mDiagInvalidSamples.fetch_add(invalid,std::memory_order_relaxed);
+  };
   mOutputSource = -1;
   ProcessVoiceBlock(inputs, outputs, nFrames);
   mAudibleSlot.store(mOutputSource, std::memory_order_release);
-  if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) return;
+  if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) { finishDiagnostics(); return; }
   const auto echoState = mHotkeyCapture.EchoState();
   if (!(echoState & 1u) || NInChansConnected() <= 0) {
     if (mLastEchoState != 0) mHoldEcho->reset();
     mLastEchoState = 0;
+    finishDiagnostics();
     return;
   }
   // Original Delay.h: reset when bypassed to avoid old samples in the
@@ -483,6 +511,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
     const sample mono = static_cast<sample>(mHoldEcho->ProcessSample(static_cast<float>(outputs[0][i])));
     for (int ch = 0; ch < NOutChansConnected(); ++ch) outputs[ch][i] = mono;
   }
+  finishDiagnostics();
 }
 
 void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int nFrames)
@@ -544,6 +573,8 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   }
 
   mAuditRead.store(audio.read);mAuditConverted.store(audio.converted);
+  if(mDiagnosticEnabled.load(std::memory_order_relaxed)&&audio.converted&&audio.read<static_cast<size_t>(nFrames))
+    mDiagMissingFrames.fetch_add(static_cast<size_t>(nFrames)-audio.read,std::memory_order_relaxed);
   // Maintain the upstream dry delay continuously for intentional Mix changes.
   const int maxDelay = static_cast<int>(mDryDelay.size() / 2);
   const int delay = std::clamp(mTargetDelayFrames.load(std::memory_order_relaxed), 0, maxDelay - 1);
@@ -758,6 +789,48 @@ void RVCRealtime::ServiceWorkerSelection()
   }
 }
 
+void RVCRealtime::ServiceDiagnostics()
+{
+  if(!mLocalControl)return;
+  const bool enabled=mLocalControl->DiagnosticsEnabled();
+  mDiagnosticEnabled.store(enabled,std::memory_order_relaxed);
+  const auto now=GetTickCount64();
+  const auto keys=mHotkeyCapture.DiagnosticCounts();
+  const auto selected=mRequestedSlot.load(), audible=mAudibleSlot.load(), worker=mWorker.status();
+  const auto echo=mHotkeyCapture.EchoState();
+  if(!enabled){
+    mDiagLastKeys=keys;mDiagLastSelected=selected;mDiagLastAudible=audible;
+    mDiagLastWorker=worker;mDiagLastEcho=echo;mDiagLastTick=0;mDiagSwitchTick=0;
+    mDiagBlocks.exchange(0);mDiagFrames.exchange(0);mDiagQuietFrames.exchange(0);
+    mDiagMissingFrames.exchange(0);mDiagClipSamples.exchange(0);mDiagInvalidSamples.exchange(0);
+    mDiagInputPeak.exchange(0);mDiagOutputPeak.exchange(0);return;
+  }
+  auto record=[&](const std::string& row){mLocalControl->RecordDiagnostic(row);};
+  for(unsigned i=0;i<keys.size();++i)if(keys[i]!=mDiagLastKeys[i]){
+    record("hotkey slot="+std::to_string(i/2)+" F"+std::to_string(mHotkeys[i/2])+
+      (i%2?" release":" press")+" count="+std::to_string(keys[i]-mDiagLastKeys[i]));
+  }
+  mDiagLastKeys=keys;
+  if(echo!=mDiagLastEcho){record("echo state="+std::to_string(echo&1u)+" transition="+std::to_string(echo));mDiagLastEcho=echo;}
+  if(selected!=mDiagLastSelected){record("selection slot="+std::to_string(selected));mDiagLastSelected=selected;mDiagSwitchTick=now;}
+  if(audible!=mDiagLastAudible){record("output slot="+std::to_string(audible));mDiagLastAudible=audible;}
+  if(mDiagSwitchTick&&selected==audible){record("switch_complete slot="+std::to_string(selected)+" ms="+std::to_string(now-mDiagSwitchTick));mDiagSwitchTick=0;}
+  if(worker!=mDiagLastWorker){record("worker status="+std::to_string(worker)+" detail="+mWorker.statusText());mDiagLastWorker=worker;}
+  if(mDiagLastTick&&now-mDiagLastTick<250)return;
+  const auto elapsed=mDiagLastTick?now-mDiagLastTick:0;mDiagLastTick=now;
+  const auto blocks=mDiagBlocks.exchange(0),frames=mDiagFrames.exchange(0);
+  const auto quiet=mDiagQuietFrames.exchange(0),missing=mDiagMissingFrames.exchange(0);
+  const auto clip=mDiagClipSamples.exchange(0),invalid=mDiagInvalidSamples.exchange(0);
+  const auto in=mDiagInputPeak.exchange(0),out=mDiagOutputPeak.exchange(0);
+  record("audio interval_ms="+std::to_string(elapsed)+" sample_rate="+std::to_string(GetSampleRate())+
+    " blocks="+std::to_string(blocks)+" frames="+std::to_string(frames)+
+    " input_peak="+std::to_string(in)+" output_peak="+std::to_string(out)+
+    " suspected_quiet_frames="+std::to_string(quiet)+" missing_wet_frames="+std::to_string(missing)+
+    " fullscale_samples="+std::to_string(clip)+" nonfinite_samples="+std::to_string(invalid)+
+    " selected="+std::to_string(selected)+" output="+std::to_string(audible)+" worker="+std::to_string(worker)+
+    " "+mWorker.auditAudio());
+}
+
 void RVCRealtime::OnIdle()
 {
   const bool owner=AcquireControl();
@@ -769,6 +842,7 @@ void RVCRealtime::OnIdle()
     }
     ServiceLocalControl();
     ServiceWorkerSelection(); // before the editor-closed early return
+    ServiceDiagnostics();
   } else {
     mSavePathsPending.store(false,std::memory_order_release);
   }
