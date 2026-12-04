@@ -98,7 +98,8 @@ jobs:
       - name: Deterministic Worker ring and generation regression
         shell: powershell
         run: |
-          cmake -S integration/tests -B stability-test -A x64 "-DRVC_TEST_SOURCE=$env:GITHUB_WORKSPACE/RVC-Official/RVCRealtimeVST"
+          $source = (Join-Path $env:GITHUB_WORKSPACE "RVC-Official/RVCRealtimeVST").Replace([char]92,[char]47)
+          cmake -S integration/tests -B stability-test -A x64 "-DRVC_TEST_SOURCE:PATH=$source"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build stability-test --config Release --target stability_regression
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
