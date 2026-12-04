@@ -1,8 +1,50 @@
 #include "HotkeyState.hpp"
 #include <iostream>
+#include <string>
 using namespace voicebank;
 #define CHECK(x) do { if (!(x)) { std::cerr << "FAIL line " << __LINE__ << "\n"; return 1; } } while(0)
-int main(){
+#if defined(_WIN32)
+static bool childLease(bool expectOwner){
+  wchar_t exe[32768]{};
+  if(!GetModuleFileNameW(nullptr,exe,32768))return false;
+  std::wstring cmd=L"\""+std::wstring(exe)+L"\" "+(expectOwner?L"--lease-owner":L"--lease-blocked");
+  STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+  if(!CreateProcessW(exe,cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi))return false;
+  CloseHandle(pi.hThread);
+  const DWORD wait=WaitForSingleObject(pi.hProcess,10000);
+  DWORD code=1;
+  if(wait==WAIT_OBJECT_0)GetExitCodeProcess(pi.hProcess,&code);
+  else {TerminateProcess(pi.hProcess,1);WaitForSingleObject(pi.hProcess,10000);}
+  CloseHandle(pi.hProcess);
+  return wait==WAIT_OBJECT_0&&code==0;
+}
+#endif
+int main(int argc,char** argv){
+#if defined(_WIN32)
+  if(argc==2){
+    const std::string mode=argv[1];
+    InstanceLease lease;
+    if(mode=="--lease-owner")return lease.Acquire()?0:1;
+    if(mode=="--lease-blocked")return !lease.Acquire()&&lease.Error()==ERROR_ALREADY_EXISTS?0:1;
+    return 2;
+  }
+  {
+    InstanceLease first,second;
+    CHECK(first.Acquire());
+    CHECK(first.Acquire()); // idempotent
+    CHECK(!second.Acquire()&&second.Error()==ERROR_ALREADY_EXISTS);
+    CHECK(childLease(false));
+    CHECK(!second.Acquire()); // no accidental ownership after child exits
+  }
+  CHECK(childLease(true)); // released on owner destruction
+  {
+    InstanceLease next;
+    CHECK(next.Acquire());
+    CHECK(childLease(false));
+  }
+  std::cout<<"STAGE12_LEASE_PASS same-process exclusion, cross-process exclusion, owner release and reacquisition\n";
+#endif
+
   CHECK(ValidHotkeys(kDefaultHotkeys));
   CHECK(!ValidHotkeys({7,8,9,10,11,11}));
   CHECK(!ValidHotkeys({0,8,9,10,11,12}));
