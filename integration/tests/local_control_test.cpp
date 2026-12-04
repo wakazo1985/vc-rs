@@ -26,20 +26,12 @@ int main(){
     }
     auto ds=client.Get("/diagnostics/state");
     if(!ds||ds->status!=200||ds->body.find("\"enabled\":true")==std::string::npos)return 33;
-    control.RecordDiagnostic("test audio missing_wet_frames=64");
-    auto dl=client.Get("/diagnostics/download");
-    if(!dl||dl->status!=200||dl->body.find("missing_wet_frames=64")==std::string::npos)return 34;
-    auto deny=client.Post("/diagnostics/enable","enabled=0","application/x-www-form-urlencoded");
-    if(!deny||deny->status!=403)return 35;
-    const httplib::Headers origin{{"Origin","http://127.0.0.1:18765"}};
-    auto off=client.Post("/diagnostics/enable",origin,"enabled=0","application/x-www-form-urlencoded");
-    if(!off||off->status!=200||control.DiagnosticsEnabled())return 36;
-    control.RecordDiagnostic("test disabled sentinel");
-    dl=client.Get("/diagnostics/download");
-    if(!dl||dl->body.find("test disabled sentinel")!=std::string::npos)return 37;
-    auto on=client.Post("/diagnostics/enable",origin,"enabled=1","application/x-www-form-urlencoded");
-    if(!on||on->status!=200||!control.DiagnosticsEnabled())return 38;
-    if(page->body.find("/diagnostics/download")==std::string::npos||page->body.find("/diagnostics/enable")==std::string::npos)return 39;
+    control.RecordDiagnostic("auto_diagnostic_test missing_wet_frames=64");
+    auto recent=client.Get("/diagnostics/recent");
+    if(!recent||recent->status!=200||recent->body.find("auto_diagnostic_test missing_wet_frames=64")==std::string::npos)return 34;
+    auto off=client.Post("/diagnostics/enable","enabled=0","application/x-www-form-urlencoded");
+    if(!off||off->status!=404||!control.DiagnosticsEnabled())return 35;
+    if(page->body.find("/diagnostics/recent")==std::string::npos||page->body.find("/diagnostics/download")!=std::string::npos)return 39;
     auto bad=client.Post("/select", "slot=5","application/x-www-form-urlencoded");if(!bad||bad->status!=400)return 3;
     auto forbidden=client.Post("/select",httplib::Headers{{"Origin","https://example.com"}},"slot=2","application/x-www-form-urlencoded");if(!forbidden||forbidden->status!=403)return 4;
     auto duplicate=client.Post("/select","slot=2&slot=3","application/x-www-form-urlencoded");
@@ -82,6 +74,15 @@ int main(){
       status->body.find("\"hotkey_active\":true")==std::string::npos||status->body.find("\"hotkey_error\":0")==std::string::npos||
       status->body.find("\"output_slot\":2")==std::string::npos||status->body.find("\"switching\":false")==std::string::npos)return 11;
   }
+  bool saved=false;
+  const auto dir=std::filesystem::temp_directory_path()/"RVCRealtime"/"logs";
+  for(const auto& entry:std::filesystem::directory_iterator(dir)){
+    if(entry.path().filename().string().find("diagnostics_")!=0)continue;
+    std::ifstream f(entry.path(),std::ios::binary);
+    const std::string data((std::istreambuf_iterator<char>(f)),std::istreambuf_iterator<char>());
+    if(data.find("auto_diagnostic_test missing_wet_frames=64")!=std::string::npos){saved=true;break;}
+  }
+  if(!saved)return 40;
   httplib::Client stopped("127.0.0.1",port);stopped.set_connection_timeout(1,0);
   if(stopped.Get("/status"))return 12;
   std::cout<<"Fixed HTTP port, collision rejection, rebind, page, validation, command handoff, status, shutdown passed\n";
