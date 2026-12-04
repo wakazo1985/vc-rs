@@ -1,8 +1,8 @@
-name: Stage08 F-key recovery and Windows VST regression (no package)
+name: Stage10 HTML HTTP validation and Windows VST regression (no package)
 on:
   push:
     branches:
-      - fix/stage08-hotkey-recovery-20261204
+      - fix/stage10-http-validation-20261204
 permissions:
   contents: read
 jobs:
@@ -132,10 +132,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Verify only Stage08 source and test changed
+      - name: Verify only Stage10 source and test changed
         run: |
-          git fetch --no-tags --depth=1 origin 292e5e851dce8b739ddfffedbf59c147d35a66b5
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/HotkeyState.hpp' ':!integration/tests/hotkey_state_test.cpp'
+          git fetch --no-tags --depth=1 origin 900fbe18f86cb7f86cb965f70e03921033481690
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/LocalControl.hpp' ':!integration/src/http/control_page.hpp' ':!integration/tests/local_control_test.cpp'
       - name: Fetch retired code snapshot
         run: git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
       - name: Compare all tracked source lines and token runs
