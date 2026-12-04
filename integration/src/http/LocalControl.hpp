@@ -64,12 +64,11 @@ class DiagnosticLog {
       bool initialized=false;
       for(;;){
         std::deque<std::string> batch;
-        uint64_t lost=0;
         bool stop=false;
         {
           std::unique_lock<std::mutex> lock(mutex_);
           wake_.wait_for(lock,std::chrono::milliseconds(500),[this]{return stopping_;});
-          pending_.swap(batch);lost=dropped_;stop=stopping_;
+          pending_.swap(batch);stop=stopping_;
         }
         if(batch.empty()&&stop)break;
         if(batch.empty())continue;
@@ -90,14 +89,20 @@ class DiagnosticLog {
               reset.close();if(!reset){ok=false;break;}
               ++segment;bytes=0;path=next;
             }
-            // Flush before removing a row from the pending batch. On failure,
-            // retain unsaved rows for a later attempt. Partial writes may repeat.
+            // Batch writes: commit queued rows only after successful flush/close.
+            std::string chunk;size_t rows=0;
+            for(const auto& item:batch){
+              if(bytes+chunk.size()+item.size()+1>kBytes)break;
+              chunk+=item;chunk+='\n';++rows;
+            }
+            if(!rows){ok=false;break;}
             std::ofstream file(path,std::ios::binary|std::ios::app);
             if(!file){ok=false;break;}
-            file.write(entry.data(),static_cast<std::streamsize>(entry.size()));
+            file.write(chunk.data(),static_cast<std::streamsize>(chunk.size()));
             file.flush();file.close();
             if(!file){ok=false;break;}
-            bytes+=entry.size();batch.pop_front();
+            bytes+=chunk.size();
+            for(size_t i=0;i<rows;++i)batch.pop_front();
           }
         }catch(...){ok=false;}
         diskError_.store(!ok);
