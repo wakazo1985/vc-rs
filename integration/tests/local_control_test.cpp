@@ -1,6 +1,44 @@
 #include "http/LocalControl.hpp"
 #include <iostream>
+#include <cstdlib>
 int main(){
+  // Force a recoverable filesystem error and verify the queued row is saved
+  // after recovery. Use only a private test temp folder.
+#ifdef _WIN32
+  {
+    const auto original=std::filesystem::temp_directory_path();
+    const auto sandbox=original/("rvc_log_regression_"+std::to_string(GetTickCount64()));
+    std::filesystem::create_directories(sandbox);
+    const std::wstring savedTemp=_wgetenv(L"TEMP")?_wgetenv(L"TEMP"):L"";
+    const std::wstring savedTmp=_wgetenv(L"TMP")?_wgetenv(L"TMP"):L"";
+    _wputenv_s(L"TEMP",sandbox.c_str());_wputenv_s(L"TMP",sandbox.c_str());
+    std::ofstream(sandbox/"RVCRealtime")<<"blocked directory";
+    {
+      voicebank::DiagnosticLog log;
+      log.Record("RETRY_SENTINEL");
+      std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+      if(log.State().find("\"disk_error\":true")==std::string::npos)return 50;
+      std::filesystem::remove(sandbox/"RVCRealtime");
+      const auto dir=sandbox/"RVCRealtime"/"logs";
+      std::filesystem::create_directories(dir);
+      for(int i=0;i<10;++i)std::ofstream(dir/("diagnostics_100"+std::to_string(i)+"_0.log"))<<"old";
+      std::ofstream(dir/"worker_do_not_delete.log")<<"keep";
+      std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+      if(log.State().find("\"disk_error\":false")==std::string::npos)return 51;
+    }
+    unsigned count=0;bool found=false;
+    const auto dir=sandbox/"RVCRealtime"/"logs";
+    for(const auto& e:std::filesystem::directory_iterator(dir)){
+      if(e.path().filename().string().rfind("diagnostics_",0)!=0)continue;
+      ++count;std::ifstream f(e.path());std::string data((std::istreambuf_iterator<char>(f)),{});
+      if(data.find("RETRY_SENTINEL")!=std::string::npos)found=true;
+    }
+    if(!found||count!=9||!std::filesystem::exists(dir/"worker_do_not_delete.log"))return 52;
+    _wputenv_s(L"TEMP",savedTemp.c_str());_wputenv_s(L"TMP",savedTmp.c_str());
+    std::filesystem::remove_all(sandbox);
+    std::cout<<"LOG_RETRY_AND_RETENTION_PASS\n";
+  }
+#endif
   const int port=voicebank::kControlPort;
   // Bind, reject a competing instance, then release and bind the same port.
   {
