@@ -1,5 +1,6 @@
 #include "http/LocalControl.hpp"
 #include <iostream>
+#include <cstdlib>
 int main(){
   const int port=voicebank::kControlPort;
   // Bind, reject a competing instance, then release and bind the same port.
@@ -10,7 +11,8 @@ int main(){
     if(conflict.Port()>0||conflict.URL().find("bind failed")==std::string::npos)return 14;
   }
   {
-    voicebank::LocalControl control;
+    voicebank::DiagnosticCapture capture;
+    voicebank::LocalControl control(&capture);
     if(control.Port()!=port || control.URL()!="http://127.0.0.1:18765/control.html")return 1;
     httplib::Client client("127.0.0.1",port);
     auto page=client.Get("/control.html");if(!page||page->status!=200||page->body.find("VoiceBank Control")==std::string::npos)return 2;
@@ -27,19 +29,34 @@ int main(){
     auto ds=client.Get("/diagnostics/state");
     if(!ds||ds->status!=200||ds->body.find("\"enabled\":true")==std::string::npos)return 33;
     control.RecordDiagnostic("test audio missing_wet_frames=64");
-    auto dl=client.Get("/diagnostics/download");
-    if(!dl||dl->status!=200||dl->body.find("missing_wet_frames=64")==std::string::npos)return 34;
+    if(control.DiagnosticText().find("missing_wet_frames=64")==std::string::npos)return 34;
     auto deny=client.Post("/diagnostics/enable","enabled=0","application/x-www-form-urlencoded");
     if(!deny||deny->status!=403)return 35;
     const httplib::Headers origin{{"Origin","http://127.0.0.1:18765"}};
     auto off=client.Post("/diagnostics/enable",origin,"enabled=0","application/x-www-form-urlencoded");
     if(!off||off->status!=200||control.DiagnosticsEnabled())return 36;
     control.RecordDiagnostic("test disabled sentinel");
-    dl=client.Get("/diagnostics/download");
-    if(!dl||dl->body.find("test disabled sentinel")!=std::string::npos)return 37;
+    if(control.DiagnosticText().find("test disabled sentinel")!=std::string::npos)return 37;
     auto on=client.Post("/diagnostics/enable",origin,"enabled=1","application/x-www-form-urlencoded");
     if(!on||on->status!=200||!control.DiagnosticsEnabled())return 38;
     if(page->body.find("/diagnostics/download")==std::string::npos||page->body.find("/diagnostics/enable")==std::string::npos)return 39;
+    auto empty=client.Get("/diagnostics/download");if(!empty||empty->status==200)return 40;
+    auto forbiddenCapture=client.Post("/diagnostics/start","","text/plain");if(!forbiddenCapture||forbiddenCapture->status!=403)return 41;
+    const char* python=std::getenv("RVC_TEST_PYTHON");
+    if(python&&*python)control.PublishSettings({{"python",python},{"p6","130"}});
+    capture.SetRate(48000);
+    auto started=client.Post("/diagnostics/start",origin,"","text/plain");if(!started||started->status!=200||!capture.Active())return 42;
+    float in[]={0.25f,-0.5f,0.75f,0.f},out[]={0.125f,-0.25f,0.375f,0.f};float* inputs[]={in};float* outputs[]={out};
+    auto lock=capture.Begin(inputs,1,4);if(!lock.owns_lock())return 43;capture.Finish(lock,outputs,1,4);
+    auto busyExport=client.Get("/diagnostics/download");if(!busyExport||busyExport->status!=409)return 44;
+    auto stoppedCapture=client.Post("/diagnostics/stop",origin,"","text/plain");
+    if(!stoppedCapture||stoppedCapture->status!=200||capture.Active()||stoppedCapture->body.find("\"frames\":4")==std::string::npos)return 45;
+    if(python&&*python){
+      client.set_read_timeout(90,0);
+      auto bundle=client.Get("/diagnostics/download");
+      if(!bundle||bundle->status!=200||bundle->body.substr(0,2)!="PK"){if(bundle)std::cerr<<bundle->body;return 46;}
+      if(!voicebank::WriteDiagnosticText("diagnostic-test.zip",bundle->body))return 47;
+    }
     auto bad=client.Post("/select", "slot=5","application/x-www-form-urlencoded");if(!bad||bad->status!=400)return 3;
     auto forbidden=client.Post("/select",httplib::Headers{{"Origin","https://example.com"}},"slot=2","application/x-www-form-urlencoded");if(!forbidden||forbidden->status!=403)return 4;
     auto duplicate=client.Post("/select","slot=2&slot=3","application/x-www-form-urlencoded");
