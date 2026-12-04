@@ -4,10 +4,30 @@ inline constexpr char kControlPage[] = R"VOICEHTML(<!doctype html><html lang="ja
 body{font:16px system-ui,sans-serif;background:#f5f6f8;color:#20242a;max-width:680px;margin:32px auto;padding:0 18px}section{background:white;border:1px solid #ddd;border-radius:12px;padding:18px;margin:16px 0}h1{font-size:24px}h2{font-size:18px}button,select,input{font:inherit;padding:9px 12px;border:1px solid #bbb;border-radius:7px;background:white;color:inherit}button[aria-pressed=true]{background:#206a5b;color:white}#voices{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}label{display:flex;align-items:center;justify-content:space-between;margin:8px 0}code{overflow-wrap:anywhere}small{color:#555}#msg{min-height:1.5em}#settings label{display:grid;grid-template-columns:150px minmax(0,1fr);gap:8px}#settings input{min-width:0;width:100%;box-sizing:border-box}#modelpaths h3{font-size:15px}#parameters label{margin:6px 0}</style>
 <h1>VoiceBank Control</h1><p id="url"></p><section><h2>キャラクター選択</h2><div id="voices"></div><p id="state">接続確認中</p><p id="voicemsg" role="status"></p><small>選択と直前の音声処理ブロックの出力元を分けて表示します。実際の聴感や無音の有無を保証する表示ではありません。</small></section>
 <section><h2>ボイス別切替URL</h2><p>各URLを開くと切替要求を送信します。たぬえさ3等に登録する際はURLをコピーしてください。</p><label style="display:block">原音 <a href="/original.html" target="_blank" rel="noopener">開く</a><input aria-label="原音の切替URL" style="display:block;box-sizing:border-box;width:100%;margin:6px 0" readonly value="http://127.0.0.1:18765/original.html" onclick="this.select()"></label><label style="display:block">幼児 <a href="/child.html" target="_blank" rel="noopener">開く</a><input aria-label="幼児の切替URL" style="display:block;box-sizing:border-box;width:100%;margin:6px 0" readonly value="http://127.0.0.1:18765/child.html" onclick="this.select()"></label><label style="display:block">少女 <a href="/girl.html" target="_blank" rel="noopener">開く</a><input aria-label="少女の切替URL" style="display:block;box-sizing:border-box;width:100%;margin:6px 0" readonly value="http://127.0.0.1:18765/girl.html" onclick="this.select()"></label><label style="display:block">低音男性 <a href="/male.html" target="_blank" rel="noopener">開く</a><input aria-label="低音男性の切替URL" style="display:block;box-sizing:border-box;width:100%;margin:6px 0" readonly value="http://127.0.0.1:18765/male.html" onclick="this.select()"></label><label style="display:block">ロボット <a href="/robot.html" target="_blank" rel="noopener">開く</a><input aria-label="ロボットの切替URL" style="display:block;box-sizing:border-box;width:100%;margin:6px 0" readonly value="http://127.0.0.1:18765/robot.html" onclick="this.select()"></label><small>エコーはF12長押し専用です。別の操作を処理中の場合は切替が拒否されます。</small></section>
+<section><h2>不具合診断ログ</h2><p id="diagstate">ログ状態取得中</p><button id="diagToggle" type="button" disabled>記録ON/OFF</button> <a href="/diagnostics/download" download="RVC-diagnostics.log">診断ログをダウンロード</a><p><small>初期状態はON。音声データそのものは保存しません。ダウンロードは直近8,192行。ディスク保存は1セッション8MiB上限です。</small></p><code>%TEMP%\RVCRealtime\logs</code></section>
 <section><h2>ショートカット設定</h2><form id="keys"><div id="fields"></div><button type="submit">保存・監視再登録</button></form><p id="msg" role="status"></p><small>各機能に異なるFキーを割り当ててください。エコーは長押し中のみ有効です。</small></section>
 <section><h2>初期設定・音声設定</h2><form id="settings"><label>RVCフォルダ <input name="root" type="text" required placeholder="C:\VoiceBank\RVC"></label><p><button id="autofill" type="button">同梱モデル・Pythonのパスを自動入力</button></p><small>エクスプローラーで「パスのコピー」を使い、RVCフォルダの絶対パスを貼り付けてください。ファイルのアップロードは不要です。</small><label>Python <input name="python" type="text" placeholder="空欄で自動検出"></label><div id="modelpaths"></div><h3>音声変換設定</h3><div id="parameters"></div><button id="saveSettings" type="submit" disabled>設定を保存・反映</button></form><p id="settingsmsg" role="status">設定を取得中</p><p id="settingsdetail"></p><small>パス変更時は原音に戻ります。音声設定とパスは次回起動時にも復元されます。起動時は原音になります。GPUや音質は別途実機確認が必要です。</small></section>
 <section><h2>たぬえさ3 / HTTP操作</h2><p>POST <code id="endpoint"></code></p><p>Content-Type: application/x-www-form-urlencoded</p><p><code>slot=0</code> 原音、1 幼児、2 少女、3 低音男性、4 ロボット</p><p>GET <code>/status</code> で選択状態とキー設定を取得。HTTP 202 は受付であり適用完了ではありません。</p></section>
 <script>
+const diagToggle=document.getElementById('diagToggle'),diagState=document.getElementById('diagstate');let diagEnabled=null,diagBusy=false;
+async function diagnosticRefresh(){
+  if(diagBusy)return;
+  try{
+    const r=await fetch('/diagnostics/state',{cache:'no-store'});
+    if(!r.ok)throw Error('HTTP '+r.status);
+    const s=await r.json();diagEnabled=s.enabled;
+    diagState.textContent='記録 '+(s.enabled?'ON':'OFF')+' / '+s.recent_rows+'行 / 書込み待ち欠落 '+s.dropped_rows+'行'+(s.disk_error?' / ファイル保存エラー':'')+(s.disk_limit?' / ファイル上限到達':'');
+    diagToggle.textContent=s.enabled?'ログ記録をOFF':'ログ記録をON';diagToggle.disabled=false;
+  }catch(e){diagState.textContent='ログ状態取得失敗: '+e.message;diagToggle.disabled=true;}
+}
+diagToggle.onclick=async()=>{
+  if(diagBusy||diagEnabled===null)return;
+  diagBusy=true;diagToggle.disabled=true;
+  try{const r=await fetch('/diagnostics/enable',{method:'POST',body:new URLSearchParams({enabled:diagEnabled?'0':'1'})});if(!r.ok)throw Error('HTTP '+r.status);}
+  catch(e){diagState.textContent='切替失敗: '+e.message;}
+  finally{diagBusy=false;await diagnosticRefresh();}
+};
+diagnosticRefresh();setInterval(diagnosticRefresh,2000);
 const names=['原音','幼児','少女','低音男性','ロボット','エコー'];
 const voices=document.getElementById('voices'),fields=document.getElementById('fields'),msg=document.getElementById('msg');let dirty=false, busy=false, initialized=false, pendingCommand=null, connected=false, serverPending=false;
 const voiceMsg=document.getElementById('voicemsg'),keysForm=document.getElementById('keys');
