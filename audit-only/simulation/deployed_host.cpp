@@ -88,6 +88,7 @@ int wmain(int argc,wchar_t** argv){
       }
       if(blockPeak<1e-5)++quiet;
       if(err>1e-5)++dryMismatch;
+      if(blocks<94)need(err<=1e-5,"startup asymmetric stereo downmix mismatch");
       peak=std::max(peak,blockPeak);frames+=512;++blocks;
       if(blocks-lastReport>=94){
         std::cout<<"AUDIO blocks="<<blocks<<" quiet="<<quiet<<" invalid="<<invalid<<" nonmono="<<nonmono<<" different_from_dry="<<dryMismatch<<" process_overrun="<<overrun<<" max_process_ms="<<maxProcessMs<<" peak="<<peak<<std::endl;lastReport=blocks;
