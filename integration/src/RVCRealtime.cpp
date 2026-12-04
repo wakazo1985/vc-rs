@@ -821,6 +821,7 @@ void RVCRealtime::ServiceDiagnostics()
   if(worker!=mDiagLastWorker){record("worker status="+std::to_string(worker)+" detail="+mWorker.statusText());mDiagLastWorker=worker;}
   if(mDiagLastTick&&now-mDiagLastTick<250)return;
   const auto elapsed=mDiagLastTick?now-mDiagLastTick:0;mDiagLastTick=now;
+  mLocalControl->PublishDiagnosticPaths(mWorker.diagnosticLogPaths());
   const auto blocks=mDiagBlocks.exchange(0),frames=mDiagFrames.exchange(0);
   const auto quiet=mDiagQuietFrames.exchange(0),missing=mDiagMissingFrames.exchange(0);
   const auto clip=mDiagClipSamples.exchange(0),invalid=mDiagInvalidSamples.exchange(0);
