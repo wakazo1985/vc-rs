@@ -1,8 +1,6 @@
 name: Stage07 existing candidate archive audit
 on:
-  push:
-    branches:
-      - audit/stage07-candidate-archive-20261204
+  workflow_call:
 permissions:
   contents: read
   actions: read
