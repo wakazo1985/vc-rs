@@ -8,6 +8,11 @@
 #include <thread>
 #include <string>
 #include <utility>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <fstream>
 namespace voicebank {
 inline constexpr int kControlPort = 18765;
 struct ControlCommand {
@@ -16,7 +21,79 @@ struct ControlCommand {
   HotkeyMapping keys=kDefaultHotkeys;
   httplib::Params settings;
 };
+// Bounded diagnostics: no audio callback accesses this object or the filesystem.
+class DiagnosticLog {
+  std::atomic<bool> enabled_{true};
+  std::atomic<bool> diskError_{false}, diskLimit_{false};
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  std::deque<std::string> history_, pending_;
+  bool stopping_=false;
+  uint64_t dropped_=0;
+  std::thread writer_;
+  static constexpr size_t kHistory=8192, kPending=2048, kBytes=8u*1024u*1024u;
+  void Run() noexcept {
+    try {
+      const auto dir=std::filesystem::temp_directory_path()/"RVCRealtime"/"logs";
+      std::filesystem::create_directories(dir);
+      const auto stamp=std::chrono::system_clock::now().time_since_epoch().count();
+      const auto path=dir/("diagnostics_"+std::to_string(stamp)+".log");
+      std::ofstream file(path,std::ios::binary|std::ios::trunc);
+      if(!file) diskError_.store(true);
+      size_t bytes=0;
+      for(;;){
+        std::deque<std::string> batch;
+        {
+          std::unique_lock<std::mutex> lock(mutex_);
+          wake_.wait_for(lock,std::chrono::milliseconds(500),[this]{return stopping_;});
+          pending_.swap(batch);
+          if(stopping_&&batch.empty())break;
+        }
+        for(const auto& row:batch){
+          if(diskError_.load()||diskLimit_.load())continue;
+          if(bytes+row.size()+1>kBytes){diskLimit_.store(true);continue;}
+          file<<row<<'\n';bytes+=row.size()+1;
+          if(!file)diskError_.store(true);
+        }
+        if(file){file.flush();if(!file)diskError_.store(true);}
+      }
+    }catch(...){diskError_.store(true);}
+  }
+public:
+  DiagnosticLog(){try{writer_=std::thread([this]{Run();});}catch(...){diskError_.store(true);}}
+  ~DiagnosticLog(){{std::lock_guard<std::mutex> lock(mutex_);stopping_=true;}wake_.notify_one();if(writer_.joinable())writer_.join();}
+  bool Enabled()const noexcept{return enabled_.load(std::memory_order_relaxed);}
+  void SetEnabled(bool value)noexcept{enabled_.store(value,std::memory_order_relaxed);}
+  void Record(const std::string& message) noexcept {
+    if(!Enabled())return;
+    try{
+      const auto now=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+      auto line=std::to_string(now)+" "+message.substr(0,4096);
+      for(auto& ch:line)if(ch=='\r'||ch=='\n')ch=' ';
+      std::lock_guard<std::mutex> lock(mutex_);
+      if(history_.size()==kHistory)history_.pop_front();
+      history_.push_back(line);
+      if(pending_.size()==kPending){pending_.pop_front();++dropped_;}
+      pending_.push_back(std::move(line));
+    }catch(...){diskError_.store(true);}
+  }
+  std::string State(){
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::string("{\"enabled\":")+(Enabled()?"true":"false")+
+      ",\"disk_error\":"+(diskError_.load()?"true":"false")+
+      ",\"disk_limit\":"+(diskLimit_.load()?"true":"false")+
+      ",\"recent_rows\":"+std::to_string(history_.size())+
+      ",\"dropped_rows\":"+std::to_string(dropped_)+"}";
+  }
+  std::string Download(){
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::string out="unix_epoch_ms event; recent 8192 rows; no raw audio\n";
+    for(const auto& row:history_)out+=row+"\n";
+    return out;
+  }
+};
 class LocalControl {
+  DiagnosticLog diagnostics;
   httplib::Server server;
   std::thread listener;
   std::mutex mutex;
@@ -62,6 +139,16 @@ public:
         res.status=403;res.set_content("forbidden","text/plain");return httplib::Server::HandlerResponse::Handled;
       }
       return httplib::Server::HandlerResponse::Unhandled;
+    });
+    server.set_logger([this](const httplib::Request& req,const httplib::Response& res){
+      if(req.method=="POST")diagnostics.Record("http "+req.method+" "+req.path.substr(0,128)+" status="+std::to_string(res.status));
+    });
+    server.Get("/diagnostics/state",[this](const auto&,auto& res){res.set_content(diagnostics.State(),"application/json");});
+    server.Get("/diagnostics/download",[this](const auto&,auto& res){res.set_header("Content-Disposition","attachment; filename=RVC-diagnostics.log");res.set_content(diagnostics.Download(),"text/plain; charset=utf-8");});
+    server.Post("/diagnostics/enable",[this](const auto& req,auto& res){
+      if(req.get_header_value("Origin")!="http://127.0.0.1:"+std::to_string(port)){res.status=403;return;}
+      int enabled=0;if(req.params.count("enabled")!=1||!ParseNumber(req.get_param_value("enabled"),0,1,enabled)){res.status=400;return;}
+      diagnostics.SetEnabled(enabled!=0);res.set_content(diagnostics.State(),"application/json");
     });
     server.Get("/",[](const auto&,auto& res){res.set_redirect("/control.html");});
     server.Get("/control.html",[](const auto&,auto& res){res.set_content(kControlPage,"text/html; charset=utf-8");});
@@ -163,6 +250,8 @@ selectVoice();
     }
   }
   ~LocalControl(){server.stop();if(listener.joinable())listener.join();}
+  bool DiagnosticsEnabled()const noexcept{return diagnostics.Enabled();}
+  void RecordDiagnostic(const std::string& line)noexcept{diagnostics.Record(line);}
   int Port()const{return listenerExited.load()?-1:port;}
   std::string URL()const{return Port()>0?"http://127.0.0.1:"+std::to_string(port)+"/control.html":
     "Control unavailable: 127.0.0.1:"+std::to_string(kControlPort)+(listenerExited.load()?" (listener stopped)":" (bind failed)");}
