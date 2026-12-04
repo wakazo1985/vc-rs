@@ -1,8 +1,8 @@
-name: Stage07 corrected Windows CUDA candidate (not final acceptance)
+name: Stage14 verified Windows CUDA candidate (not final acceptance)
 on:
   push:
     branches:
-      - build/stage07-cuda-candidate-20261204
+      - build/stage14-verified-candidate-20261204
 permissions:
   contents: read
 jobs:
@@ -12,8 +12,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify exact corrected product sources
         run: |
-          git fetch --no-tags --depth=1 origin de802d8a7d497b4ce2d7bc8d8bd35af44752075b
-          git diff --exit-code FETCH_HEAD HEAD -- integration .github/workflows/official-rvc-last-rvc-package.yml
+          git fetch --no-tags --depth=1 origin fe48845786e6c2c896af8ff0ba9068bb43be6c6b
+          git diff --exit-code FETCH_HEAD HEAD -- integration
+          test "$(git hash-object .github/workflows/official-rvc-last-rvc-package.yml)" = f53dbf2006367029351913f606b445af8467586d
       - name: Compare retired code
         run: |
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
