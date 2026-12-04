@@ -16,6 +16,7 @@ int main(){
     auto page=client.Get("/control.html");if(!page||page->status!=200||page->body.find("VoiceBank Control")==std::string::npos)return 2;
     const char* pages[]={"/original.html","/child.html","/girl.html","/male.html","/robot.html"};
     for(int slot=0;slot<5;++slot){
+      if(page->body.find(std::string("http://127.0.0.1:18765")+pages[slot])==std::string::npos)return 32;
       auto voice=client.Get(pages[slot]);
       if(!voice||voice->status!=200||voice->body.find("const slot="+std::to_string(slot)+";")==std::string::npos||
         voice->body.find("fetch('/select',{method:'POST'")==std::string::npos)return 29;
