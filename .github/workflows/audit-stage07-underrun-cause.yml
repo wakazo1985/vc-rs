@@ -1,8 +1,8 @@
-name: Stage16 extracted CUDA runtime and official backend guard
+name: Stage17 final Stage14 distribution integrity audit
 on:
   push:
     branches:
-      - audit/stage16-packaged-runtime-20261204
+      - audit/stage17-final-archive-20261204
 permissions:
   contents: read
   actions: read
@@ -11,99 +11,55 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify current product and retired sources
+      - name: Check product unchanged
         run: |
-          git fetch --no-tags --depth=1 origin 01176a4870c303436be9d71ee335002f0cd10732
+          git fetch --no-tags --depth=1 origin 890275bfbf7932c2ed50ab8339e133d71888f428
           git diff --exit-code FETCH_HEAD HEAD -- integration .github/workflows/official-rvc-last-rvc-package.yml
+      - name: Compare retired sources
+        run: |
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
           python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
           python3 integration/audit/filter_matches.py
-  deployed-runtime:
+  archive-audit:
     needs: source-audit
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
         with:
-          python-version: '3.12.10'
-      - name: Download exact Stage14 archive
+          repository: RVC-Project/Retrieval-based-Voice-Conversion-WebUI
+          ref: 81eed5e8f68b6bed1789f682fe78cdd324495afc
+          path: RVC-Official
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: yhirose/cpp-httplib
+          ref: 22a57ffeba9f319d529ae8a1380773eaee591678
+          path: httplib-original
+          persist-credentials: false
+      - name: Verify source revisions and obtain official archive
+        shell: powershell
+        run: |
+          if ((git -C RVC-Official rev-parse HEAD) -ne "81eed5e8f68b6bed1789f682fe78cdd324495afc") { throw "Official revision mismatch" }
+          if ((git -C httplib-original rev-parse HEAD) -ne "22a57ffeba9f319d529ae8a1380773eaee591678") { throw "HTTP revision mismatch" }
+          if ((git -C httplib-original hash-object httplib.h) -ne "91b7beec7969c4789085d789aee4d513e2f715b7") { throw "HTTP header mismatch" }
+          $original = Join-Path $env:RUNNER_TEMP "official-source.zip"
+          git -C RVC-Official archive --format=zip --output=$original HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Download exact existing candidate
         uses: actions/download-artifact@v4
         with:
           name: VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate
           run-id: 47274710963
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: candidate
-      - name: Extract actual installed runtime and source
-        shell: powershell
+      - name: Verify packaged source and models without running product
         run: |
-          $ErrorActionPreference = 'Stop'
-          $zip = Join-Path $PWD 'candidate\VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip'
-          $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
-          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Archive SHA256 mismatch' }
-          $dest = Join-Path $env:RUNNER_TEMP 'RVC installed'
-          $code = @'
-          import pathlib, sys, zipfile, shutil
-          archive,dest=map(pathlib.Path,sys.argv[1:])
-          dest.mkdir(parents=True,exist_ok=True)
-          with zipfile.ZipFile(archive) as z:
-              entries=z.infolist()
-              size=sum(e.file_size for e in entries)
-              free=shutil.disk_usage(dest).free
-              print('STAGE16_EXTRACT',len(entries),'unpacked_bytes',size,'free_bytes',free)
-              if free<size+256*1024**2: raise RuntimeError('Insufficient extraction space')
-              for e in entries:
-                  p=pathlib.PurePosixPath(e.filename)
-                  if p.is_absolute() or '..' in p.parts or any(':' in k or chr(92) in k for k in p.parts):
-                      raise RuntimeError('Unsafe archive member')
-              z.extractall(dest)
-          '@
-          $code | python - "$zip" "$dest"
-          if ($LASTEXITCODE -ne 0) { throw 'Runtime extraction failed' }
-          "DEPLOY_ROOT=$dest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Verify extracted runtime isolation and official inference imports
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $root = Join-Path $env:DEPLOY_ROOT 'RVC'
-          $portable = Join-Path $root 'runtime\python.exe'
-          $worker = Join-Path $env:DEPLOY_ROOT 'VST3\RVCRealtime.vst3\Contents\Resources\worker\rvc_worker.py'
-          if ((Get-FileHash -LiteralPath $worker).Hash -ne (Get-FileHash -LiteralPath 'integration/worker/rvc_worker.py').Hash) { throw 'Worker source mismatch' }
-          Remove-Item Env:PYTHONPATH,Env:PYTHONHOME -ErrorAction SilentlyContinue
-          $code = @'
-          import importlib.util, os, pathlib, sys
-          root,worker=map(pathlib.Path,sys.argv[1:])
-          runtime=(root/'runtime').resolve()
-          assert pathlib.Path(sys.executable).resolve()==runtime/'python.exe'
-          assert pathlib.Path(sys.prefix).resolve()==runtime
-          os.chdir(root)
-          sys.path.insert(0,str(root))
-          sys.argv=[str(worker)]
-          import torch, torchaudio, faiss, librosa, transformers
-          from configs.config import Config
-          from infer import rtrvc
-          from tools.cuda_graph import run_cuda_graph
-          for mod in (torch,torchaudio,faiss,librosa,transformers):
-              assert pathlib.Path(mod.__file__).resolve().is_relative_to(runtime), mod.__file__
-          assert torch.__version__=='2.7.1+cu128'
-          assert torchaudio.__version__=='2.7.1+cu128'
-          assert torch.version.cuda=='12.8'
-          spec=importlib.util.spec_from_file_location('packaged_worker',worker)
-          module=importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(module)
-          config=Config()
-          if torch.cuda.is_available():
-              module.verify_runtime_backend(torch,config)
-              print('STAGE16_CUDA_BACKEND_AVAILABLE')
-          else:
-              try:
-                  module.verify_runtime_backend(torch,config)
-              except RuntimeError as exc:
-                  assert 'CPU fallback is disabled' in str(exc),str(exc)
-                  print('STAGE16_CPU_FALLBACK_BLOCKED')
-              else:
-                  raise AssertionError('CUDA package silently accepted CPU')
-          print('STAGE16_PACKAGED_RUNTIME_PASS',sys.executable)
-          '@
-          $code | & $portable -I -B - "$root" "$worker"
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged runtime verification failed' }
+          python audit-only/check_final_zip.py candidate/VoiceBank-WaveLink-last-rvc-Windows-x64-Candidate.zip "$env:RUNNER_TEMP/official-source.zip" archive-audit.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stage17-final-candidate-archive-audit
+          path: archive-audit.json
+          if-no-files-found: error
