@@ -23,6 +23,7 @@ def inventory(z):
 def target(n):
     if n.startswith(oldprefix):return prefix+n[len(oldprefix):]
     if n.startswith("RVC/"):return resources+n
+    if n.startswith("Licenses/"):return prefix+n
     if n in ("README-JA.md","Control.url"):return prefix+n
     raise RuntimeError("Unknown root entry: "+n)
 req(digest(base)==basehash,"wrong baseline")
@@ -40,6 +41,12 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
     bi,ui=inventory(z),inventory(u)
     req(set(bi)==set(old),"base inventory mismatch")
     req(set(overrides)<=set(bi),"source overlay missing")
+    # Validate the complete destination map before compressing gigabytes.
+    mapped={name:target(name) for name in bi}
+    req(len({n.casefold() for n in mapped.values()})==len(bi),"destination collision")
+    roots=sorted({n.split("/")[0] for n in bi})
+    print("SOURCE_ROOTS",roots,"MAPPED",len(mapped),flush=True)
+    req(any(n.startswith("Licenses/") for n in bi),"license inventory missing")
     replacements={oldprefix+n[len(prefix):]:i for n,i in ui.items() if n.startswith(prefix)}
     req(len(replacements)==len(ui) and set(replacements)=={n for n in bi if n.startswith(oldprefix)},"bundle inventory changed")
     binary=oldprefix+"Contents/x86_64-win/RVCRealtime.vst3"
@@ -48,7 +55,7 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
     req(metadata(u.read(replacements[worker]))==old[worker],"official worker changed")
     with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=6,allowZip64=True) as w:
         for i,(name,info) in enumerate(bi.items(),1):
-            dest=target(name)
+            dest=mapped[name]
             req(dest not in expected,"destination collision")
             if name in overrides:
                 data=overrides[name].read_bytes()
@@ -74,6 +81,7 @@ with zipfile.ZipFile(out) as z:
     for name in ("Roo","D","Russell","Joyca"):
         for suffix in ("pth","index"):required.append(resources+"RVC/models/"+name+"/model."+suffix)
     req(set(required)<=set(actual),"required portable content missing")
+    req(all(target(n) in actual for n in old if n.startswith("Licenses/")),"license files lost")
     for i,(n,entry) in enumerate(actual.items(),1):
         with z.open(entry) as f:m=dict(sha256=hashlib.file_digest(f,"sha256").hexdigest(),bytes=entry.file_size)
         req(m==expected[n],"packed bytes differ: "+n)
