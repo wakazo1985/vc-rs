@@ -719,6 +719,7 @@ void RVCRealtime::ServiceLocalControl()
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
     settings.emplace("bundled", mBundledRoot.empty()?"0":"1");
+    settings.emplace("warmup", StartupWarmupState());
     settings.emplace("root", mRvcRoot.Get());
     settings.emplace("python", mPythonPath.Get());
     for (int i = 0; i < kVoiceCount; ++i) {
@@ -752,6 +753,15 @@ void RVCRealtime::ServiceLocalControl()
 
 // One persistent Python process; reuse the official last_rvc constructor
 // when changing PTH/INDEX, and publish an explicit audio generation.
+std::string RVCRealtime::StartupWarmupState() const
+{
+  if(!GetParam(kEngine)->Bool())return "off";
+  if(!mStartupWarmGeneration)return mWorkerStarted?"active":"pending";
+  if(mWorker.isCurrentGeneration(mStartupWarmGeneration))return "ready";
+  if(mWorker.errorForGeneration(mStartupWarmGeneration))return "error";
+  return "loading";
+}
+
 void RVCRealtime::ServiceWorkerSelection()
 {
   if (!mControlOwner.load(std::memory_order_acquire)) return;
@@ -761,6 +771,7 @@ void RVCRealtime::ServiceWorkerSelection()
     mWorker.pauseModel();
     mWorker.setEnabled(false);
     mWorkerStarted = false;
+    mStartupWarmGeneration = 0;
   }
   const bool enabled = GetParam(kEngine)->Bool();
   const int target = enabled ?
@@ -773,6 +784,26 @@ void RVCRealtime::ServiceWorkerSelection()
       mWorker.setEnabled(false);
       mWorkerStarted = false;
     }
+    mStartupWarmGeneration = 0;
+    return;
+  }
+  // Start a single worker before any key press. Slot 1 is the provisional
+  // prepared model; keep the actual selection and audible source at original.
+  // Worker has no input while target==0, so only its existing synthetic
+  // prewarm runs; no continuous inference or live microphone submission.
+  if(target==0&&!mWorkerStarted){
+    std::string error;
+    if(!ValidateConfiguration(error))return;
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      mWorker.setPath(rvc::kStateRvcRoot,mRvcRoot.Get());
+      mWorker.setPath(rvc::kStatePythonPath,mPythonPath.Get());
+      ApplyVoiceParameters(0);
+      mStartupWarmGeneration=mWorker.selectModel(mModelPaths[0].Get(),mIndexPaths[0].Get());
+    }
+    mWorker.setEnabled(true);
+    mWorkerStarted=true;
+    if(mLocalControl)mLocalControl->RecordDiagnostic("startup_prewarm requested slot=1 output=0");
     return;
   }
   if (target == mConfiguredSlot.load(std::memory_order_acquire)) return;
@@ -790,7 +821,13 @@ void RVCRealtime::ServiceWorkerSelection()
       mWorker.setPath(rvc::kStatePythonPath, mPythonPath.Get());
     }
     ApplyVoiceParameters(target - 1);
-    generation = mWorker.selectModel(mModelPaths[target - 1].Get(), mIndexPaths[target - 1].Get());
+    // Reuse the prepared first model (even if still loading) without a second
+    // request. Other selections and warmup errors use the existing reload/retry.
+    if(target==1&&mStartupWarmGeneration&&!mWorker.errorForGeneration(mStartupWarmGeneration))
+      generation=mStartupWarmGeneration;
+    else
+      generation=mWorker.selectModel(mModelPaths[target - 1].Get(), mIndexPaths[target - 1].Get());
+    mStartupWarmGeneration=0;
   }
   mWorkerGeneration.store(generation, std::memory_order_release);
   mConfiguredSlot.store(target, std::memory_order_release);
@@ -824,6 +861,8 @@ void RVCRealtime::ServiceDiagnostics()
   if(audible!=mDiagLastAudible){record("output slot="+std::to_string(audible));mDiagLastAudible=audible;}
   if(mDiagSwitchTick&&currentOutput){record("switch_complete slot="+std::to_string(selected)+" ms="+std::to_string(now-mDiagSwitchTick));mDiagSwitchTick=0;}
   if(worker!=mDiagLastWorker){record("worker status="+std::to_string(worker)+" detail="+(active?mWorker.statusText():std::string(selected==0?"Original":"Engine off")));mDiagLastWorker=worker;}
+  const int warmup=mStartupWarmGeneration?mWorker.status():-999;
+  if(warmup!=mDiagLastWarmup){record("startup_prewarm state="+StartupWarmupState()+" worker="+std::to_string(warmup)+" detail="+(mStartupWarmGeneration?mWorker.statusText():std::string("inactive")));mDiagLastWarmup=warmup;}
   if(mDiagLastTick&&now-mDiagLastTick<250)return;
   const bool firstSnapshot=mDiagLastTick==0;
   const auto elapsed=mDiagLastTick?now-mDiagLastTick:0;mDiagLastTick=now;
