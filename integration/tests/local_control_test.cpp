@@ -50,7 +50,8 @@ int main(){
     if(conflict.Port()>0||conflict.URL().find("bind failed")==std::string::npos)return 14;
   }
   {
-    voicebank::LocalControl control;
+    const std::string localToken(64,'a');
+    voicebank::LocalControl control(localToken);
     if(control.Port()!=port || control.URL()!="http://127.0.0.1:18765/control.html")return 1;
     httplib::Client client("127.0.0.1",port);
     auto page=client.Get("/control.html");if(!page||page->status!=200||page->body.find("VoiceBank Control")==std::string::npos)return 2;
@@ -76,6 +77,15 @@ int main(){
     if(!download||download->status!=200||download->get_header_value("Content-Disposition")!="attachment; filename=\"RVCRealtime-diagnostics.log\""||download->body.find("auto_diagnostic_test missing_wet_frames=64")==std::string::npos)return 53;
     auto denied=client.Get("/diagnostics/download",httplib::Headers{{"Origin","https://example.invalid"}});
     if(!denied||denied->status!=403)return 54;
+    auto tanuDenied=client.Post("/tanuesa/select",httplib::Headers{{"Origin","null"}},"slot=2&token=wrong","application/x-www-form-urlencoded");
+    if(!tanuDenied||tanuDenied->status!=403)return 55;
+    auto remoteDenied=client.Post("/tanuesa/select",httplib::Headers{{"Origin","https://example.invalid"}},"slot=2&token="+localToken,"application/x-www-form-urlencoded");
+    if(!remoteDenied||remoteDenied->status!=403)return 56;
+    auto tanuGet=client.Get("/tanuesa/select?slot=2&token="+localToken);
+    if(!tanuGet||tanuGet->status!=404)return 57;
+    auto tanuSettings=client.Get("/settings",httplib::Headers{{"Origin","null"}});
+    if(!tanuSettings||tanuSettings->status!=403)return 58;
+    if(control.Take().kind!=voicebank::ControlCommand::None)return 59;
     auto bad=client.Post("/select", "slot=5","application/x-www-form-urlencoded");if(!bad||bad->status!=400)return 3;
     auto forbidden=client.Post("/select",httplib::Headers{{"Origin","https://example.com"}},"slot=2","application/x-www-form-urlencoded");if(!forbidden||forbidden->status!=403)return 4;
     auto duplicate=client.Post("/select","slot=2&slot=3","application/x-www-form-urlencoded");
