@@ -7,11 +7,12 @@
  
 // ======================================================================= //
  
-Sherbert::Delay::Delay(int delayInMilliseconds, float wetMix, float sampleRate)
+Sherbert::Delay::Delay(int delayInMilliseconds, float wetMix, float sampleRate, float feedback)
     : delayInMilliseconds(delayInMilliseconds)
     , delayInSamples(static_cast<size_t>(delayInMilliseconds * sampleRate / 1000.0f))
     , wetMix(wetMix)
     , sampleRate(sampleRate)
+    , feedback(std::clamp(feedback,0.0f,0.95f))
     , writeIndex(0)
 {
     assert(delayInMilliseconds > 0);
@@ -46,10 +47,12 @@ float Sherbert::Delay::ProcessSample(float input)
     // =======================================================================
  
     const float delayedSample = delayBuffer[writeIndex];
-    delayBuffer[writeIndex] = input;
+    // CMU Intro to Computer Music 13.1: y[n] = x[n] + g*y[n-M].
+    delayBuffer[writeIndex] = input + feedback * delayedSample;
     writeIndex = (writeIndex + 1) % delayInSamples;
  
-    return (1.0f - wetMix) * input + wetMix * delayedSample;
+    // Normalize total wet gain so bounded input cannot clip merely from feedback.
+    return (1.0f - wetMix) * input + wetMix * (1.0f - feedback) * delayedSample;
 }
  
 // ======================================================================= //
