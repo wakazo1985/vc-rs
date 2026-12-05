@@ -65,6 +65,7 @@ req(len(old)==33928,"wrong baseline inventory")
 changed=["RVCRealtime.cpp","RVCRealtime.h","WorkerClient.cpp","WorkerClient.hpp","http/control_page.hpp","http/LocalControl.hpp","echo/Delay.cpp","echo/Delay.h"]
 overrides={"RVC/RVCRealtimeVST/src/"+p:root/"integration/src"/p for p in changed}
 overrides["README-JA.md"]=root/"integration/package/README-JA.md"
+overrides["RVC/RVCRealtimeVST/tools/vst2_smoke.cpp"]=root/"integration/tools/vst2_smoke.cpp"
 expected={}
 with tempfile.TemporaryDirectory() as d: model_replacements=get_models(pathlib.Path(d))
 out.parent.mkdir(parents=True,exist_ok=True)
