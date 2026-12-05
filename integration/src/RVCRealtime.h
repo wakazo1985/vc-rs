@@ -34,8 +34,8 @@ enum EParams {
   kOutputGain,
   kCharacter,
   kPitchD, kIndexD, kRmsD,
-  kPitchRussell, kIndexRussell, kRmsRussell,
-  kPitchJoyca, kIndexJoyca, kRmsJoyca,
+  kPitchJamesEarlJones, kIndexJamesEarlJones, kRmsJamesEarlJones,
+  kPitchWallE, kIndexWallE, kRmsWallE,
   kNumParams
 };
 

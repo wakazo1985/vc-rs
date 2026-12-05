@@ -309,18 +309,18 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kF0Method)->InitEnum("F0 Method", 0, {"RMVPE", "FCPE", "PM"});
   GetParam(kDryWet)->InitDouble("Mix", 100.0, 0.0, 100.0, 0.1, "%");
   GetParam(kOutputGain)->InitDouble("Output", 0.0, -18.0, 12.0, 0.1, "dB");
-  GetParam(kCharacter)->InitEnum("Character", 0, {"Original", "Roo", "D", "Russell", "Joyca"});
+  GetParam(kCharacter)->InitEnum("Character", 0, {"Original", "Roo", "D", "JamesEarlJones", "WallE"});
   // Saved candidate values from the recorded character settings; not a quality claim.
   // Roo retains the upstream Index/RMS defaults pending confirmation.
   GetParam(kPitchD)->InitInt("D Pitch", 15, -24, 24, "st");
   GetParam(kIndexD)->InitDouble("D Index", 1.0, 0.0, 1.0, 0.001);
   GetParam(kRmsD)->InitDouble("D RMS Mix", 0.25, 0.0, 1.0, 0.001);
-  GetParam(kPitchRussell)->InitInt("Russell Pitch", -12, -24, 24, "st");
-  GetParam(kIndexRussell)->InitDouble("Russell Index", 0.0, 0.0, 1.0, 0.001);
-  GetParam(kRmsRussell)->InitDouble("Russell RMS Mix", 1.0, 0.0, 1.0, 0.001);
-  GetParam(kPitchJoyca)->InitInt("Joyca Pitch", -16, -24, 24, "st");
-  GetParam(kIndexJoyca)->InitDouble("Joyca Index", 0.0, 0.0, 1.0, 0.001);
-  GetParam(kRmsJoyca)->InitDouble("Joyca RMS Mix", 1.0, 0.0, 1.0, 0.001);
+  GetParam(kPitchJamesEarlJones)->InitInt("James Earl Jones Pitch", -8, -24, 24, "st");
+  GetParam(kIndexJamesEarlJones)->InitDouble("James Earl Jones Index", 0.0, 0.0, 1.0, 0.001);
+  GetParam(kRmsJamesEarlJones)->InitDouble("James Earl Jones RMS Mix", 1.0, 0.0, 1.0, 0.001);
+  GetParam(kPitchWallE)->InitInt("WALL-E Pitch", 0, -24, 24, "st");
+  GetParam(kIndexWallE)->InitDouble("WALL-E Index", 0.0, 0.0, 1.0, 0.001);
+  GetParam(kRmsWallE)->InitDouble("WALL-E RMS Mix", 1.0, 0.0, 1.0, 0.001);
 
   LoadHtmlSettings(true);
   LoadHotkeyMapping();
@@ -430,8 +430,8 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
                                                 "ENGINE", style));
     const SliderLayout voices[] = {
       {kPitchD, "D PITCH"}, {kIndexD, "D INDEX"}, {kRmsD, "D RMS MIX"},
-      {kPitchRussell, "RUSSELL PITCH"}, {kIndexRussell, "RUSSELL INDEX"}, {kRmsRussell, "RUSSELL RMS MIX"},
-      {kPitchJoyca, "JOYCA PITCH"}, {kIndexJoyca, "JOYCA INDEX"}, {kRmsJoyca, "JOYCA RMS MIX"}
+      {kPitchJamesEarlJones, "JAMES EARL JONES PITCH"}, {kIndexJamesEarlJones, "JAMES EARL JONES INDEX"}, {kRmsJamesEarlJones, "JAMES EARL JONES RMS MIX"},
+      {kPitchWallE, "WALL-E PITCH"}, {kIndexWallE, "WALL-E INDEX"}, {kRmsWallE, "WALL-E RMS MIX"}
     };
     for (int i = 0; i < 9; ++i) {
       const float x = gridLeft + (i % 3) * (cellWidth + gapX);
@@ -1050,6 +1050,11 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   mConfigurationDirty.store(true, std::memory_order_release);
   startPos = UnserializeParams(chunk, startPos);
   if (startPos < 0) return startPos;
+  // Upgrade old host state without resetting other parameters.
+  if (!mBundledRoot.empty()) {
+    if (ParentDirectory(models[2].Get()) != JoinPath(mBundledRoot,"models\\JamesEarlJones")) GetParam(kPitchJamesEarlJones)->Set(-8.0);
+    if (ParentDirectory(models[3].Get()) != JoinPath(mBundledRoot,"models\\WallE")) GetParam(kPitchWallE)->Set(0.0);
+  }
   // Explicit HTML settings are persistent, even when the host restores an older chunk.
   LoadHtmlSettings();
   GetParam(kCharacter)->Set(0.0);
@@ -1072,8 +1077,8 @@ void RVCRealtime::ApplyVoiceParameters(int slot)
   const int ids[kVoiceCount][3] = {
     {kPitch, kIndexRate, kRmsMix},
     {kPitchD, kIndexD, kRmsD},
-    {kPitchRussell, kIndexRussell, kRmsRussell},
-    {kPitchJoyca, kIndexJoyca, kRmsJoyca}
+    {kPitchJamesEarlJones, kIndexJamesEarlJones, kRmsJamesEarlJones},
+    {kPitchWallE, kIndexWallE, kRmsWallE}
   };
   mWorker.setParameter(rvc::kParamPitch, static_cast<float>(GetParam(ids[slot][0])->Value()));
   mWorker.setParameter(rvc::kParamIndexRate, static_cast<float>(GetParam(ids[slot][1])->Value()));
@@ -1277,6 +1282,10 @@ void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
   if (!htmlSaved) return;
   for (int i = 0; i < kNumParams; ++i) {
     if (i == kCharacter || i == kEngine) continue;
+    if (!mBundledRoot.empty() && ReadSetting(L"VoiceModelRevision") != "jej-walle-v1") {
+      if (i == kPitchJamesEarlJones) { GetParam(i)->Set(-8.0); continue; }
+      if (i == kPitchWallE) { GetParam(i)->Set(0.0); continue; }
+    }
     const auto key = L"Param" + std::to_wstring(i);
     double value = 0;
     if (ReadHtmlNumber(ReadSetting(key.c_str()), value) &&
@@ -1314,7 +1323,7 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
       models[i] = get("model"+std::to_string(i));
       indices[i] = get("index"+std::to_string(i));
     }else{
-      static constexpr const char* names[]={"Roo","D","Russell","Joyca"};
+      static constexpr const char* names[]={"Roo","D","JamesEarlJones","WallE"};
       const auto folder=JoinPath(root,("models\\"+std::string(names[i])).c_str());
       models[i]=JoinPath(folder,"model.pth"); indices[i]=JoinPath(folder,"model.index");
     }
@@ -1342,6 +1351,7 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
   for (int i = 0; i < kNumParams; ++i)
     if (i != kCharacter && i != kEngine) add(L"Param"+std::to_wstring(i),std::to_string(values[i]));
   add(L"HtmlSaved","1");
+  if (!mBundledRoot.empty()) add(L"VoiceModelRevision","jej-walle-v1");
   if (!SaveIniEntries(settingsPath,L"Paths",entries))
     return fail("Cannot save settings.ini; previous settings retained.");
   bool pathsChanged = false;
@@ -1378,7 +1388,7 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
 void RVCRealtime::LoadBundledPaths()
 {
   std::lock_guard<std::mutex> lock(mStateMutex);
-  static constexpr const char* names[]={"Roo","D","Russell","Joyca"};
+  static constexpr const char* names[]={"Roo","D","JamesEarlJones","WallE"};
   mRvcRoot.Set(mBundledRoot.c_str());
   mPythonPath.Set(JoinPath(mBundledRoot,"runtime\\python.exe").c_str());
   for(int i=0;i<kVoiceCount;++i){
