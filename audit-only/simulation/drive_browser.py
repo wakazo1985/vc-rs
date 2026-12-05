@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import urllib.error
 import urllib.parse
 from playwright.sync_api import sync_playwright
 host, package, report_dir = map(lambda s:pathlib.Path(s).resolve(),sys.argv[1:])
@@ -118,6 +119,35 @@ try:
         diag=fetch("/diagnostics/recent")
         (report_dir/"browser-diagnostics.log").write_text(diag,encoding="utf-8")
         step("automatic_diagnostic_history","session_start" in diag and "audio interval_ms=" in diag and "selection slot=" in diag and "worker status=" in diag,rows=len(diag.splitlines()))
+        # Check the actual browser download, not merely a visible link.
+        logs=pathlib.Path(os.environ["TEMP"])/"RVCRealtime/logs"
+        logs.mkdir(parents=True,exist_ok=True)
+        fixture=logs/"instance_999999_0_999999999.json.process.log"
+        excluded=logs/"instance_999999_0_999999999.json"
+        fixture.write_text("DOWNLOAD_WORKER_FIXTURE",encoding="utf-8")
+        excluded.write_text("DO_NOT_EXPORT_CONFIG_FIXTURE",encoding="utf-8")
+        before=status()
+        try:
+            with page.expect_download(timeout=30000) as event:
+                page.locator("#downloadLogs").click()
+            download=event.value
+            destination=report_dir/"downloaded-diagnostics.log"
+            download.save_as(destination)
+            exported=destination.read_text(encoding="utf-8",errors="replace")
+            step("actual_log_file_download",download.suggested_filename=="RVCRealtime-diagnostics.log" and "session_start" in exported and "audio interval_ms=" in exported and "===== diagnostics_" in exported and "CURRENT DIAGNOSTIC STATE" in exported and "RECENT IN-MEMORY HISTORY" in exported and "DOWNLOAD_WORKER_FIXTURE" in exported and "DO_NOT_EXPORT_CONFIG_FIXTURE" not in exported,bytes=destination.stat().st_size)
+            with urllib.request.urlopen(origin+"/diagnostics/download",timeout=30) as response:
+                step("download_response_headers",response.status==200 and response.headers.get("Content-Disposition")=='attachment; filename="RVCRealtime-diagnostics.log"' and response.headers.get("Cache-Control")=="no-store")
+            try:
+                req=urllib.request.Request(origin+"/diagnostics/download",headers={"Origin":"https://example.invalid"})
+                with urllib.request.urlopen(req,timeout=5):pass
+                denied=False
+            except urllib.error.HTTPError as e:denied=e.code==403
+            step("download_cross_origin_denied",denied)
+            after=status()
+            step("download_does_not_change_audio_or_selection",after["audio_callback_id"]!=before["audio_callback_id"] and after["selected"]==before["selected"] and after["engine_enabled"]==before["engine_enabled"])
+        finally:
+            fixture.unlink(missing_ok=True)
+            excluded.unlink(missing_ok=True)
         browser.close()
     close_host(state);state=None
     # Relocate the same bundle. The persisted absolute paths still point to the
