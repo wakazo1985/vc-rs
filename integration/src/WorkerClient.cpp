@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <iomanip>
+#include <filesystem>
 #include <sstream>
 
 namespace rvc {
@@ -214,6 +215,19 @@ struct WorkerClient::Ipc {
             CloseHandle(process);
     }
 };
+
+std::string WorkerClient::bundledRvcRoot()
+{
+    const auto directory=moduleDirectory();
+    if(directory.empty()) return {};
+    const auto resources=std::filesystem::path(directory).parent_path()/L"Resources";
+    const auto root=resources/L"RVC";
+    // A marker prevents falling back to stale absolute paths if the bundle is incomplete.
+    std::error_code ec;
+    if(!isFile((resources/L"portable-rvc.marker").wstring()) &&
+       !std::filesystem::is_directory(root,ec)) return {};
+    return wideToUtf8(root.wstring());
+}
 
 WorkerClient::WorkerClient()
 {
@@ -544,7 +558,7 @@ bool WorkerClient::launchWorker(const Paths& paths, const uint64_t)
         stopWorker();
         return false;
     }
-    std::string command = quoteArg(paths.python) + " -I " + quoteArg(wideToUtf8(workerScript))
+    std::string command = quoteArg(paths.python) + " -I -B " + quoteArg(wideToUtf8(workerScript))
         + " --map " + quoteArg(ipc_->mapName)
         + " --request " + quoteArg(ipc_->requestName)
         + " --response " + quoteArg(ipc_->responseName)
