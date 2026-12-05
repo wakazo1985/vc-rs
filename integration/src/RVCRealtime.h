@@ -140,6 +140,9 @@ private:
   std::atomic<uint64_t> mWorkerGeneration {0};
   std::atomic<bool> mConfigurationDirty {false};
   bool mWorkerStarted = false; // main-thread lifecycle only
+  uint64_t mStartupWarmGeneration = 0; // idle thread only; never submitted to audio callback in original mode
+  int mDiagLastWarmup = -999;
+  std::string StartupWarmupState() const;
   std::atomic<int> mRequestedSlot {0};
   int mDisplayedSlot = -1; // editor only
   std::vector<float> mWetOutput;
