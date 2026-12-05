@@ -2,7 +2,7 @@ name: Portable single-folder full candidate
 on:
   push:
     branches:
-      - build/portable-feedback-echo-20261205
+      - build/portable-startup-prewarm-20261205
 permissions:
   contents: read
   actions: read
