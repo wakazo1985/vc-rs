@@ -402,8 +402,9 @@ void RVCRealtime::OnReset()
     mInitialReset = false;
     GetParam(kCharacter)->Set(0.0);
     std::string error;
-    if (ValidateConfiguration(error))
-      GetParam(kEngine)->Set(1.0);
+    const bool valid=ValidateConfiguration(error);
+    GetParam(kEngine)->Set(valid?1.0:0.0);
+    if(!valid&&!mBundledRoot.empty()){std::lock_guard<std::mutex> lock(mStateMutex);mValidationMessage.Set(error.c_str());}
   }
   SyncParametersToWorker();
   const int latency = CalculateLatencyFrames(GetParam(kBlockMs)->Value());
@@ -717,6 +718,7 @@ void RVCRealtime::ServiceLocalControl()
   httplib::Params settings;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
+    settings.emplace("bundled", mBundledRoot.empty()?"0":"1");
     settings.emplace("root", mRvcRoot.Get());
     settings.emplace("python", mPythonPath.Get());
     for (int i = 0; i < kVoiceCount; ++i) {
@@ -949,7 +951,7 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   GetParam(kCharacter)->Set(0.0);
   // Arm the engine; original output does not require a Python worker.
   std::string error;
-  if (ValidateConfiguration(error)) GetParam(kEngine)->Set(1.0);
+  GetParam(kEngine)->Set(ValidateConfiguration(error)?1.0:0.0);
   SyncParametersToWorker();
   UpdateFileLabels();
   return startPos;
@@ -1058,6 +1060,7 @@ void RVCRealtime::ChooseIndex(IGraphics* graphics)
 
 void RVCRealtime::SetRvcRoot(const char* path)
 {
+  if(!mBundledRoot.empty()) return;
   const std::string root = TrimTrailingSeparators(path != nullptr ? path : "");
   const std::string detectedPython = JoinPath(root, "runtime\\python.exe");
   const bool pythonDetected = PathIsFile(detectedPython);
@@ -1075,6 +1078,7 @@ void RVCRealtime::SetRvcRoot(const char* path)
 
 void RVCRealtime::SetPythonPath(const char* path)
 {
+  if(!mBundledRoot.empty()) return;
   const char* value = path != nullptr ? path : "";
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
@@ -1087,6 +1091,7 @@ void RVCRealtime::SetPythonPath(const char* path)
 
 void RVCRealtime::SetModelPath(const char* path)
 {
+  if(!mBundledRoot.empty()) return;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
     mModelPaths[EditSlot()].Set(path);
@@ -1097,6 +1102,7 @@ void RVCRealtime::SetModelPath(const char* path)
 
 void RVCRealtime::SetIndexPath(const char* path)
 {
+  if(!mBundledRoot.empty()) return;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
     mIndexPaths[EditSlot()].Set(path);
@@ -1162,7 +1168,8 @@ bool HtmlPath(const std::string& path)
 void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
 {
   const bool htmlSaved=ReadSetting(L"HtmlSaved") == "1";
-  if (loadLegacyPaths || htmlSaved) LoadUserConfiguration();
+  if (!mBundledRoot.empty()) LoadBundledPaths();
+  else if (loadLegacyPaths || htmlSaved) LoadUserConfiguration();
   if (!htmlSaved) return;
   for (int i = 0; i < kNumParams; ++i) {
     if (i == kCharacter || i == kEngine) continue;
@@ -1187,8 +1194,8 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
     if (range.first == range.second || std::next(range.first) != range.second) return {};
     return range.first->second;
   };
-  const std::string root = TrimTrailingSeparators(get("root"));
-  std::string python = get("python");
+  const std::string root = mBundledRoot.empty()?TrimTrailingSeparators(get("root")):mBundledRoot;
+  std::string python = mBundledRoot.empty()?get("python"):JoinPath(root,"runtime\\python.exe");
   if (python.empty()) python = JoinPath(root, "runtime\\python.exe");
   std::array<std::string,kVoiceCount> models, indices;
   std::array<double,kNumParams> values{};
@@ -1199,8 +1206,14 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
   if (!HtmlPath(python) || !PathIsFile(python) || !Is64BitExecutable(python))
     return fail("Invalid 64-bit Python executable.");
   for (int i = 0; i < kVoiceCount; ++i) {
-    models[i] = get("model"+std::to_string(i));
-    indices[i] = get("index"+std::to_string(i));
+    if(mBundledRoot.empty()){
+      models[i] = get("model"+std::to_string(i));
+      indices[i] = get("index"+std::to_string(i));
+    }else{
+      static constexpr const char* names[]={"Roo","D","Russell","Joyca"};
+      const auto folder=JoinPath(root,("models\\"+std::string(names[i])).c_str());
+      models[i]=JoinPath(folder,"model.pth"); indices[i]=JoinPath(folder,"model.index");
+    }
     if (!HtmlPath(models[i]) || !HtmlPath(indices[i]) ||
         !PathIsFile(models[i]) || !PathIsFile(indices[i]))
       return fail("PTH or INDEX file missing; check all four characters.");
@@ -1256,6 +1269,19 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
   }
   UpdateFileLabels();
   return true;
+}
+
+void RVCRealtime::LoadBundledPaths()
+{
+  std::lock_guard<std::mutex> lock(mStateMutex);
+  static constexpr const char* names[]={"Roo","D","Russell","Joyca"};
+  mRvcRoot.Set(mBundledRoot.c_str());
+  mPythonPath.Set(JoinPath(mBundledRoot,"runtime\\python.exe").c_str());
+  for(int i=0;i<kVoiceCount;++i){
+    const auto folder=JoinPath(mBundledRoot,("models\\"+std::string(names[i])).c_str());
+    mModelPaths[i].Set(JoinPath(folder,"model.pth").c_str());
+    mIndexPaths[i].Set(JoinPath(folder,"model.index").c_str());
+  }
 }
 
 void RVCRealtime::LoadUserConfiguration()
