@@ -77,6 +77,8 @@ private:
   void ServiceLocalControl();
   bool ApplyHtmlSettings(const voicebank::ControlCommand& command);
   void LoadHtmlSettings(bool loadLegacyPaths=false);
+  void LoadBundledPaths();
+  const std::string mBundledRoot = rvc::WorkerClient::bundledRvcRoot();
   void ServiceWorkerSelection();
   void ApplyVoiceParameters(int slot);
   std::unique_ptr<voicebank::LocalControl> mLocalControl;
