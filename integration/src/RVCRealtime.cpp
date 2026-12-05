@@ -1060,7 +1060,14 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   }
   mWorkerGeneration.store(0, std::memory_order_release);
   mConfigurationDirty.store(true, std::memory_order_release);
-  const int remaining=chunk.Size()-startPos;
+  // iPlug2 IPlugVST3State::GetState appends one int32 bypass flag.
+  // SetState supplies that entire stream to UnserializeState, then reads the
+  // bypass flag at our returned offset. Do not consume it as a parameter.
+  // VST2/preset chunks contain only the parameter doubles.
+  const int stateBytes=chunk.Size()-startPos;
+  const int trailing=stateBytes%static_cast<int>(sizeof(double));
+  if(trailing!=0 && trailing!=4)return -1;
+  const int remaining=stateBytes-trailing;
   if(remaining==kLegacyParamCount*static_cast<int>(sizeof(double)) ||
      remaining==kPreviousIndependentParamCount*static_cast<int>(sizeof(double))){
     const int oldCount=remaining/static_cast<int>(sizeof(double));

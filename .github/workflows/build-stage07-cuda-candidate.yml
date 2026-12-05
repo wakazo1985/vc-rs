@@ -43,6 +43,9 @@ jobs:
           assert "kVoiceParameterIds[4][kVoiceParameterCount]" in hdr
           assert "kNumParams==25" in hdr
           assert "kPreviousIndependentParamCount=46" in hdr
+          assert "stateBytes%static_cast<int>(sizeof(double))" in cpp
+          assert "remaining=stateBytes-trailing" in cpp
+          assert "trailing!=0 && trailing!=4" in cpp
           assert "kIndividualParameterCount=4" in hdr and "kSharedParameterCount=7" in hdr
           assert "kFormantTrialDefaults[4]={3.0,1.0,-1.0,0.0}" in hdr
           import re
