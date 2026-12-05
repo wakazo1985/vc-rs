@@ -110,6 +110,19 @@ try:
                 observed=wait(lambda: (s if (s:=status())["output_slot"]==0 and not s["switching"] else None),15)
                 step("html_original",bool(observed),status=status())
             voice.close()
+        # Execute the generated files exactly as file:// operations, not
+        # the existing HTTP pages. Never copy the capability into the report.
+        tanu_dir=pathlib.Path(urllib.parse.parse_qs(fetch("/settings"))["tanuesa_dir"][0])
+        names=["original","child","girl","male","robot"]
+        step("tanuesa_five_local_html_files",all((tanu_dir/(n+".html")).is_file() for n in names))
+        for slot in (1,2,3,4,0):
+            tanu=browser.new_page()
+            tanu.goto((tanu_dir/(names[slot]+".html")).as_uri())
+            tanu.wait_for_function("document.documentElement.dataset.result",timeout=15000)
+            result=tanu.locator("html").get_attribute("data-result")
+            selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
+            step("tanuesa_file_"+names[slot],result=="accepted" and bool(selected),result=result,selected=status()["selected"])
+            tanu.close()
         # Real OS key injection may be blocked on a noninteractive hosted runner.
         for number,slot in ((8,1),(9,2),(10,3),(11,4),(8,1)):
             press(number)
