@@ -131,10 +131,10 @@ try:
             wrapper.write_text('<!doctype html><iframe sandbox="allow-scripts allow-same-origin" src="male.html"></iframe>',encoding="utf-8")
             frame_page=browser.new_page()
             frame_page.goto(wrapper.as_uri())
-            frame=frame_page.frame_locator("iframe").locator("html")
-            frame_page.wait_for_function("document.querySelector('iframe') !== null")
-            frame.wait_for(timeout=15000)
-            frame_page.frame_locator("iframe").locator("html[data-result]").wait_for(state="attached",timeout=15000)
+            # The trigger document intentionally has no visible content.
+            # Wait for its DOM result, not for its layout to become visible.
+            frame=frame_page.frame_locator("iframe").locator("html[data-result]")
+            frame.wait_for(state="attached",timeout=15000)
             result=frame.get_attribute("data-result")
             selected=wait(lambda:status()["selected"]==3 and not status()["pending"],15)
             step("tanuesa_embedded_html",result=="accepted" and bool(selected),result=result,selected=status()["selected"])
