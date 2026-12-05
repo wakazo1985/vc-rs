@@ -239,6 +239,7 @@ public:
 };
 class LocalControl {
   DiagnosticLog diagnostics;
+  const std::string tanuesaToken;
   httplib::Server server;
   std::thread listener;
   std::mutex mutex;
@@ -274,14 +275,26 @@ class LocalControl {
     if(pending.kind==ControlCommand::SaveSettings){++settingsId;settingsOutcome="pending";res.set_content(std::to_string(settingsId),"text/plain");}
     else res.set_content("accepted","text/plain");
   }
+  static bool TanuOrigin(const std::string& origin){
+    if(origin=="null")return true; // file:// and opaque local HTML contexts
+    for(const std::string base:{"http://127.0.0.1","http://localhost","http://[::1]"}){
+      if(origin==base)return true;
+      if(origin.rfind(base+":",0)==0){
+        const auto p=origin.substr(base.size()+1);
+        if(!p.empty()&&p.size()<=5&&p.find_first_not_of("0123456789")==std::string::npos)return true;
+      }
+    }
+    return false;
+  }
 public:
-  LocalControl() {
+  explicit LocalControl(std::string token={}) : tanuesaToken(std::move(token)) {
     server.set_default_headers({{"Cache-Control","no-store"},{"X-Content-Type-Options","nosniff"},{"X-Frame-Options","DENY"}});
     server.set_payload_max_length(65536); // URL-encoded local paths and parameter values
     server.set_pre_routing_handler([this](const httplib::Request& req,httplib::Response& res){
       const std::string host="127.0.0.1:"+std::to_string(port);
       const auto origin=req.get_header_value("Origin");
-      if(req.get_header_value("Host")!=host||(!origin.empty()&&origin!="http://"+host)||req.get_header_value("Sec-Fetch-Site")=="cross-site"){
+      const bool tanu=req.path=="/tanuesa/select"&&(req.method=="POST"||req.method=="OPTIONS")&&TanuOrigin(origin);
+      if(req.get_header_value("Host")!=host||(!tanu&&((!origin.empty()&&origin!="http://"+host)||req.get_header_value("Sec-Fetch-Site")=="cross-site"))){
         res.status=403;res.set_content("forbidden","text/plain");return httplib::Server::HandlerResponse::Handled;
       }
       return httplib::Server::HandlerResponse::Unhandled;
@@ -362,6 +375,29 @@ selectVoice();
     server.Post("/select",[this](const auto& req,auto& res){
       ControlCommand c;c.kind=ControlCommand::Select;
       if(req.params.count("slot")!=1||!ParseNumber(req.get_param_value("slot"),0,4,c.slot)){res.status=400;return;}
+      Queue(c,res);
+    });
+    // The local HTML operation is deliberately limited to authenticated voice
+    // selection; never grant cross-origin access to settings or diagnostics.
+    server.Options("/tanuesa/select",[](const auto& req,auto& res){
+      const auto origin=req.get_header_value("Origin");
+      if(!TanuOrigin(origin)||req.get_header_value("Access-Control-Request-Method")!="POST"){res.status=403;return;}
+      res.set_header("Access-Control-Allow-Origin",origin);
+      res.set_header("Vary","Origin");
+      res.set_header("Access-Control-Allow-Methods","POST");
+      res.set_header("Access-Control-Allow-Headers","Content-Type");
+      if(req.get_header_value("Access-Control-Request-Private-Network")=="true")res.set_header("Access-Control-Allow-Private-Network","true");
+      res.status=204;
+    });
+    server.Post("/tanuesa/select",[this](const auto& req,auto& res){
+      const auto origin=req.get_header_value("Origin");
+      if(!TanuOrigin(origin)||tanuesaToken.size()!=64||req.params.count("token")!=1||
+         req.get_param_value("token")!=tanuesaToken){res.status=403;return;}
+      res.set_header("Access-Control-Allow-Origin",origin);
+      res.set_header("Vary","Origin");
+      ControlCommand c;c.kind=ControlCommand::Select;
+      if(req.target.find('?')!=std::string::npos||req.params.size()!=2||req.params.count("slot")!=1||
+         !ParseNumber(req.get_param_value("slot"),0,4,c.slot)){res.status=400;return;}
       Queue(c,res);
     });
     server.Post("/keys",[this](const auto& req,auto& res){
