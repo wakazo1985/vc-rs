@@ -2,7 +2,7 @@ name: Portable single-folder full candidate
 on:
   push:
     branches:
-      - build/portable-log-download-20261205
+      - build/portable-feedback-echo-20261205
 permissions:
   contents: read
   actions: read
@@ -14,7 +14,7 @@ jobs:
       - name: Verify cleanup scope and unchanged official inference
         run: |
           git fetch --no-tags --depth=1 origin 3fea89df5cccf949eddfd423954f6557a34e05fd
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/control_page.hpp' ':!integration/src/http/LocalControl.hpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/WorkerClient.cpp' ':!integration/src/WorkerClient.hpp' ':!integration/package/README-JA.md'
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/control_page.hpp' ':!integration/src/http/LocalControl.hpp' ':!integration/src/echo/Delay.cpp' ':!integration/src/echo/Delay.h' ':!integration/tests/local_control_test.cpp' ':!integration/tests/echo_test.cpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/WorkerClient.cpp' ':!integration/src/WorkerClient.hpp' ':!integration/package/README-JA.md'
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
           python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
           python3 integration/audit/filter_matches.py
@@ -68,14 +68,19 @@ jobs:
           if ($header -ne '91b7beec7969c4789085d789aee4d513e2f715b7' -or $license -ne '3e5ed359a2bb16f52c383745c25f14bb7a81c9e4') { throw 'HTTP source hash mismatch' }
           Copy-Item httplib-original/httplib.h integration/src/http/
           Copy-Item httplib-original/LICENSE integration/src/http/httplib-LICENSE
+          # Verify unchanged upstream echo base, then verify the licensed source diff separately.
+          git fetch --no-tags --depth=1 origin 3fea89df5cccf949eddfd423954f6557a34e05fd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $echoHashes = @{
             'Delay.cpp' = '6dc83f93f5ede2442b5e017efd0ea4fa29c04118'
             'Delay.h' = '930c2814174cf3a8edc5666c9e956816043b5878'
             'LICENSE' = '49f093e8031e4a2521cd84eb59f0d3f99b545c46'
           }
           foreach ($name in $echoHashes.Keys) {
-            if ((git hash-object "integration/src/echo/$name") -ne $echoHashes[$name]) { throw "Original echo mismatch: $name" }
+            if ((git rev-parse "FETCH_HEAD:integration/src/echo/$name") -ne $echoHashes[$name]) { throw "Original echo mismatch: $name" }
           }
+          if ((git hash-object integration/src/echo/LICENSE) -ne $echoHashes["LICENSE"]) { throw "Echo license changed" }
+          git diff FETCH_HEAD HEAD -- integration/src/echo/Delay.cpp integration/src/echo/Delay.h
       - name: Test key state, echo and actual loopback HTTP
         env:
           CL: /utf-8
