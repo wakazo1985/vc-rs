@@ -2,7 +2,7 @@ name: Portable single-folder full candidate
 on:
   push:
     branches:
-      - build/portable-bundle-20261205
+      - build/portable-log-download-20261205
 permissions:
   contents: read
   actions: read
@@ -14,7 +14,7 @@ jobs:
       - name: Verify cleanup scope and unchanged official inference
         run: |
           git fetch --no-tags --depth=1 origin 3fea89df5cccf949eddfd423954f6557a34e05fd
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/control_page.hpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/WorkerClient.cpp' ':!integration/src/WorkerClient.hpp' ':!integration/package/README-JA.md'
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/control_page.hpp' ':!integration/src/http/LocalControl.hpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/WorkerClient.cpp' ':!integration/src/WorkerClient.hpp' ':!integration/package/README-JA.md'
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
           python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
           python3 integration/audit/filter_matches.py
