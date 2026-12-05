@@ -27,7 +27,7 @@ struct ControlCommand {
 // Disk writes and rotation happen exclusively on the writer thread.
 class DiagnosticLog {
   std::atomic<bool> diskError_{false},retentionError_{false};
-  std::mutex mutex_;
+  std::mutex mutex_,exportMutex_;
   std::condition_variable wake_;
   std::deque<std::string> history_,pending_;
   bool stopping_=false;
@@ -155,6 +155,81 @@ public:
     return std::string("{\"enabled\":true,\"disk_error\":")+(diskError_.load()?"true":"false")+
       ",\"retention_error\":"+(retentionError_.load()?"true":"false")+",\"recent_rows\":"+std::to_string(history_.size())+",\"pending_rows\":"+std::to_string(pending_.size())+",\"dropped_rows\":"+std::to_string(dropped_)+"}";
   }
+  // Download a bounded snapshot on the HTTP thread, never on the audio thread.
+  // No request path or filename is accepted; configuration JSON is excluded.
+  bool Export(std::string& out){
+    std::unique_lock<std::mutex> exportLock(exportMutex_,std::try_to_lock);
+    if(!exportLock.owns_lock())return false;
+    out="RVCRealtime diagnostic export\n"
+        "Saved log files plus current in-memory history. Recent rows can also appear in saved files.\n"
+        "Snapshot while recording continues; no raw audio is recorded.\n";
+    struct Entry { std::filesystem::path path; std::filesystem::file_time_type time; bool worker; };
+    std::vector<Entry> files;
+    try{
+      const auto dir=std::filesystem::temp_directory_path()/"RVCRealtime"/"logs";
+      std::error_code ec;
+      if(std::filesystem::exists(dir,ec)&&!ec){
+        for(const auto& e:std::filesystem::directory_iterator(dir)){
+          const auto st=e.symlink_status(ec);
+          if(ec||!std::filesystem::is_regular_file(st))continue;
+#if defined(_WIN32)
+          const DWORD attrs=GetFileAttributesW(e.path().c_str());
+          if(attrs==INVALID_FILE_ATTRIBUTES||(attrs&FILE_ATTRIBUTE_REPARSE_POINT))continue;
+#endif
+          const auto n=e.path().filename().u8string();
+          const auto digits=[](const std::string& v){
+            return !v.empty()&&v.find_first_not_of("0123456789")==std::string::npos;
+          };
+          bool diag=false,worker=false;
+          if(n.rfind("diagnostics_",0)==0&&n.size()>17&&n.substr(n.size()-4)==".log"){
+            const auto token=n.substr(12,n.size()-16);
+            const auto split=token.find('_');
+            diag=split!=std::string::npos&&split+2==token.size()&&digits(token.substr(0,split))&&token.back()>='0'&&token.back()<='3';
+          }
+          if(n.rfind("instance_",0)==0){
+            for(const std::string suffix:{".json.process.log",".json.log"}){
+              if(n.size()<=9+suffix.size()||n.compare(n.size()-suffix.size(),suffix.size(),suffix)!=0)continue;
+              const auto token=n.substr(9,n.size()-9-suffix.size());
+              const auto a=token.find('_'),b=a==std::string::npos?a:token.find('_',a+1);
+              worker=a!=std::string::npos&&b!=std::string::npos&&digits(token.substr(0,a))&&digits(token.substr(a+1,b-a-1))&&digits(token.substr(b+1));
+            }
+          }
+          if(!diag&&!worker)continue;
+          auto time=e.last_write_time(ec);
+          if(ec)time=std::filesystem::file_time_type::min();
+          files.push_back({e.path(),time,worker});
+        }
+      }else if(ec)out+="[Log directory unavailable]\n";
+    }catch(...){out+="[Log directory scan incomplete]\n";}
+    std::sort(files.begin(),files.end(),[](const Entry& a,const Entry& b){return a.time==b.time?a.path>b.path:a.time>b.time;});
+    size_t diagnosticCount=0,workerCount=0,omitted=0;
+    for(const auto& e:files){
+      auto& count=e.worker?workerCount:diagnosticCount;
+      if(count>=(e.worker?16u:12u)){++omitted;continue;}
+      ++count;
+      out+="\n===== "+e.path.filename().u8string()+" =====\n";
+      try{
+        std::ifstream f(e.path,std::ios::binary|std::ios::ate);
+        const auto end=f.tellg();
+        if(!f||end<std::streampos(0)){out+="[Unable to read file]\n";continue;}
+        const auto size=static_cast<std::streamoff>(end);
+        const auto limit=static_cast<std::streamoff>(e.worker?1024u*1024u:kBytes);
+        const auto bytes=std::min(size,limit);
+        if(size>limit)out+="[File tail only; earlier bytes omitted]\n";
+        f.seekg(size-bytes,std::ios::beg);
+        std::string data(static_cast<size_t>(bytes),'\0');
+        f.read(data.data(),static_cast<std::streamsize>(bytes));
+        data.resize(static_cast<size_t>(f.gcount()));
+        out+=data;
+        if(data.size()!=static_cast<size_t>(bytes))out+="\n[File changed or read incomplete]\n";
+        out+='\n';
+      }catch(...){out+="[Unable to read file]\n";}
+    }
+    if(omitted)out+="\n[Older files omitted due to export limits: "+std::to_string(omitted)+"]\n";
+    out+="\n===== CURRENT DIAGNOSTIC STATE =====\n"+State()+"\n";
+    out+="\n===== RECENT IN-MEMORY HISTORY (may overlap saved files) =====\n"+Recent();
+    return true;
+  }
   std::string Recent(){
     std::lock_guard<std::mutex> lock(mutex_);
     std::string out;
@@ -216,6 +291,14 @@ public:
     });
     server.Get("/diagnostics/state",[this](const auto&,auto& res){res.set_content(diagnostics.State(),"application/json");});
     server.Get("/diagnostics/recent",[this](const auto&,auto& res){res.set_content(diagnostics.Recent(),"text/plain; charset=utf-8");});
+    server.Get("/diagnostics/download",[this](const auto&,auto& res){
+      std::string data;
+      try{
+        if(!diagnostics.Export(data)){res.status=429;res.set_content("Another export is running.","text/plain");return;}
+        res.set_header("Content-Disposition","attachment; filename=\"RVCRealtime-diagnostics.log\"");
+        res.set_content(std::move(data),"text/plain; charset=utf-8");
+      }catch(...){res.status=500;res.set_content("Diagnostic export failed.","text/plain");}
+    });
     server.Get("/",[](const auto&,auto& res){res.set_redirect("/control.html");});
     server.Get("/control.html",[](const auto&,auto& res){res.set_content(kControlPage,"text/html; charset=utf-8");});
     // Dedicated same-origin pages use the existing selection queue, never GET mutations.
