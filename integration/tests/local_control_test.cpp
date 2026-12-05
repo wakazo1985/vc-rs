@@ -71,7 +71,11 @@ int main(){
     if(!recent||recent->status!=200||recent->body.find("auto_diagnostic_test missing_wet_frames=64")==std::string::npos)return 34;
     auto off=client.Post("/diagnostics/enable","enabled=0","application/x-www-form-urlencoded");
     if(!off||off->status!=404||!control.DiagnosticsEnabled())return 35;
-    if(page->body.find("/diagnostics/recent")==std::string::npos||page->body.find("/diagnostics/download")!=std::string::npos)return 39;
+    if(page->body.find("/diagnostics/recent")==std::string::npos||page->body.find("/diagnostics/download")==std::string::npos)return 39;
+    auto download=client.Get("/diagnostics/download");
+    if(!download||download->status!=200||download->get_header_value("Content-Disposition")!="attachment; filename=\"RVCRealtime-diagnostics.log\""||download->body.find("auto_diagnostic_test missing_wet_frames=64")==std::string::npos)return 53;
+    auto denied=client.Get("/diagnostics/download",httplib::Headers{{"Origin","https://example.invalid"}});
+    if(!denied||denied->status!=403)return 54;
     auto bad=client.Post("/select", "slot=5","application/x-www-form-urlencoded");if(!bad||bad->status!=400)return 3;
     auto forbidden=client.Post("/select",httplib::Headers{{"Origin","https://example.com"}},"slot=2","application/x-www-form-urlencoded");if(!forbidden||forbidden->status!=403)return 4;
     auto duplicate=client.Post("/select","slot=2&slot=3","application/x-www-form-urlencoded");
