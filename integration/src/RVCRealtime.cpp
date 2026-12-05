@@ -20,6 +20,8 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <bcrypt.h>
+#pragma comment(lib,"bcrypt.lib")
 #endif
 
 namespace {
@@ -142,6 +144,63 @@ bool SaveIniEntries(const std::wstring& path,const wchar_t* section,const IniEnt
   CloseHandle(file);
   if(!flushed) return false;
   return MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
+}
+
+// Per-user random capability. Public distribution files cannot contain a
+// shared secret; generate the five HTML operations in the existing writable
+// settings directory, and keep the capability out of diagnostics/HTTP settings.
+std::string PrepareTanuesaHtml(std::string& directory,std::string& error)
+{
+  try {
+    const auto ini=SettingsFilePath(true);
+    auto token=ReadSettingAt(ini,L"Tanuesa",L"Capability");
+    if(token.size()!=64||token.find_first_not_of("0123456789abcdef")!=std::string::npos){
+      unsigned char bytes[32]{};
+      if(BCryptGenRandom(nullptr,bytes,sizeof(bytes),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0){
+        error="Cannot generate local HTML capability";return {};
+      }
+      const char hex[]="0123456789abcdef";token.clear();
+      for(auto b:bytes){token+=hex[b>>4];token+=hex[b&15];}
+      if(!SaveIniEntries(ini,L"Tanuesa",{{L"Capability",UTF8AsUTF16(token.c_str()).Get()}})){
+        error="Cannot save local HTML capability";return {};
+      }
+    }
+    const auto dir=std::filesystem::path(ini).parent_path()/L"HTML";
+    std::filesystem::create_directories(dir);
+    const char* names[]={"original.html","child.html","girl.html","male.html","robot.html"};
+    for(int i=0;i<5;++i){
+      const std::string html=std::string(R"HTML(<!doctype html><html lang="ja"><meta charset="utf-8"><title>RVCRealtime</title><body style="margin:0;background:transparent"><script>
+(async()=>{
+  const slot=)HTML")+std::to_string(i)+R"HTML(;
+  const token=")HTML"+token+R"HTML(";
+  try{
+    const r=await fetch("http://127.0.0.1:18765/tanuesa/select",{
+      method:"POST",mode:"cors",credentials:"omit",cache:"no-store",keepalive:true,
+      body:new URLSearchParams({slot:String(slot),token})
+    });
+    if(r.status!==202)throw Error("HTTP "+r.status);
+    document.documentElement.dataset.result="accepted";
+    console.info("RVCRealtime: selection accepted");
+  }catch(e){
+    document.documentElement.dataset.result="error";
+    console.error("RVCRealtime: selection not confirmed",e.message);
+  }
+})();
+</script></body></html>)HTML";
+      const auto dest=dir/names[i];
+      {std::ifstream f(dest,std::ios::binary);if(f){const std::string old((std::istreambuf_iterator<char>(f)),{});if(old==html)continue;}}
+      wchar_t temp[MAX_PATH]{};
+      if(!GetTempFileNameW(dir.c_str(),L"tne",0,temp)){error="Cannot stage local HTML";return {};}
+      const std::filesystem::path stage(temp);
+      std::ofstream f(stage,std::ios::binary|std::ios::trunc);
+      f.write(html.data(),static_cast<std::streamsize>(html.size()));f.close();
+      if(!f||!MoveFileExW(stage.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
+        DeleteFileW(stage.c_str());error="Cannot save local HTML";return {};
+      }
+    }
+    directory=UTF16AsUTF8(dir.c_str()).Get();
+    return token;
+  }catch(...){error="Cannot prepare local HTML files";return {};}
 }
 
 bool PathIsFile(const std::string& path)
@@ -702,7 +761,11 @@ RVCRealtime::~RVCRealtime()
 void RVCRealtime::ServiceLocalControl()
 {
   if (!mControlOwner.load(std::memory_order_acquire)) return;
-  if (!mLocalControl) mLocalControl = std::make_unique<voicebank::LocalControl>();
+  if (!mLocalControl) {
+    auto token=PrepareTanuesaHtml(mTanuesaDirectory,mTanuesaError);
+    mLocalControl=std::make_unique<voicebank::LocalControl>(std::move(token));
+    mLocalControl->RecordDiagnostic(mTanuesaError.empty()?"tanuesa_html ready":"tanuesa_html error="+mTanuesaError);
+  }
   if (!mLocalControl) return;
   auto command = mLocalControl->Take();
   const char* result = nullptr;
@@ -720,6 +783,8 @@ void RVCRealtime::ServiceLocalControl()
     std::lock_guard<std::mutex> lock(mStateMutex);
     settings.emplace("bundled", mBundledRoot.empty()?"0":"1");
     settings.emplace("warmup", StartupWarmupState());
+    settings.emplace("tanuesa_dir",mTanuesaDirectory);
+    settings.emplace("tanuesa_error",mTanuesaError);
     settings.emplace("root", mRvcRoot.Get());
     settings.emplace("python", mPythonPath.Get());
     for (int i = 0; i < kVoiceCount; ++i) {
