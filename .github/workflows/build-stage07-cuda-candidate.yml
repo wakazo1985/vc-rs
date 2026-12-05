@@ -7,6 +7,7 @@ on:
       - build/portable-tanuesa-retry-20261205
       - build/portable-independent-voice-params-20261205
       - build/portable-voice-tuning-20261206
+      - build/portable-formant-only-20261206
 permissions:
   contents: read
   actions: read
@@ -40,18 +41,25 @@ jobs:
           assert "jej-walle-v1" in cpp
           assert "Russell" not in cpp+hdr and "Joyca" not in cpp+hdr
           assert "kVoiceParameterIds[4][kVoiceParameterCount]" in hdr
-          assert "kNumParams==46" in hdr
+          assert "kNumParams==25" in hdr
+          assert "kPreviousIndependentParamCount=46" in hdr
+          assert "kIndividualParameterCount=4" in hdr and "kSharedParameterCount=7" in hdr
+          assert "kFormantTrialDefaults[4]={3.0,1.0,-1.0,0.0}" in hdr
+          import re
+          rows=re.findall(r"\{(kPitch[^{}]+)\}",hdr)
+          assert len(rows)==4 and all(row.split(", ")[4:]==["kThreshold","kBlockMs","kCrossfadeMs","kExtraMs","kF0Method","kDryWet","kOutputGain"] for row in rows)
+          assert len({p for row in rows for p in row.split(", ")[:4]})==16
           assert "GetParam(kVoiceParameterIds[slot][i])" in cpp
-          assert "GetParam(kVoiceParameterIds[target-1][9])" in cpp
-          assert "GetParam(kVoiceParameterIds[target-1][10])" in cpp
+          assert "GetParam(kDryWet)" in cpp
+          assert "GetParam(kOutputGain)" in cpp
           assert "VoiceParameterRevision" in cpp
-          assert "VoiceTuningRevision" in cpp
+          assert "VoiceTuningRevision" not in cpp and "formant-only-v1" in cpp
           assert 'InitDouble("James Earl Jones Index", 0.5,' in cpp
           assert 'InitDouble("WALL-E Index", 0.3,' in cpp
           assert 'InitDouble("James Earl Jones RMS Mix", 0.5,' in cpp
           assert 'InitDouble("WALL-E RMS Mix", 0.5,' in cpp
           smoke=Path("integration/tools/vst2_smoke.cpp").read_text()
-          assert "paramsCount != 46" in smoke and "paramsCount != 22" not in smoke
+          assert "paramsCount != 25" in smoke and "paramsCount != 22" not in smoke
           assert "VOICE_PARAMETER_ISOLATION_" in smoke
           print("CLEANUP_STATIC_CONTRACT_PASS")
           PY

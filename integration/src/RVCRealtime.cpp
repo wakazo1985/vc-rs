@@ -316,16 +316,16 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
 {
   GetParam(kEngine)->InitBool("Engine", false);
   GetParam(kPitch)->InitInt("Roo Pitch", 12, -24, 24, "st");
-  GetParam(kFormant)->InitDouble("Roo Formant", 0.0, -12.0, 12.0, 0.01, "st");
+  GetParam(kFormant)->InitDouble("Roo Formant", 3.0, -12.0, 12.0, 0.01, "st");
   GetParam(kIndexRate)->InitDouble("Roo Index", 0.0, 0.0, 1.0, 0.001);
   GetParam(kRmsMix)->InitDouble("Roo RMS Mix", 0.5, 0.0, 1.0, 0.001);
-  GetParam(kThreshold)->InitDouble("Roo Gate", -60.0, -60.0, 0.0, 0.1, "dB");
-  GetParam(kBlockMs)->InitInt("Roo Block", 130, 20, 1000, "ms");
-  GetParam(kCrossfadeMs)->InitInt("Roo Crossfade", 80, 10, 100, "ms");
-  GetParam(kExtraMs)->InitInt("Roo Context", 2000, 500, 3000, "ms");
-  GetParam(kF0Method)->InitEnum("Roo F0 Method", 0, {"RMVPE", "FCPE", "PM"});
-  GetParam(kDryWet)->InitDouble("Roo Mix", 100.0, 0.0, 100.0, 0.1, "%");
-  GetParam(kOutputGain)->InitDouble("Roo Output", 0.0, -18.0, 12.0, 0.1, "dB");
+  GetParam(kThreshold)->InitDouble("Shared Gate", -60.0, -60.0, 0.0, 0.1, "dB");
+  GetParam(kBlockMs)->InitInt("Shared Block", 130, 20, 1000, "ms");
+  GetParam(kCrossfadeMs)->InitInt("Shared Crossfade", 80, 10, 100, "ms");
+  GetParam(kExtraMs)->InitInt("Shared Context", 2000, 500, 3000, "ms");
+  GetParam(kF0Method)->InitEnum("Shared F0 Method", 0, {"RMVPE", "FCPE", "PM"});
+  GetParam(kDryWet)->InitDouble("Shared Mix", 100.0, 0.0, 100.0, 0.1, "%");
+  GetParam(kOutputGain)->InitDouble("Shared Output", 0.0, -18.0, 12.0, 0.1, "dB");
   GetParam(kCharacter)->InitEnum("Character", 0, {"Original", "Roo", "D", "JamesEarlJones", "WallE"});
   // Saved candidate values from the recorded character settings; not a quality claim.
   // Roo retains the upstream Index/RMS defaults pending confirmation.
@@ -338,30 +338,9 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kPitchWallE)->InitInt("WALL-E Pitch", 0, -24, 24, "st");
   GetParam(kIndexWallE)->InitDouble("WALL-E Index", 0.3, 0.0, 1.0, 0.001);
   GetParam(kRmsWallE)->InitDouble("WALL-E RMS Mix", 0.5, 0.0, 1.0, 0.001);
-  GetParam(kFormantD)->InitDouble("D Formant", 0.0, -12.0, 12.0, 0.01, "st");
-  GetParam(kThresholdD)->InitDouble("D Gate", -60.0, -60.0, 0.0, 0.1, "dB");
-  GetParam(kBlockMsD)->InitInt("D Block", 130, 20, 1000, "ms");
-  GetParam(kCrossfadeMsD)->InitInt("D Crossfade", 80, 10, 100, "ms");
-  GetParam(kExtraMsD)->InitInt("D Context", 2000, 500, 3000, "ms");
-  GetParam(kF0MethodD)->InitEnum("D F0 Method", 0, {"RMVPE", "FCPE", "PM"});
-  GetParam(kDryWetD)->InitDouble("D Mix", 100.0, 0.0, 100.0, 0.1, "%");
-  GetParam(kOutputGainD)->InitDouble("D Output", 0.0, -18.0, 12.0, 0.1, "dB");
-  GetParam(kFormantJamesEarlJones)->InitDouble("James Earl Jones Formant", 0.0, -12.0, 12.0, 0.01, "st");
-  GetParam(kThresholdJamesEarlJones)->InitDouble("James Earl Jones Gate", -60.0, -60.0, 0.0, 0.1, "dB");
-  GetParam(kBlockMsJamesEarlJones)->InitInt("James Earl Jones Block", 130, 20, 1000, "ms");
-  GetParam(kCrossfadeMsJamesEarlJones)->InitInt("James Earl Jones Crossfade", 80, 10, 100, "ms");
-  GetParam(kExtraMsJamesEarlJones)->InitInt("James Earl Jones Context", 2000, 500, 3000, "ms");
-  GetParam(kF0MethodJamesEarlJones)->InitEnum("James Earl Jones F0 Method", 0, {"RMVPE", "FCPE", "PM"});
-  GetParam(kDryWetJamesEarlJones)->InitDouble("James Earl Jones Mix", 100.0, 0.0, 100.0, 0.1, "%");
-  GetParam(kOutputGainJamesEarlJones)->InitDouble("James Earl Jones Output", 0.0, -18.0, 12.0, 0.1, "dB");
+  GetParam(kFormantD)->InitDouble("D Formant", 1.0, -12.0, 12.0, 0.01, "st");
+  GetParam(kFormantJamesEarlJones)->InitDouble("James Earl Jones Formant", -1.0, -12.0, 12.0, 0.01, "st");
   GetParam(kFormantWallE)->InitDouble("WALL-E Formant", 0.0, -12.0, 12.0, 0.01, "st");
-  GetParam(kThresholdWallE)->InitDouble("WALL-E Gate", -60.0, -60.0, 0.0, 0.1, "dB");
-  GetParam(kBlockMsWallE)->InitInt("WALL-E Block", 130, 20, 1000, "ms");
-  GetParam(kCrossfadeMsWallE)->InitInt("WALL-E Crossfade", 80, 10, 100, "ms");
-  GetParam(kExtraMsWallE)->InitInt("WALL-E Context", 2000, 500, 3000, "ms");
-  GetParam(kF0MethodWallE)->InitEnum("WALL-E F0 Method", 0, {"RMVPE", "FCPE", "PM"});
-  GetParam(kDryWetWallE)->InitDouble("WALL-E Mix", 100.0, 0.0, 100.0, 0.1, "%");
-  GetParam(kOutputGainWallE)->InitDouble("WALL-E Output", 0.0, -18.0, 12.0, 0.1, "dB");
 
   LoadHtmlSettings(true);
   LoadHotkeyMapping();
@@ -437,23 +416,32 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
     graphics->AttachControl(new ITextControl(IRECT(96, 266, 750, 290), "Select RVC root and Python runtime",
                                               IText(12.f, kAmber, "Roboto-Regular", EAlign::Near)), kCtrlStatusDetail);
 
-    // All 44 voice parameters are independent in both native and HTML editors.
+    // Four independent controls per voice; seven common controls exactly once.
     const char* titles[]={"ROO","D","JAMES EARL JONES","WALL-E"};
     const char* labels[]={"PITCH","FORMANT","INDEX","RMS MIX","GATE","BLOCK","CROSSFADE","CONTEXT","F0 METHOD","MIX","OUTPUT"};
     for(int voice=0;voice<kVoiceCount;++voice){
       const float x=18.f+voice*188.f;
       graphics->AttachControl(new ITextControl(IRECT(x,295.f,x+180.f,319.f),titles[voice],IText(12.f,kMuted,"Roboto-Regular",EAlign::Center)));
-      for(int item=0;item<kVoiceParameterCount;++item){
+      for(int item=0;item<kIndividualParameterCount;++item){
         const int id=kVoiceParameterIds[voice][item];
         const float y=320.f+item*42.f;
         const IRECT cell(x,y,x+180.f,y+40.f);
         graphics->AttachControl(new IPanelControl(cell,kPanel));
-        if(item==8){
-          graphics->AttachControl(new ITextControl(IRECT(x+4,y,x+76,y+40.f),"F0 METHOD",IText(10.f,kMuted,"Roboto-Regular",EAlign::Near)));
-          graphics->AttachControl(new IVMenuButtonControl(IRECT(x+78,y+2,x+176,y+38),id,"",style));
-        }else{
-          graphics->AttachControl(new RVCSliderControl(cell.GetPadded(-3.f),id,labels[item],style,true,EDirection::Horizontal));
-        }
+        graphics->AttachControl(new RVCSliderControl(cell.GetPadded(-3.f),id,labels[item],style,true,EDirection::Horizontal));
+      }
+    }
+    graphics->AttachControl(new ITextControl(IRECT(18,496,762,522),"SHARED SETTINGS",IText(12.f,kMuted,"Roboto-Regular",EAlign::Near)));
+    for(int i=0;i<kSharedParameterCount;++i){
+      const int item=i+kIndividualParameterCount;
+      const int id=kSharedParameterIds[i];
+      const float x=18.f+(i%4)*188.f, y=526.f+(i/4)*42.f;
+      const IRECT cell(x,y,x+180.f,y+40.f);
+      graphics->AttachControl(new IPanelControl(cell,kPanel));
+      if(id==kF0Method){
+        graphics->AttachControl(new ITextControl(IRECT(x+4,y,x+76,y+40.f),"F0 METHOD",IText(10.f,kMuted,"Roboto-Regular",EAlign::Near)));
+        graphics->AttachControl(new IVMenuButtonControl(IRECT(x+78,y+2,x+176,y+38),id,"",style));
+      }else{
+        graphics->AttachControl(new RVCSliderControl(cell.GetPadded(-3.f),id,labels[item],style,true,EDirection::Horizontal));
       }
     }
     graphics->AttachControl(new IVToggleControl(IRECT(600,790,750,835),kEngine,"ENGINE",style));
@@ -482,8 +470,7 @@ void RVCRealtime::OnReset()
     if(!valid&&!mBundledRoot.empty()){std::lock_guard<std::mutex> lock(mStateMutex);mValidationMessage.Set(error.c_str());}
   }
   SyncParametersToWorker();
-  const int slot=std::clamp(mConfiguredSlot.load(std::memory_order_acquire)-1,0,kVoiceCount-1);
-  const int latency = CalculateLatencyFrames(GetParam(kVoiceParameterIds[slot][5])->Value());
+  const int latency = CalculateLatencyFrames(GetParam(kBlockMs)->Value());
   mTargetDelayFrames.store(latency, std::memory_order_relaxed);
   SetLatency(latency);
 }
@@ -681,8 +668,8 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
 
   mOutputSource = target;
   mOutputGeneration = outputGeneration;
-  const float mix = static_cast<float>(GetParam(kVoiceParameterIds[target-1][9])->Value() / 100.0);
-  const float gain = static_cast<float>(std::pow(10.0, GetParam(kVoiceParameterIds[target-1][10])->Value() / 20.0));
+  const float mix = static_cast<float>(GetParam(kDryWet)->Value() / 100.0);
+  const float gain = static_cast<float>(std::pow(10.0, GetParam(kOutputGain)->Value() / 20.0));
   for (int frame = 0; frame < nFrames; ++frame) {
     const int read = (readPosition + frame) % maxDelay;
     const float wet = mWetOutput[static_cast<size_t>(frame)] * gain;
@@ -1073,18 +1060,22 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   }
   mWorkerGeneration.store(0, std::memory_order_release);
   mConfigurationDirty.store(true, std::memory_order_release);
-  if(chunk.Size()-startPos==kLegacyParamCount*static_cast<int>(sizeof(double))){
-    ResetAddedVoiceParameters();
-    for(int i=0;i<kLegacyParamCount;++i){
+  const int remaining=chunk.Size()-startPos;
+  if(remaining==kLegacyParamCount*static_cast<int>(sizeof(double)) ||
+     remaining==kPreviousIndependentParamCount*static_cast<int>(sizeof(double))){
+    const int oldCount=remaining/static_cast<int>(sizeof(double));
+    for(int i=0;i<oldCount;++i){
       double value=0.0;
       startPos=chunk.Get(&value,startPos);
       if(startPos<0||!std::isfinite(value))return -1;
-      GetParam(i)->Set(std::clamp(value,GetParam(i)->GetMin(),GetParam(i)->GetMax()));
+      if(i<kLegacyParamCount && i!=kFormant)
+        GetParam(i)->Set(std::clamp(value,GetParam(i)->GetMin(),GetParam(i)->GetMax()));
     }
-  }else{
+    ResetFormantTrialDefaults();
+  }else if(remaining==kNumParams*static_cast<int>(sizeof(double))){
     startPos=UnserializeParams(chunk,startPos);
     if(startPos<0)return startPos;
-  }
+  }else return -1;
   // Upgrade old host state without resetting other parameters.
   if (!mBundledRoot.empty()) {
     if (ParentDirectory(models[2].Get()) != JoinPath(mBundledRoot,"models\\JamesEarlJones")) GetParam(kPitchJamesEarlJones)->Set(-8.0);
@@ -1115,17 +1106,14 @@ void RVCRealtime::ApplyVoiceParameters(int slot)
     if(i==9)value/=100.0;
     mWorker.setParameter(static_cast<rvc::ParameterId>(i+1),static_cast<float>(value));
   }
-  const int latency=CalculateLatencyFrames(GetParam(kVoiceParameterIds[slot][5])->Value());
+  const int latency=CalculateLatencyFrames(GetParam(kBlockMs)->Value());
   if(mTargetDelayFrames.exchange(latency,std::memory_order_acq_rel)!=latency)SetLatency(latency);
 }
 
-void RVCRealtime::ResetAddedVoiceParameters()
+void RVCRealtime::ResetFormantTrialDefaults()
 {
-  // Legacy shared values are NOT copied to the other models. Preserve Roo's
-  // original IDs; start the other voices with neutral independent defaults.
-  const double defaults[]={0.0,-60.0,130.0,80.0,2000.0,0.0,100.0,0.0};
-  for(int slot=1;slot<kVoiceCount;++slot)
-    for(int i=0;i<8;++i)GetParam(kLegacyParamCount+(slot-1)*8+i)->Set(defaults[i]);
+  for(int slot=0;slot<kVoiceCount;++slot)
+    GetParam(kVoiceParameterIds[slot][1])->Set(kFormantTrialDefaults[slot]);
 }
 
 void RVCRealtime::SyncParametersToWorker()
@@ -1322,23 +1310,13 @@ void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
   const bool htmlSaved=ReadSetting(L"HtmlSaved") == "1";
   if (!mBundledRoot.empty()) LoadBundledPaths();
   else if (loadLegacyPaths || htmlSaved) LoadUserConfiguration();
-  // One scoped migration to the explicitly selected listening-test baseline.
-  // Once HTML settings have been saved with the new revision, never reapply it.
-  const bool tuningUpgrade=!mBundledRoot.empty()&&ReadSetting(L"VoiceTuningRevision")!="jej-walle-trial-v1";
-  const auto applyTuning=[&](){
-    if(!tuningUpgrade)return;
-    GetParam(kIndexJamesEarlJones)->Set(0.5);
-    GetParam(kRmsJamesEarlJones)->Set(0.5);
-    GetParam(kFormantJamesEarlJones)->Set(0.0);
-    GetParam(kIndexWallE)->Set(0.3);
-    GetParam(kRmsWallE)->Set(0.5);
-    GetParam(kFormantWallE)->Set(0.0);
-  };
-  if (!htmlSaved) {applyTuning();return;}
-  const bool independent=ReadSetting(L"VoiceParameterRevision")=="independent-v1";
-  if(!independent)ResetAddedVoiceParameters();
+  if (!htmlSaved) return;
+  const bool current=ReadSetting(L"VoiceParameterRevision")=="formant-only-v1";
+  if(!current)ResetFormantTrialDefaults();
   for (int i = 0; i < kNumParams; ++i) {
-    if(!independent && i>=kLegacyParamCount)continue;
+    // Old INI IDs 0..21 remain stable. Former duplicate IDs are ignored.
+    // Never overwrite existing Pitch, INDEX or RMS Mix as part of this migration.
+    if(!current && (i>=kLegacyParamCount || i==kFormant))continue;
     if (i == kCharacter || i == kEngine) continue;
     if (!mBundledRoot.empty() && ReadSetting(L"VoiceModelRevision") != "jej-walle-v1") {
       if (i == kPitchJamesEarlJones) { GetParam(i)->Set(-8.0); continue; }
@@ -1350,7 +1328,6 @@ void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
         value >= GetParam(i)->GetMin() && value <= GetParam(i)->GetMax())
       GetParam(i)->Set(value);
   }
-  applyTuning();
 }
 
 bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
@@ -1410,8 +1387,7 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
   for (int i = 0; i < kNumParams; ++i)
     if (i != kCharacter && i != kEngine) add(L"Param"+std::to_wstring(i),std::to_string(values[i]));
   add(L"HtmlSaved","1");
-  add(L"VoiceParameterRevision","independent-v1");
-  if(!mBundledRoot.empty())add(L"VoiceTuningRevision","jej-walle-trial-v1");
+  add(L"VoiceParameterRevision","formant-only-v1");
   if (!mBundledRoot.empty()) add(L"VoiceModelRevision","jej-walle-v1");
   if (!SaveIniEntries(settingsPath,L"Paths",entries))
     return fail("Cannot save settings.ini; previous settings retained.");

@@ -36,22 +36,25 @@ enum EParams {
   kPitchD, kIndexD, kRmsD,
   kPitchJamesEarlJones, kIndexJamesEarlJones, kRmsJamesEarlJones,
   kPitchWallE, kIndexWallE, kRmsWallE,
-  kFormantD, kThresholdD, kBlockMsD, kCrossfadeMsD, kExtraMsD, kF0MethodD, kDryWetD, kOutputGainD,
-  kFormantJamesEarlJones, kThresholdJamesEarlJones, kBlockMsJamesEarlJones, kCrossfadeMsJamesEarlJones, kExtraMsJamesEarlJones, kF0MethodJamesEarlJones, kDryWetJamesEarlJones, kOutputGainJamesEarlJones,
-  kFormantWallE, kThresholdWallE, kBlockMsWallE, kCrossfadeMsWallE, kExtraMsWallE, kF0MethodWallE, kDryWetWallE, kOutputGainWallE,
+  kFormantD, kFormantJamesEarlJones, kFormantWallE,
   kNumParams
 };
 
 // Existing IDs 0..21 remain stable for old host state and HTML settings.
 static constexpr int kLegacyParamCount=22;
+static constexpr int kPreviousIndependentParamCount=46;
 static constexpr int kVoiceParameterCount=11;
+static constexpr int kIndividualParameterCount=4;
+static constexpr int kSharedParameterCount=7;
 static constexpr int kVoiceParameterIds[4][kVoiceParameterCount]={
   {kPitch, kFormant, kIndexRate, kRmsMix, kThreshold, kBlockMs, kCrossfadeMs, kExtraMs, kF0Method, kDryWet, kOutputGain},
-  {kPitchD, kFormantD, kIndexD, kRmsD, kThresholdD, kBlockMsD, kCrossfadeMsD, kExtraMsD, kF0MethodD, kDryWetD, kOutputGainD},
-  {kPitchJamesEarlJones, kFormantJamesEarlJones, kIndexJamesEarlJones, kRmsJamesEarlJones, kThresholdJamesEarlJones, kBlockMsJamesEarlJones, kCrossfadeMsJamesEarlJones, kExtraMsJamesEarlJones, kF0MethodJamesEarlJones, kDryWetJamesEarlJones, kOutputGainJamesEarlJones},
-  {kPitchWallE, kFormantWallE, kIndexWallE, kRmsWallE, kThresholdWallE, kBlockMsWallE, kCrossfadeMsWallE, kExtraMsWallE, kF0MethodWallE, kDryWetWallE, kOutputGainWallE}
+  {kPitchD, kFormantD, kIndexD, kRmsD, kThreshold, kBlockMs, kCrossfadeMs, kExtraMs, kF0Method, kDryWet, kOutputGain},
+  {kPitchJamesEarlJones, kFormantJamesEarlJones, kIndexJamesEarlJones, kRmsJamesEarlJones, kThreshold, kBlockMs, kCrossfadeMs, kExtraMs, kF0Method, kDryWet, kOutputGain},
+  {kPitchWallE, kFormantWallE, kIndexWallE, kRmsWallE, kThreshold, kBlockMs, kCrossfadeMs, kExtraMs, kF0Method, kDryWet, kOutputGain}
 };
-static_assert(kNumParams==46, "4 voices x 11 settings + engine and selection");
+static_assert(kNumParams==25, "4 voices x 4 settings + 7 shared + engine and selection");
+static constexpr int kSharedParameterIds[kSharedParameterCount]={kThreshold,kBlockMs,kCrossfadeMs,kExtraMs,kF0Method,kDryWet,kOutputGain};
+static constexpr double kFormantTrialDefaults[4]={3.0,1.0,-1.0,0.0};
 
 enum EControlTags {
   kCtrlStatus = 100,
@@ -126,7 +129,7 @@ private:
   bool mHotkeyStartFailed = false;
   void SyncParametersToWorker();
   void SyncVoiceParameters();
-  void ResetAddedVoiceParameters();
+  void ResetFormantTrialDefaults();
   std::atomic<bool> mVoiceParamsDirty{false};
   int CalculateLatencyFrames(double blockMs) const;
   void ResizeBuffers(int blockSize, double sampleRate);

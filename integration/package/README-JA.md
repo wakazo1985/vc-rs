@@ -33,6 +33,6 @@
 
 たぬえさ3用HTML: 操作受付中（HTTP 409）に限り最大10回再試行します。通信不能・認証拒否等はHTML画面にエラーを表示します。Streamlabsのたぬえさブラウザソース（forOBS3.html）が動作していることを確認してください。診断ログにはたぬえさPOSTとOPTIONSのHTTP状態・Origin分類（認証情報なし）を記録します。実機互換性は未確認です。
 
-全4モデルにPitch、Formant、INDEX、RMS Mix、Gate、Block、Crossfade、Context、F0 Method、Mix、Outputの独立した設定（44項目）を追加。旧設定の共通項目は幼児側に維持し、他3モデルの追加項目は既定値から開始します。既存の個別Pitch・Index・RMS Mixは保持します。原音は無加工、エンジン・選択・エコー・キー操作は従来どおり。Block・Crossfade・Contextが異なる場合は公式Workerの構成変更により再起動を伴う場合があります。実機検証前の候補です。
+各モデルの個別設定はPitch・Formant・INDEX・RMS Mixの4項目（合計16項目）。Gate・Block・Crossfade・Context・F0 Method・Mix・Outputは全モデル共通の7項目に戻しました。初期値はGate -60dB、Block 130ms、Crossfade 80ms、Context 2000ms、RMVPE、Mix 100%、Output 0dB。旧版の保存済み共通値（旧Roo側のID）を引き継ぎます。各モデル切替でBlock・Crossfade・Contextが変わらない構成です。既存Pitch・INDEX・RMS Mixの保存値を維持します。原音・エコー・ショートカットは変更しません。
 
-音質比較用の試験設定：James Earl JonesのINDEX 0.5 / RMS Mix 0.5、WALL-EのINDEX 0.3 / RMS Mix 0.5、両モデルのFormant 0。Pitchは指定の-8 / 0を維持。旧版から移行した場合もこの6項目を適用し、HTML設定の保存以降は利用者が調整した値を維持します。幼児・少女の既存個別値は変更しません。試験値であり、実機の音質改善は未確認です。
+Formantの試験初期値：Roo +3、D +1、James Earl Jones -1、WALL-E 0（半音）。旧22/46項目の状態から移行する際もこのFormant初期値を適用します。HTMLで保存した新設定は以後保持します。既存のPitch・INDEX・RMS Mixの初期値と保存値は今回変更しません。旧46項目のホストID 30/38は新23/24へ変更されるため、旧Formantオートメーションは再割当が必要です。旧重複設定は使用しません。音質は実機未検証です。

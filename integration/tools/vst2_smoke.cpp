@@ -512,20 +512,20 @@ int main(int argc, char** argv)
     }
 
     // Exercise each parameter via the host, and verify edits affect only that ID.
-    const int ids[4][11]={{1,2,3,4,5,6,7,8,9,10,11},{13,22,14,15,23,24,25,26,27,28,29},{16,30,17,18,31,32,33,34,35,36,37},{19,38,20,21,39,40,41,42,43,44,45}};
-    bool independentOk=effect->numParams==46 && effect->getParameter && effect->setParameter;
+    const int ids[]={1,2,3,4,13,22,14,15,16,23,17,18,19,24,20,21,5,6,7,8,9,10,11};
+    bool independentOk=effect->numParams==25 && effect->getParameter && effect->setParameter;
     if(independentOk){
-        float before[46]{};
-        for(int i=0;i<46;++i) before[i]=effect->getParameter(effect,i);
-        for(const auto& row:ids)for(int id:row){
+        float before[25]{};
+        for(int i=0;i<25;++i) before[i]=effect->getParameter(effect,i);
+        for(int id:ids){
             const float change=before[id]<0.5f?1.f:0.f;
             effect->setParameter(effect,id,change);
             if(std::abs(effect->getParameter(effect,id)-change)>1e-5f)independentOk=false;
-            for(int other=0;other<46;++other)if(other!=id&&std::abs(effect->getParameter(effect,other)-before[other])>1e-5f)independentOk=false;
+            for(int other=0;other<25;++other)if(other!=id&&std::abs(effect->getParameter(effect,other)-before[other])>1e-5f)independentOk=false;
             effect->setParameter(effect,id,before[id]);
             if(std::abs(effect->getParameter(effect,id)-before[id])>1e-5f)independentOk=false;
         }
-        std::cout << "VOICE_PARAMETER_ISOLATION_" << (independentOk?"PASS":"FAIL") << " 44 host parameters" << std::endl;
+        std::cout << "VOICE_PARAMETER_ISOLATION_" << (independentOk?"PASS":"FAIL") << " 16 individual + 7 shared host parameters" << std::endl;
     }
     const bool selectionOk = independentOk && (!switchTest || testSelection(effect, launchBaseline,strictAudio,ownerTest?pluginMain:nullptr)) &&
         (!htmlTest || (testHtmlSettings(effect,argv[3],argv[4],std::string(argv[2])=="--html-restore") && workerLaunchCount()==launchBaseline));
@@ -536,7 +536,7 @@ int main(int argc, char** argv)
     effect->dispatcher(effect, effClose, 0, 0, nullptr, 0.0f);
     FreeLibrary(module);
 
-    if (!finite || !selectionOk || inputsCount != 2 || outputsCount != 2 || paramsCount != 46 || maxError > 1e-6f) {
+    if (!finite || !selectionOk || inputsCount != 2 || outputsCount != 2 || paramsCount != 25 || maxError > 1e-6f) {
         std::cerr << "Unexpected VST2 behavior: inputs=" << inputsCount
                   << " outputs=" << outputsCount << " params=" << paramsCount
                   << " max_error=" << maxError << '\n';
