@@ -1,0 +1,85 @@
+"""Build one relocatable VST3 bundle; verify every source/output entry."""
+import hashlib,json,pathlib,sys,zipfile
+base,update,manifest,out=map(pathlib.Path,sys.argv[1:])
+root=pathlib.Path.cwd()
+prefix="RVCRealtime.vst3/"
+oldprefix="VST3/RVCRealtime.vst3/"
+resources=prefix+"Contents/Resources/"
+basehash="c72791b05008525b5a755f0827a9ac695cae6d5b978fe418ac3376cb58a9877e"
+def req(ok,msg):
+    if not ok:raise RuntimeError(msg)
+def digest(p):
+    with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+def metadata(b):return dict(sha256=hashlib.sha256(b).hexdigest(),bytes=len(b))
+def inventory(z):
+    d={}
+    folded=set()
+    for i in z.infolist():
+        if i.is_dir():continue
+        n=i.filename;p=pathlib.PurePosixPath(n)
+        req(n.casefold() not in folded and not p.is_absolute() and ".." not in p.parts and "\\" not in n and ":" not in n,"invalid member "+n)
+        folded.add(n.casefold());d[n]=i
+    return d
+def target(n):
+    if n.startswith(oldprefix):return prefix+n[len(oldprefix):]
+    if n.startswith("RVC/"):return resources+n
+    if n in ("README-JA.md","Control.url"):return prefix+n
+    raise RuntimeError("Unknown root entry: "+n)
+req(digest(base)==basehash,"wrong baseline")
+req(digest(update)==pathlib.Path(str(update)+".sha256").read_text(encoding="ascii").split()[0],"wrong compiled bundle")
+report=json.loads(manifest.read_text(encoding="utf-8"))
+req(report["inner_sha256"]==basehash,"wrong report")
+old=report["all_file_manifest"]
+req(len(old)==33928,"wrong baseline inventory")
+changed=["RVCRealtime.cpp","RVCRealtime.h","WorkerClient.cpp","WorkerClient.hpp","http/control_page.hpp"]
+overrides={"RVC/RVCRealtimeVST/src/"+p:root/"integration/src"/p for p in changed}
+overrides["README-JA.md"]=root/"integration/package/README-JA.md"
+expected={}
+out.parent.mkdir(parents=True,exist_ok=True)
+with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
+    bi,ui=inventory(z),inventory(u)
+    req(set(bi)==set(old),"base inventory mismatch")
+    req(set(overrides)<=set(bi),"source overlay missing")
+    replacements={oldprefix+n[len(prefix):]:i for n,i in ui.items() if n.startswith(prefix)}
+    req(len(replacements)==len(ui) and set(replacements)=={n for n in bi if n.startswith(oldprefix)},"bundle inventory changed")
+    binary=oldprefix+"Contents/x86_64-win/RVCRealtime.vst3"
+    worker=oldprefix+"Contents/Resources/worker/rvc_worker.py"
+    req(metadata(u.read(replacements[binary]))!=old[binary] and u.read(replacements[binary])[:2]==b"MZ","new DLL missing")
+    req(metadata(u.read(replacements[worker]))==old[worker],"official worker changed")
+    with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=6,allowZip64=True) as w:
+        for i,(name,info) in enumerate(bi.items(),1):
+            dest=target(name)
+            req(dest not in expected,"destination collision")
+            if name in overrides:
+                data=overrides[name].read_bytes()
+                w.writestr(dest,data);expected[dest]=metadata(data)
+            else:
+                src,entry=(u,replacements[name]) if name in replacements else (z,info)
+                h=hashlib.sha256();size=0
+                with src.open(entry) as f,w.open(dest,"w",force_zip64=entry.file_size>=2**31) as g:
+                    for chunk in iter(lambda:f.read(1024*1024),b""):
+                        h.update(chunk);size+=len(chunk);g.write(chunk)
+                m=dict(sha256=h.hexdigest(),bytes=size)
+                if name not in replacements:req(m==old[name],"original payload changed: "+name)
+                expected[dest]=m
+            if i%5000==0:print("PACKED",i,flush=True)
+        marker=resources+"portable-rvc.marker"
+        data=b"RVCRealtime portable bundle v1\n"
+        w.writestr(marker,data);expected[marker]=metadata(data)
+with zipfile.ZipFile(out) as z:
+    actual=inventory(z)
+    req(set(actual)==set(expected),"final inventory mismatch")
+    req(len(actual)==33929 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
+    required=[prefix+"Control.url",prefix+"README-JA.md",prefix+"Contents/x86_64-win/RVCRealtime.vst3",resources+"worker/rvc_worker.py",resources+"RVC/runtime/python.exe",resources+"RVC/infer/rtrvc.py",resources+"RVC/configs/config.py",marker]
+    for name in ("Roo","D","Russell","Joyca"):
+        for suffix in ("pth","index"):required.append(resources+"RVC/models/"+name+"/model."+suffix)
+    req(set(required)<=set(actual),"required portable content missing")
+    for i,(n,entry) in enumerate(actual.items(),1):
+        with z.open(entry) as f:m=dict(sha256=hashlib.file_digest(f,"sha256").hexdigest(),bytes=entry.file_size)
+        req(m==expected[n],"packed bytes differ: "+n)
+        if i%5000==0:print("VERIFIED",i,flush=True)
+    longest=max(actual,key=len)
+sha=digest(out)
+pathlib.Path(str(out)+".sha256").write_text(sha+"  "+out.name+"\n",encoding="ascii")
+(out.parent/"portable-audit.json").write_text(json.dumps(dict(sha256=sha,files=len(expected),max_relative_path_chars=len(longest),longest_path=longest,manifest=expected),ensure_ascii=False,indent=2),encoding="utf-8")
+print("PORTABLE_PACKAGE_PASS",len(expected),out.stat().st_size,sha,"max_relative_path_chars",len(longest),flush=True)
