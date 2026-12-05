@@ -16,6 +16,8 @@ namespace rvc {
 
 class WorkerClient {
 public:
+    // Resolve the bundled runtime relative to this DLL, not the host process.
+    static std::string bundledRvcRoot();
     WorkerClient();
     ~WorkerClient();
 
