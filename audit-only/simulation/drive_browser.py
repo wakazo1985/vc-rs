@@ -77,6 +77,20 @@ try:
         page.wait_for_function("document.getElementById('settingsdetail').textContent.includes('同梱RVCを自動認識')")
         settings=urllib.parse.parse_qs(fetch("/settings"))
         step("automatic_bundle_paths",settings.get("bundled")==["1"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() and pathlib.Path(settings["index"+str(i)][0]).is_file() for i in range(4)) and initial["engine_enabled"] and page.locator("input[name=root]").get_attribute("readonly") is not None and page.locator("#autofill").is_hidden())
+        # Before any voice selection, verify that startup actually launches
+        # the bundled Python worker while selected/output remain original.
+        def startup_requested():
+            current=urllib.parse.parse_qs(fetch("/settings"))
+            trace=fetch("/diagnostics/recent")
+            return current.get("warmup",[""])[0] in ("loading","ready","error") and "startup_prewarm requested slot=1 output=0" in trace
+        warm=wait(startup_requested,15)
+        step("startup_prewarm_before_first_key",bool(warm) and status()["selected"]==0 and status()["output_slot"]==0)
+        # Hosted runner has no GPU: require the actual Python CUDA failure,
+        # not a fabricated ready state or merely a pending request.
+        error=wait(lambda: urllib.parse.parse_qs(fetch("/settings")).get("warmup")==["error"],70)
+        trace=fetch("/diagnostics/recent")
+        step("startup_worker_launch_no_gpu_original_preserved",bool(error) and status()["selected"]==0 and status()["output_slot"]==0 and "startup_prewarm state=error" in trace)
+        page.wait_for_function("document.getElementById('warmupstate').textContent.includes('準備エラー')",timeout=15000)
         # No initial path entry, autofill or save: test F8/HTML from first startup.
         routes=["original","child","girl","male","robot"]
         for slot in (1,1,2,3,4,0,2,1,0):
