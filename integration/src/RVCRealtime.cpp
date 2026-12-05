@@ -393,8 +393,8 @@ void RVCRealtime::OnReset()
   const int blockSize = std::max(1, GetBlockSize());
   mWorker.setSampleRate(sampleRate);
   ResizeBuffers(blockSize, sampleRate);
-  // Upstream example values for candidate test; not approved final tuning.
-  mHoldEcho = std::make_unique<Sherbert::Delay>(500, 0.6f, static_cast<float>(sampleRate));
+  // Feedback echo: provisional 250ms interval, 45% feedback, 40% total wet.
+  mHoldEcho = std::make_unique<Sherbert::Delay>(250, 0.4f, static_cast<float>(sampleRate), 0.45f);
   mLastEchoState = 0;
   mLastEchoSource = -1;
   mAudibleState.store(0, std::memory_order_release);
