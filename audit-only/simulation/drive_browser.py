@@ -157,9 +157,18 @@ try:
         released=wait(lambda:not status()["echo"],5)
         step("physical_F12_hold_release",bool(held and released),status=status())
         # Persist audio settings using the same UI, without manually editing paths.
+        # Distinct values in every slot; preserve the configured pitch values.
+        test_params={2:1,22:2,30:-1,38:0,5:-55,23:-54,31:-53,39:-52,6:130,24:140,32:150,40:160,7:80,25:70,33:60,41:50,8:2000,26:2100,34:2200,42:2300,9:0,27:1,35:0,43:2,10:100,28:95,36:90,44:85,11:0,29:-1,37:-2,45:-3}
+        for k,v in test_params.items():
+            field=page.locator('[name=p'+str(k)+']')
+            if k in (9,27,35,43):field.select_option(str(v))
+            else:field.fill(str(v))
+        step("44_independent_voice_fields",page.locator("#parameters fieldset").count()==4 and all(page.locator("#voiceParams"+str(i)+" [name^=p]").count()==11 for i in range(4)))
         page.locator("#saveSettings").click()
         page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
         step("save_without_manual_paths",True)
+        actual=urllib.parse.parse_qs(fetch("/settings"))
+        step("independent_voice_values_saved",all(float(actual["p"+str(k)][0])==v for k,v in test_params.items()))
         diag=fetch("/diagnostics/recent")
         (report_dir/"browser-diagnostics.log").write_text(diag,encoding="utf-8")
         step("automatic_diagnostic_history","session_start" in diag and "audio interval_ms=" in diag and "selection slot=" in diag and "worker status=" in diag,rows=len(diag.splitlines()))
@@ -207,6 +216,7 @@ try:
     state=run_host("restart")
     restored=status()
     settings=urllib.parse.parse_qs(fetch("/settings"))
+    step("independent_voice_values_after_restart",all(float(settings["p"+str(k)][0])==v for k,v in test_params.items()))
     step("relocated_original_and_config",restored["selected"]==0 and restored["output_slot"]==0 and restored["engine_enabled"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() for i in range(4)),status=restored)
     close_host(state);state=None
     logs=pathlib.Path(os.environ["TEMP"])/"RVCRealtime/logs"

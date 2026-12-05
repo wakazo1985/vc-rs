@@ -32,3 +32,5 @@
 交換モデル: James Earl Jones 445 epochs / WALL-E 300 epochs（両方RVC v2、32kHz）。配布者: @Th4t-Ai-Guy。個人検証用。配信利用・再配布権は未確認。
 
 たぬえさ3用HTML: 操作受付中（HTTP 409）に限り最大10回再試行します。通信不能・認証拒否等はHTML画面にエラーを表示します。Streamlabsのたぬえさブラウザソース（forOBS3.html）が動作していることを確認してください。診断ログにはたぬえさPOSTとOPTIONSのHTTP状態・Origin分類（認証情報なし）を記録します。実機互換性は未確認です。
+
+全4モデルにPitch、Formant、INDEX、RMS Mix、Gate、Block、Crossfade、Context、F0 Method、Mix、Outputの独立した設定（44項目）を追加。旧設定の共通項目は幼児側に維持し、他3モデルの追加項目は既定値から開始します。既存の個別Pitch・Index・RMS Mixは保持します。原音は無加工、エンジン・選択・エコー・キー操作は従来どおり。Block・Crossfade・Contextが異なる場合は公式Workerの構成変更により再起動を伴う場合があります。実機検証前の候補です。
