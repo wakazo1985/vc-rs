@@ -9,11 +9,13 @@ import subprocess
 import sys
 import time
 import urllib.request
+import urllib.parse
 from playwright.sync_api import sync_playwright
 host, package, report_dir = map(lambda s:pathlib.Path(s).resolve(),sys.argv[1:])
 report_dir.mkdir(parents=True,exist_ok=True)
-binary=package/"VST3/RVCRealtime.vst3/Contents/x86_64-win/RVCRealtime.vst3"
-root=package/"RVC"
+bundle=package/"RVCRealtime.vst3"
+binary=bundle/"Contents/x86_64-win/RVCRealtime.vst3"
+root=bundle/"Contents/Resources/RVC"
 origin="http://127.0.0.1:18765"
 report={"binary":str(binary),"host":"SDK VST3 mock host, not Wave Link","audio":"asymmetric synthetic 48 kHz stereo input; 512 frames paced at nominal 10.67 ms","gpu":"not available on standard hosted runner","steps":[]}
 def step(name, passed, **detail):
@@ -71,15 +73,10 @@ try:
         page=browser.new_page()
         page.on("pageerror",lambda err:print("BROWSER_JS_ERROR",ascii(str(err)),flush=True))
         page.goto(origin+"/control.html")
-        page.locator("#autofill").wait_for()
-        page.wait_for_function("!document.getElementById('autofill').disabled")
-        page.locator("input[name=root]").fill(str(root))
-        page.locator("#autofill").click()
-        py=page.locator("input[name=python]").input_value()
-        step("browser_autofill",pathlib.Path(py)==root/"runtime/python.exe",python=py)
-        page.locator("#saveSettings").click()
-        page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
-        step("browser_setup",True)
+        page.wait_for_function("document.getElementById('settingsdetail').textContent.includes('同梱RVCを自動認識')")
+        settings=urllib.parse.parse_qs(fetch("/settings"))
+        step("automatic_bundle_paths",settings.get("bundled")==["1"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() and pathlib.Path(settings["index"+str(i)][0]).is_file() for i in range(4)) and initial["engine_enabled"] and page.locator("input[name=root]").get_attribute("readonly") is not None and page.locator("#autofill").is_hidden())
+        # No initial path entry, autofill or save: test F8/HTML from first startup.
         routes=["original","child","girl","male","robot"]
         for slot in (1,1,2,3,4,0,2,1,0):
             voice=browser.new_page()
@@ -114,15 +111,29 @@ try:
         finally:key(12,True)
         released=wait(lambda:not status()["echo"],5)
         step("physical_F12_hold_release",bool(held and released),status=status())
+        # Persist audio settings using the same UI, without manually editing paths.
+        page.locator("#saveSettings").click()
+        page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
+        step("save_without_manual_paths",True)
         diag=fetch("/diagnostics/recent")
         (report_dir/"browser-diagnostics.log").write_text(diag,encoding="utf-8")
         step("automatic_diagnostic_history","session_start" in diag and "audio interval_ms=" in diag and "selection slot=" in diag and "worker status=" in diag,rows=len(diag.splitlines()))
         browser.close()
     close_host(state);state=None
+    # Relocate the same bundle. The persisted absolute paths still point to the
+    # old location; the next startup must ignore those paths.
+    moved=pathlib.Path(os.environ["TEMP"])/"RVC Portable Relocation Test"
+    moved.mkdir(exist_ok=True)
+    new_bundle=moved/bundle.name
+    if new_bundle.exists():raise RuntimeError("unexpected existing relocation directory")
+    shutil.move(str(bundle),str(new_bundle))
+    bundle=new_bundle
+    binary=bundle/"Contents/x86_64-win/RVCRealtime.vst3"
+    root=bundle/"Contents/Resources/RVC"
     state=run_host("restart")
     restored=status()
-    settings=fetch("/settings")
-    step("restart_original_and_config",restored["selected"]==0 and restored["output_slot"]==0 and "python.exe" in settings and "model.pth" in settings,status=restored)
+    settings=urllib.parse.parse_qs(fetch("/settings"))
+    step("relocated_original_and_config",restored["selected"]==0 and restored["output_slot"]==0 and restored["engine_enabled"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() for i in range(4)),status=restored)
     close_host(state);state=None
     logs=pathlib.Path(os.environ["TEMP"])/"RVCRealtime/logs"
     if logs.exists():
