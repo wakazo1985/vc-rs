@@ -32,7 +32,7 @@ report=json.loads(manifest.read_text(encoding="utf-8"))
 req(report["inner_sha256"]==basehash,"wrong report")
 old=report["all_file_manifest"]
 req(len(old)==33928,"wrong baseline inventory")
-changed=["RVCRealtime.cpp","RVCRealtime.h","WorkerClient.cpp","WorkerClient.hpp","http/control_page.hpp"]
+changed=["RVCRealtime.cpp","RVCRealtime.h","WorkerClient.cpp","WorkerClient.hpp","http/control_page.hpp","http/LocalControl.hpp"]
 overrides={"RVC/RVCRealtimeVST/src/"+p:root/"integration/src"/p for p in changed}
 overrides["README-JA.md"]=root/"integration/package/README-JA.md"
 expected={}
