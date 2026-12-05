@@ -300,7 +300,14 @@ public:
       return httplib::Server::HandlerResponse::Unhandled;
     });
     server.set_logger([this](const httplib::Request& req,const httplib::Response& res){
-      if(req.method=="POST")diagnostics.Record("http "+req.method+" "+req.path.substr(0,128)+" status="+std::to_string(res.status));
+      if(req.method=="POST" || (req.method=="OPTIONS" && req.path=="/tanuesa/select")){
+        std::string line="http "+req.method+" "+req.path.substr(0,128)+" status="+std::to_string(res.status);
+        if(req.path=="/tanuesa/select"){
+          const auto origin=req.get_header_value("Origin");
+          line+=" origin="+std::string(origin.empty()?"absent":(origin=="null"?"opaque":(TanuOrigin(origin)?"loopback":"other")));
+        }
+        diagnostics.Record(line);
+      }
     });
     server.Get("/diagnostics/state",[this](const auto&,auto& res){res.set_content(diagnostics.State(),"application/json");});
     server.Get("/diagnostics/recent",[this](const auto&,auto& res){res.set_content(diagnostics.Recent(),"text/plain; charset=utf-8");});

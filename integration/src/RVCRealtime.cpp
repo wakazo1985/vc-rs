@@ -174,16 +174,33 @@ std::string PrepareTanuesaHtml(std::string& directory,std::string& error)
   const slot=)HTML")+std::to_string(i)+R"HTML(;
   const token=")HTML"+token+R"HTML(";
   try{
-    const r=await fetch("http://127.0.0.1:18765/tanuesa/select",{
-      method:"POST",mode:"cors",credentials:"omit",cache:"no-store",keepalive:true,
-      body:new URLSearchParams({slot:String(slot),token})
+    // Retry only explicit busy responses: never duplicate an accepted request.
+    const body="slot="+encodeURIComponent(String(slot))+"&token="+encodeURIComponent(token);
+    const send=()=>new Promise((resolve,reject)=>{
+      const xhr=new XMLHttpRequest();
+      xhr.open("POST","http://127.0.0.1:18765/tanuesa/select",true);
+      xhr.timeout=2500;
+      xhr.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
+      xhr.onload=()=>resolve(xhr.status);
+      xhr.onerror=()=>reject(Error("接続不可・ブラウザ通信制限"));
+      xhr.ontimeout=()=>reject(Error("接続タイムアウト"));
+      xhr.send(body);
     });
-    if(r.status!==202)throw Error("HTTP "+r.status);
+    let status=0;
+    for(let attempt=0;attempt<10;++attempt){
+      status=await send();
+      if(status!==409)break;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    if(status!==202)throw Error("HTTP "+status);
     document.documentElement.dataset.result="accepted";
     console.info("RVCRealtime: selection accepted");
   }catch(e){
     document.documentElement.dataset.result="error";
-    console.error("RVCRealtime: selection not confirmed",e.message);
+    const message="RVC切替失敗: "+e.message;
+    document.body.textContent=message;
+    document.body.style.cssText="margin:0;color:white;background:#8b1c1c;font:16px sans-serif";
+    console.error(message);
   }
 })();
 </script></body></html>)HTML";

@@ -123,6 +123,23 @@ try:
             selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
             step("tanuesa_file_"+names[slot],result=="accepted" and bool(selected),result=result,selected=status()["selected"])
             tanu.close()
+        # Test an embedded HTML operation, in addition to direct file navigation.
+        # Never log the local capability or include it in the report.
+        wrapper=tanu_dir/"audit_embed.html"
+        try:
+            wrapper.write_text('<!doctype html><iframe sandbox="allow-scripts allow-same-origin" src="male.html"></iframe>',encoding="utf-8")
+            frame_page=browser.new_page()
+            frame_page.goto(wrapper.as_uri())
+            frame=frame_page.frame_locator("iframe").locator("html")
+            frame_page.wait_for_function("document.querySelector('iframe') !== null")
+            frame.wait_for(timeout=15000)
+            frame_page.frame_locator("iframe").locator("html[data-result]").wait_for(state="attached",timeout=15000)
+            result=frame.get_attribute("data-result")
+            selected=wait(lambda:status()["selected"]==3 and not status()["pending"],15)
+            step("tanuesa_embedded_html",result=="accepted" and bool(selected),result=result,selected=status()["selected"])
+            frame_page.close()
+        finally:
+            wrapper.unlink(missing_ok=True)
         # Real OS key injection may be blocked on a noninteractive hosted runner.
         for number,slot in ((8,1),(9,2),(10,3),(11,4),(8,1)):
             press(number)
