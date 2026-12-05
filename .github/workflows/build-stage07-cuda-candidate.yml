@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - build/portable-tanuesa-html-20261205
+      - build/portable-jej-walle-20261205
 permissions:
   contents: read
   actions: read
@@ -31,6 +32,10 @@ jobs:
           assert "mDryDelay.size() / 2" not in cpp
           assert cpp.count("outputs[channel][frame] = mono;")==2
           assert "outputs[ch][i] = mono;" in cpp
+          assert 'InitInt("James Earl Jones Pitch", -8,' in cpp
+          assert 'InitInt("WALL-E Pitch", 0,' in cpp
+          assert "jej-walle-v1" in cpp
+          assert "Russell" not in cpp+hdr and "Joyca" not in cpp+hdr
           print("CLEANUP_STATIC_CONTRACT_PASS")
           PY
 
