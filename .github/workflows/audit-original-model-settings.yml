@@ -1,0 +1,11 @@
+name: Original model settings audit
+on:
+  push:
+    branches: [audit/original-model-settings-20261206]
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 audit-only/inspect_original_model_settings.py
