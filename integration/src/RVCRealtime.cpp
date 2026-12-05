@@ -333,11 +333,11 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kIndexD)->InitDouble("D Index", 1.0, 0.0, 1.0, 0.001);
   GetParam(kRmsD)->InitDouble("D RMS Mix", 0.25, 0.0, 1.0, 0.001);
   GetParam(kPitchJamesEarlJones)->InitInt("James Earl Jones Pitch", -8, -24, 24, "st");
-  GetParam(kIndexJamesEarlJones)->InitDouble("James Earl Jones Index", 0.0, 0.0, 1.0, 0.001);
-  GetParam(kRmsJamesEarlJones)->InitDouble("James Earl Jones RMS Mix", 1.0, 0.0, 1.0, 0.001);
+  GetParam(kIndexJamesEarlJones)->InitDouble("James Earl Jones Index", 0.5, 0.0, 1.0, 0.001);
+  GetParam(kRmsJamesEarlJones)->InitDouble("James Earl Jones RMS Mix", 0.5, 0.0, 1.0, 0.001);
   GetParam(kPitchWallE)->InitInt("WALL-E Pitch", 0, -24, 24, "st");
-  GetParam(kIndexWallE)->InitDouble("WALL-E Index", 0.0, 0.0, 1.0, 0.001);
-  GetParam(kRmsWallE)->InitDouble("WALL-E RMS Mix", 1.0, 0.0, 1.0, 0.001);
+  GetParam(kIndexWallE)->InitDouble("WALL-E Index", 0.3, 0.0, 1.0, 0.001);
+  GetParam(kRmsWallE)->InitDouble("WALL-E RMS Mix", 0.5, 0.0, 1.0, 0.001);
   GetParam(kFormantD)->InitDouble("D Formant", 0.0, -12.0, 12.0, 0.01, "st");
   GetParam(kThresholdD)->InitDouble("D Gate", -60.0, -60.0, 0.0, 0.1, "dB");
   GetParam(kBlockMsD)->InitInt("D Block", 130, 20, 1000, "ms");
@@ -1322,7 +1322,19 @@ void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
   const bool htmlSaved=ReadSetting(L"HtmlSaved") == "1";
   if (!mBundledRoot.empty()) LoadBundledPaths();
   else if (loadLegacyPaths || htmlSaved) LoadUserConfiguration();
-  if (!htmlSaved) return;
+  // One scoped migration to the explicitly selected listening-test baseline.
+  // Once HTML settings have been saved with the new revision, never reapply it.
+  const bool tuningUpgrade=!mBundledRoot.empty()&&ReadSetting(L"VoiceTuningRevision")!="jej-walle-trial-v1";
+  const auto applyTuning=[&](){
+    if(!tuningUpgrade)return;
+    GetParam(kIndexJamesEarlJones)->Set(0.5);
+    GetParam(kRmsJamesEarlJones)->Set(0.5);
+    GetParam(kFormantJamesEarlJones)->Set(0.0);
+    GetParam(kIndexWallE)->Set(0.3);
+    GetParam(kRmsWallE)->Set(0.5);
+    GetParam(kFormantWallE)->Set(0.0);
+  };
+  if (!htmlSaved) {applyTuning();return;}
   const bool independent=ReadSetting(L"VoiceParameterRevision")=="independent-v1";
   if(!independent)ResetAddedVoiceParameters();
   for (int i = 0; i < kNumParams; ++i) {
@@ -1338,6 +1350,7 @@ void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
         value >= GetParam(i)->GetMin() && value <= GetParam(i)->GetMax())
       GetParam(i)->Set(value);
   }
+  applyTuning();
 }
 
 bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
@@ -1398,6 +1411,7 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
     if (i != kCharacter && i != kEngine) add(L"Param"+std::to_wstring(i),std::to_string(values[i]));
   add(L"HtmlSaved","1");
   add(L"VoiceParameterRevision","independent-v1");
+  if(!mBundledRoot.empty())add(L"VoiceTuningRevision","jej-walle-trial-v1");
   if (!mBundledRoot.empty()) add(L"VoiceModelRevision","jej-walle-v1");
   if (!SaveIniEntries(settingsPath,L"Paths",entries))
     return fail("Cannot save settings.ini; previous settings retained.");

@@ -76,6 +76,7 @@ try:
         page.goto(origin+"/control.html")
         page.wait_for_function("document.getElementById('settingsdetail').textContent.includes('同梱RVCを自動認識')")
         settings=urllib.parse.parse_qs(fetch("/settings"))
+        step("voice_tuning_baseline",all(abs(float(settings["p"+str(k)][0])-v)<1e-6 for k,v in {16:-8,17:0.5,18:0.5,19:0,20:0.3,21:0.5,30:0,38:0}.items()))
         step("automatic_bundle_paths",settings.get("bundled")==["1"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() and pathlib.Path(settings["index"+str(i)][0]).is_file() for i in range(4)) and initial["engine_enabled"] and page.locator("input[name=root]").get_attribute("readonly") is not None and page.locator("#autofill").is_hidden())
         # Before any voice selection, verify that startup actually launches
         # the bundled Python worker while selected/output remain original.
@@ -158,7 +159,7 @@ try:
         step("physical_F12_hold_release",bool(held and released),status=status())
         # Persist audio settings using the same UI, without manually editing paths.
         # Distinct values in every slot; preserve the configured pitch values.
-        test_params={2:1,22:2,30:-1,38:0,5:-55,23:-54,31:-53,39:-52,6:130,24:140,32:150,40:160,7:80,25:70,33:60,41:50,8:2000,26:2100,34:2200,42:2300,9:0,27:1,35:0,43:2,10:100,28:95,36:90,44:85,11:0,29:-1,37:-2,45:-3}
+        test_params={17:0.65,18:0.75,20:0.4,21:0.6,2:1,22:2,30:-1,38:0,5:-55,23:-54,31:-53,39:-52,6:130,24:140,32:150,40:160,7:80,25:70,33:60,41:50,8:2000,26:2100,34:2200,42:2300,9:0,27:1,35:0,43:2,10:100,28:95,36:90,44:85,11:0,29:-1,37:-2,45:-3}
         for k,v in test_params.items():
             field=page.locator('[name=p'+str(k)+']')
             if k in (9,27,35,43):field.select_option(str(v))

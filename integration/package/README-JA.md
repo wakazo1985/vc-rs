@@ -34,3 +34,5 @@
 たぬえさ3用HTML: 操作受付中（HTTP 409）に限り最大10回再試行します。通信不能・認証拒否等はHTML画面にエラーを表示します。Streamlabsのたぬえさブラウザソース（forOBS3.html）が動作していることを確認してください。診断ログにはたぬえさPOSTとOPTIONSのHTTP状態・Origin分類（認証情報なし）を記録します。実機互換性は未確認です。
 
 全4モデルにPitch、Formant、INDEX、RMS Mix、Gate、Block、Crossfade、Context、F0 Method、Mix、Outputの独立した設定（44項目）を追加。旧設定の共通項目は幼児側に維持し、他3モデルの追加項目は既定値から開始します。既存の個別Pitch・Index・RMS Mixは保持します。原音は無加工、エンジン・選択・エコー・キー操作は従来どおり。Block・Crossfade・Contextが異なる場合は公式Workerの構成変更により再起動を伴う場合があります。実機検証前の候補です。
+
+音質比較用の試験設定：James Earl JonesのINDEX 0.5 / RMS Mix 0.5、WALL-EのINDEX 0.3 / RMS Mix 0.5、両モデルのFormant 0。Pitchは指定の-8 / 0を維持。旧版から移行した場合もこの6項目を適用し、HTML設定の保存以降は利用者が調整した値を維持します。幼児・少女の既存個別値は変更しません。試験値であり、実機の音質改善は未確認です。

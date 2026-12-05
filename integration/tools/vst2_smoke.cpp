@@ -208,7 +208,7 @@ bool testSelection(AEffect* effect, std::size_t startCount,bool strictAudio=fals
     }
     // Verify independent normalized parameters (pitch -24..24, index/RMS 0..1).
     const int ids[] = {1,3,4,13,14,15,16,17,18,19,20,21};
-    const float expected[] = {36.f/48.f,0.f,0.5f,39.f/48.f,1.f,0.25f,16.f/48.f,0.f,1.f,24.f/48.f,0.f,1.f};
+    const float expected[] = {36.f/48.f,0.f,0.5f,39.f/48.f,1.f,0.25f,16.f/48.f,0.5f,0.5f,24.f/48.f,0.3f,0.5f};
     for (int i = 0; i < 12; ++i) {
         const float actual = effect->getParameter(effect, ids[i]);
         std::cout << "PARAM id=" << ids[i] << " actual=" << actual << " expected=" << expected[i] << std::endl;
