@@ -7,7 +7,7 @@
 // ======================================================================= //
 // Delay
 //
-// A simple single-tap digital delay line. The input signal is stored in a
+// A single-tap delay line with optional attenuated feedback. The input signal is stored in a
 // circular buffer and read back after a configurable delay time, producing
 // a single echo. The wet/dry mix controls the balance between the delayed
 // (wet) and original (dry) signal in the output.
@@ -46,7 +46,7 @@ namespace Sherbert
         //                       Must be > 0.
         // ------------------------------------------------------------------
  
-        Delay(int delayInMilliseconds, float wetMix, float sampleRate);
+        Delay(int delayInMilliseconds, float wetMix, float sampleRate, float feedback = 0.0f);
  
         // ------------------------------------------------------------------
         // ProcessSample
@@ -86,6 +86,7 @@ namespace Sherbert
         size_t delayInSamples;
         float wetMix;
         float sampleRate;
+        float feedback;
  
         std::vector<float> delayBuffer;
         size_t             writeIndex = 0;
