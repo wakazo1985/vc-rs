@@ -1,0 +1,51 @@
+name: Re-publish verified full package in standard ZIP format
+on:
+  push:
+    branches: [distribution/standard-zip-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  mirror:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: 16004073742
+          run-id: 47687576066
+          github-token: ${{ github.token }}
+          path: original
+          skip-decompress: true
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: 16004327630
+          run-id: 47687576066
+          github-token: ${{ github.token }}
+          path: audit
+      - name: Verify original and extract full package
+        run: python audit-only/verify_standard_mirror.py extract
+      - name: Publish standard complete ZIP with no nested ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: RVCRealtime-Portable-Full-Standard
+          path: stage/
+          compression-level: 6
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Free staging space before round-trip check
+        run: python audit-only/verify_standard_mirror.py cleanup
+      - uses: actions/download-artifact@v8
+        with:
+          name: RVCRealtime-Portable-Full-Standard
+          path: roundtrip
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Verify every byte in the newly published standard ZIP
+        run: python audit-only/verify_standard_mirror.py verify
