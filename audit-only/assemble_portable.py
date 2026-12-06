@@ -66,6 +66,12 @@ changed=["RVCRealtime.cpp","RVCRealtime.h","WorkerClient.cpp","WorkerClient.hpp"
 overrides={"RVC/RVCRealtimeVST/src/"+p:root/"integration/src"/p for p in changed}
 overrides["README-JA.md"]=root/"integration/package/README-JA.md"
 overrides["RVC/RVCRealtimeVST/tools/vst2_smoke.cpp"]=root/"integration/tools/vst2_smoke.cpp"
+# Synchronize the source copy when present in the verified baseline inventory.
+worker_source=root/"integration/worker/rvc_worker.py"
+worker_expected=metadata(worker_source.read_bytes())
+source_worker_entry="RVC/RVCRealtimeVST/worker/rvc_worker.py"
+if source_worker_entry in old:
+    overrides[source_worker_entry]=worker_source
 expected={}
 with tempfile.TemporaryDirectory() as d: model_replacements=get_models(pathlib.Path(d))
 out.parent.mkdir(parents=True,exist_ok=True)
@@ -87,7 +93,9 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
     binary=oldprefix+"Contents/x86_64-win/RVCRealtime.vst3"
     worker=oldprefix+"Contents/Resources/worker/rvc_worker.py"
     req(metadata(u.read(replacements[binary]))!=old[binary] and u.read(replacements[binary])[:2]==b"MZ","new DLL missing")
-    req(metadata(u.read(replacements[worker]))==old[worker],"official worker changed")
+    # The worker is an intentional candidate overlay, not immutable upstream inference.
+    req(metadata(u.read(replacements[worker]))==worker_expected,"compiled worker differs from candidate source")
+    print("CANDIDATE_WORKER_VERIFIED",worker_expected,flush=True)
     with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=6,allowZip64=True) as w:
         for i,(name,info) in enumerate(bi.items(),1):
             dest=mapped[name]
@@ -126,6 +134,9 @@ with zipfile.ZipFile(out) as z:
         for suffix in ("pth","index"):required.append(resources+"RVC/models/"+name+"/model."+suffix)
     required.extend(prefix+name+".html" for name in ("original","child","girl","male","robot"))
     req(set(required)<=set(actual),"required portable content missing")
+    req(expected[resources+"worker/rvc_worker.py"]==worker_expected,"packaged worker differs from candidate source")
+    if source_worker_entry in old:
+        req(expected[target(source_worker_entry)]==worker_expected,"packaged source worker differs from candidate source")
     req(all(target(n) in actual for n in old if n.startswith("Licenses/")),"license files lost")
     for i,(n,entry) in enumerate(actual.items(),1):
         with z.open(entry) as f:m=dict(sha256=hashlib.file_digest(f,"sha256").hexdigest(),bytes=entry.file_size)
