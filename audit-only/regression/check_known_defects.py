@@ -33,24 +33,35 @@ def stale():
     same=compile_run("#include <iostream>\nint main(){int audible=1,selected=1; bool configured=true,currentGeneration=true; unsigned long generation=5,audibleGeneration=5; int output="+expression+" ? -1 : audible;std::cout<<output;}")
     return got=="-1" and same=="1",dict(published=int(got),current_published=int(same),expected="not slot 1 until new-generation audio",old_generation=3,requested_generation=5)
 def browser():
-    script=http.split("const state=document.getElementById('state');",1)[1].split("\n</script></html>",1)[0]
-    script="const state=document.getElementById('state');"+script.replace("selectVoice();","await selectVoice();")
-    harness=r"""
-(async()=>{
-const mockState={textContent:''};const document={getElementById:()=>mockState};const slot=1;
-let polls=0,elapsed=0;const setTimeout=(fn,ms)=>{elapsed+=ms;fn();};
-const Date={now:()=>elapsed};
-const performance={now:()=>elapsed};
-const fetch=async path=>path==='/select'?{status:202,headers:{get:()=>'1'}}:
-{ok:true,json:async()=>{if(++polls>2000)throw Error('PROBE_LIMIT');return {command_id:'1',completed_id:'1',completed_result:'selected',selected:1,engine_enabled:true,terminal_error:false,worker_error:false,audio_callback_id:'0',output_slot:0,switching:true};}};
+    # Execute each bundled operation's actual script. The old standalone
+    # browser pages were removed; a trigger must report acceptance, not audio
+    # completion, and must terminate on stalled transport or rejected commands.
+    result=[]
+    for slot,name in enumerate(("original","child","girl","male","robot")):
+        html=(root/"integration/package/html"/(name+".html")).read_text(encoding="utf-8")
+        script=capture(r"<script>(.*?)</script>",html)
+        harness=r"""
+const scenario=process.argv[1];
+let now=0,nextId=0,queue=[],cancelled=new Set(),sent=[],opened=0;
+const window={},location={search:scenario==="missing"?"":"?token="+"a".repeat(64)};
+const document={documentElement:{dataset:{}},body:{textContent:"",style:{}}};
+function setTimeout(fn,ms){const id=++nextId;queue.push({id,at:now+ms,fn});return id;}
+function clearTimeout(id){cancelled.add(id);}
+class WebSocket{
+ constructor(url){if(url!=="ws://127.0.0.1:18765/tanuesa/ws")throw Error("unexpected URL");opened++;setTimeout(()=>this.onopen(),0);}
+ send(msg){sent.push(msg);if(scenario==="stall")return;const data=scenario==="deny"?"403":scenario==="busy"?"409":scenario==="retry"&&sent.length===1?"409":"202";setTimeout(()=>this.onmessage({data}),0);}
+ close(){setTimeout(()=>this.onclose&&this.onclose(),0);}
+}
 """ + script + r"""
-console.log(JSON.stringify({polls,elapsed,state:state.textContent}));
-})().catch(e=>{console.error(e);process.exit(2)});
+window.onload();
+for(let i=0;queue.length&&i<100;i++){queue.sort((a,b)=>a.at-b.at||a.id-b.id);const t=queue.shift();if(cancelled.has(t.id))continue;now=t.at;t.fn();}
+console.log(JSON.stringify({state:document.documentElement.dataset.result,sent:sent.length,opened,elapsed:now,valid:sent.every(x=>x===process.argv[2]+":"+"a".repeat(64))}));
 """
-    result=json.loads(subprocess.check_output(["node","-e",harness],text=True,timeout=10))
-    active_harness=harness.replace("audio_callback_id:\'0\',output_slot:0,switching:true","audio_callback_id:String(polls),output_slot:polls===700?1:0,switching:polls!==700")
-    active=json.loads(subprocess.check_output(["node","-e",active_harness],text=True,timeout=10))
-    return "音声処理の停止" in result["state"] and result["polls"]<=32 and active["state"]=="切替完了" and active["polls"]==700,dict(stalled=result,active_long_load=active)
+        for scenario,expected,count in (("success","accepted",1),("retry","accepted",2),("busy","error",10),("stall","error",1),("deny","error",1),("missing","error",0)):
+            got=json.loads(subprocess.check_output(["node","-e",harness,scenario,str(slot)],text=True,timeout=10))
+            ok=got["state"]==expected and got["sent"]==count and got["opened"]==count and got["valid"] and (scenario!="stall" or got["elapsed"]==2500)
+            result.append(dict(file=name,scenario=scenario,pass_=ok,**got))
+    return all(x["pass_"] for x in result),dict(cases=len(result),failures=[x for x in result if not x["pass_"]])
 def peak():
     body=capture(r"float inputPeak=0;(.*?)auto finishDiagnostics",cpp)
     # Compile the actual production peak-calculation loop with asymmetric input.
