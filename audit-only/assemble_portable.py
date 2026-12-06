@@ -54,7 +54,9 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
     req(set(overrides)<=set(bi),"source overlay missing")
     # Validate the complete destination map before compressing gigabytes.
     mapped={name:target(name) for name in bi if not retired(name)}
-    req(len({n.casefold() for n in mapped.values()})==len(bi),"destination collision")
+    req(set(mapped)==set(bi)-removed,"destination map input mismatch")
+    req(len({n.casefold() for n in mapped.values()})==len(mapped),"destination collision")
+    req(len(mapped)==len(bi)-len(removed),"destination map count mismatch")
     roots=sorted({n.split("/")[0] for n in bi})
     print("SOURCE_ROOTS",roots,"MAPPED",len(mapped),flush=True)
     req(any(n.startswith("Licenses/") for n in bi),"license inventory missing")
@@ -101,7 +103,8 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
 with zipfile.ZipFile(out) as z:
     actual=inventory(z)
     req(set(actual)==set(expected),"final inventory mismatch")
-    req(len(actual)==33936 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
+    req(len(actual)==len(old)-len(removed)+5+len(native_files)+1==33936 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
+    req(not any(n.startswith(resources+"RVC/models/"+name+"/") for n in actual for name in ("Russell","Joyca","JamesEarlJones","WallE")),"retired model payload retained")
     required=[prefix+"Control.url",prefix+"README-JA.md",prefix+"Contents/x86_64-win/RVCRealtime.vst3",resources+"worker/rvc_worker.py",resources+"RVC/runtime/python.exe",resources+"RVC/infer/rtrvc.py",resources+"RVC/configs/config.py",marker]
     for name in ("Roo","D"):
         for suffix in ("pth","index"):required.append(resources+"RVC/models/"+name+"/model."+suffix)
