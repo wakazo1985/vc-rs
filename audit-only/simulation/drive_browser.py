@@ -1,5 +1,7 @@
 """Drive the installed VST3 through its real browser UI, with paced synthetic audio."""
 import ctypes
+import http.server
+import threading
 import json
 import os
 import pathlib
@@ -124,25 +126,72 @@ try:
             selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
             step("tanuesa_embedded_"+names[slot],result=="accepted" and bool(selected),result=result,selected=status()["selected"])
             frame_page.close()
-        # Tanuesa forOBS3.html URL case assigns obj.src=url, then appends
-        # the iframe. Use an opaque file parent and also a different HTTP
-        # origin. These are browser reproductions, not the Windows Tanu app.
+        # User-supplied Tanuesa ZIP: forOBS3.html lines 1232-1276.
+        # Non-YouTube URL branch assigns src and appends a hidden iframe.
+        # Use an actual loopback HTTP parent, not Playwright route.fulfill:
+        # mocked responses do not establish the real network address space.
+        # Never grant extra permissions or disable browser security.
         url_list=[page.locator("#tanuUrl"+str(i)).input_value() for i in range(5)]
         step("control_lists_operation_urls",all(u==origin+"/tanuesa/"+n+".html#"+args for u,n in zip(url_list,names)))
-        for parent in ("file","cross-origin"):
-            frame_page=browser.new_page()
-            if parent=="file":
-                frame_page.goto(wrapper.as_uri())
-            else:
-                frame_page.route("http://127.0.0.1:18766/tanu-preview",lambda route:route.fulfill(status=200,content_type="text/html",body="<div id='viewer'></div>"))
-                frame_page.goto("http://127.0.0.1:18766/tanu-preview")
-            for slot in (1,2,3,4,0):
-                frame_page.evaluate("""url=>{const viewer=document.getElementById("viewer");viewer.replaceChildren();const obj=document.createElement("iframe");obj.setAttribute("frameborder","0");obj.src=url;obj.style.position="absolute";obj.style.visibility="hidden";viewer.appendChild(obj)}""",url_list[slot])
-                frame=frame_page.frame_locator("iframe").locator("html[data-result]")
-                frame.wait_for(state="attached",timeout=15000)
-                selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
-                step("tanuesa_url_"+parent+"_"+names[slot],frame.get_attribute("data-result")=="accepted" and bool(selected))
-            frame_page.close()
+        class PreviewHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body=b"<!doctype html><html><body><div id='viewer'></div></body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type","text/html; charset=utf-8")
+                self.send_header("Content-Length",str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self,*args):
+                pass
+        preview=http.server.ThreadingHTTPServer(("127.0.0.1",0),PreviewHandler)
+        thread=threading.Thread(target=preview.serve_forever,daemon=True)
+        thread.start()
+        try:
+            for parent,parent_url in (("file",wrapper.as_uri()),("cross-origin","http://127.0.0.1:"+str(preview.server_port)+"/tanu-preview")):
+                frame_page=browser.new_page()
+                events=[]
+                def safe_url(url):
+                    return url.split("#",1)[0].split("?",1)[0]
+                def on_response(response):
+                    if "/tanuesa/" in response.url:
+                        events.append({"url":safe_url(response.url),"status":response.status,
+                                       "x_frame_options":response.headers.get("x-frame-options","")})
+                frame_page.on("response",on_response)
+                frame_page.on("requestfailed",lambda req:events.append({"url":safe_url(req.url),"failure":req.failure}))
+                try:
+                    frame_page.goto(parent_url)
+                    for slot in (1,2,3,4,0):
+                        events.clear()
+                        frame_page.evaluate("""url=>{
+                            const viewer=document.getElementById("viewer");
+                            viewer.replaceChildren();
+                            const media={TOptions:{URLPath:url},Prop:{}};
+                            const obj=document.createElement("iframe");
+                            let target=media.TOptions.URLPath;
+                            obj.setAttribute("frameborder","0");
+                            obj.src=target;
+                            obj.style.position="absolute";
+                            obj.style.visibility="hidden";
+                            media.Prop.originalHeight=obj.offsetHeight-0;
+                            media.Prop.originalWidth=obj.offsetWidth-0;
+                            viewer.appendChild(obj);
+                        }""",url_list[slot])
+                        frame=frame_page.frame_locator("iframe").locator("html[data-result]")
+                        try:
+                            frame.wait_for(state="attached",timeout=15000)
+                            result=frame.get_attribute("data-result")
+                        except Exception as exc:
+                            result="timeout"
+                            events.append({"error":type(exc).__name__})
+                        selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
+                        step("tanuesa_url_"+parent+"_"+names[slot],result=="accepted" and bool(selected),
+                             result=result,selected=status()["selected"],events=list(events))
+                finally:
+                    frame_page.close()
+        finally:
+            preview.shutdown()
+            preview.server_close()
+            thread.join(timeout=5)
         wrong=browser.new_page()
         wrong.goto(origin+"/tanuesa/male.html#token="+"0"*64)
         wrong.wait_for_function("document.documentElement.dataset.result",timeout=10000)
