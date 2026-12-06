@@ -242,7 +242,7 @@ try:
         wanted={k:v for k,v in test_params.items() if k not in legacy_formants}
         wanted.update(legacy_formants)
         step(label+"_preserves_original_voice_and_shared_values",all(abs(float(migrated["p"+str(k)][0])-v)<1e-6 for k,v in wanted.items()))
-        step(label+"_25_parameter_schema",set(k for k in migrated if re.fullmatch(r"p\\d+",k))=={"p"+str(i) for i in range(25) if i!=12})
+        step(label+"_25_parameter_schema",set(k for k in migrated if re.fullmatch(r"p\d+",k))=={"p"+str(i) for i in range(25) if i!=12})
         step(label+"_original_output",status()["selected"]==0 and status()["output_slot"]==0)
         close_host(state);state=None
     logs=pathlib.Path(os.environ["TEMP"])/"RVCRealtime/logs"
