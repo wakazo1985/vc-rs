@@ -99,7 +99,7 @@ private:
   void ServiceWorkerSelection();
   void ApplyVoiceParameters(int slot);
   std::unique_ptr<voicebank::LocalControl> mLocalControl;
-  std::string mTanuesaDirectory, mTanuesaError;
+  std::string mTanuesaDirectory, mTanuesaError, mTanuesaArgs;
 #if IPLUG_DSP
   void ProcessVoiceBlock(sample** inputs, sample** outputs, int nFrames);
   std::unique_ptr<Sherbert::Delay> mHoldEcho;

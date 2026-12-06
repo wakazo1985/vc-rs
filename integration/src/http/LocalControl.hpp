@@ -276,7 +276,7 @@ class LocalControl {
     else res.set_content("accepted","text/plain");
   }
   static bool TanuOrigin(const std::string& origin){
-    if(origin=="null")return true; // file:// and opaque local HTML contexts
+    if(origin=="null"||origin=="http://absolute"||origin=="https://absolute")return true; // file:// and opaque local HTML contexts
     for(const std::string base:{"http://127.0.0.1","http://localhost","http://[::1]"}){
       if(origin==base)return true;
       if(origin.rfind(base+":",0)==0){
@@ -293,21 +293,14 @@ public:
     server.set_pre_routing_handler([this](const httplib::Request& req,httplib::Response& res){
       const std::string host="127.0.0.1:"+std::to_string(port);
       const auto origin=req.get_header_value("Origin");
-      const bool tanu=req.path=="/tanuesa/select"&&(req.method=="POST"||req.method=="OPTIONS")&&TanuOrigin(origin);
+      const bool tanu=req.path=="/tanuesa/ws"&&req.method=="GET"&&TanuOrigin(origin);
       if(req.get_header_value("Host")!=host||(!tanu&&((!origin.empty()&&origin!="http://"+host)||req.get_header_value("Sec-Fetch-Site")=="cross-site"))){
         res.status=403;res.set_content("forbidden","text/plain");return httplib::Server::HandlerResponse::Handled;
       }
       return httplib::Server::HandlerResponse::Unhandled;
     });
     server.set_logger([this](const httplib::Request& req,const httplib::Response& res){
-      if(req.method=="POST" || (req.method=="OPTIONS" && req.path=="/tanuesa/select")){
-        std::string line="http "+req.method+" "+req.path.substr(0,128)+" status="+std::to_string(res.status);
-        if(req.path=="/tanuesa/select"){
-          const auto origin=req.get_header_value("Origin");
-          line+=" origin="+std::string(origin.empty()?"absent":(origin=="null"?"opaque":(TanuOrigin(origin)?"loopback":"other")));
-        }
-        diagnostics.Record(line);
-      }
+      if(req.method=="POST")diagnostics.Record("http "+req.method+" "+req.path.substr(0,128)+" status="+std::to_string(res.status));
     });
     server.Get("/diagnostics/state",[this](const auto&,auto& res){res.set_content(diagnostics.State(),"application/json");});
     server.Get("/diagnostics/recent",[this](const auto&,auto& res){res.set_content(diagnostics.Recent(),"text/plain; charset=utf-8");});
@@ -321,48 +314,26 @@ public:
     });
     server.Get("/",[](const auto&,auto& res){res.set_redirect("/control.html");});
     server.Get("/control.html",[](const auto&,auto& res){res.set_content(kControlPage,"text/html; charset=utf-8");});
-    // Dedicated same-origin pages use the existing selection queue, never GET mutations.
-    const char* voicePages[]={"/original.html","/child.html","/girl.html","/male.html","/robot.html"};
-    for(int slot=0;slot<5;++slot){
-      server.Get(voicePages[slot],[slot](const auto&,auto& res){
-        std::string html=R"HTML(<!doctype html><html lang="ja"><meta charset="utf-8"><title>VoiceBank</title><p id="state">切替要求中...</p><a href="/control.html">設定画面</a><script>
-const slot=)HTML"+std::to_string(slot)+R"HTML(;
-const state=document.getElementById('state');
-async function selectVoice(){
-  try {
-    const response=await fetch('/select',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'slot='+slot});
-    if(response.status!==202)throw Error('HTTP '+response.status);
-    const id=response.headers.get('X-Control-Command-Id');
-    if(!id)throw Error('受付番号なし');
-    state.textContent='受付済み / 切替準備中';
-    let lastAudio=null, lastProgress=Date.now();
-    const acceptedAt=Date.now();
-    for(;;){
-      await new Promise(resolve=>setTimeout(resolve,500));
-      const result=await fetch('/status',{cache:'no-store',signal:AbortSignal.timeout(5000)});
-      if(!result.ok)throw Error('HTTP '+result.status);
-      const s=await result.json();
-      if(s.command_id!==id)throw Error('別の操作が実行されました');
-      if(s.completed_id!==id&&Date.now()-acceptedAt>=15000)throw Error('操作の反映を確認できません');
-      if(s.audio_callback_id!==lastAudio){lastAudio=s.audio_callback_id;lastProgress=Date.now();}
-      if(s.completed_id===id&&Date.now()-lastProgress>=15000)throw Error('音声処理の停止を検出・切替未確認（要求は取り消しません）');
-      if(s.completed_id===id&&s.completed_result!=='selected')throw Error(s.completed_result);
-      if(s.completed_id===id&&s.selected!==slot)throw Error('別のボイスが選択されました');
-      if(s.completed_id===id&&slot!==0&&!s.engine_enabled)throw Error('エンジンOFF');
-      if(s.completed_id===id&&slot!==0&&s.terminal_error)throw Error('Worker再試行上限');
-      if(s.completed_id===id&&slot!==0&&s.worker_error)state.textContent='Workerエラー / 再試行待ち（原音出力）';
-      else state.textContent='受付済み / 切替準備中';
-      if(s.completed_id===id&&s.selected===slot&&s.output_slot===slot&&!s.switching){
-        state.textContent='切替完了';return;
+    // Native Tanuesa HTML operation protocol; command capability stays in the
+    // WebSocket message, never in the handshake URL or diagnostic logs.
+    server.WebSocket("/tanuesa/ws",[this](const httplib::Request& req,httplib::ws::WebSocket& ws){
+      const auto host=req.get_header_value("Host");
+      const auto origin=req.get_header_value("Origin");
+      if((host!="127.0.0.1:"+std::to_string(port)&&host!="localhost:"+std::to_string(port))||!TanuOrigin(origin)){
+        diagnostics.Record("tanuesa_ws rejected origin_or_host");ws.close(httplib::ws::CloseStatus::PolicyViolation);return;
       }
-    }
-  }catch(error){state.textContent='切替未確認: '+error.message;}
-}
-selectVoice();
-</script></html>)HTML";
-        res.set_content(html,"text/html; charset=utf-8");
-      });
-    }
+      ws.set_read_timeout(2);
+      std::string msg;
+      if(ws.read(msg)!=httplib::ws::Text){diagnostics.Record("tanuesa_ws no_command");return;}
+      // Exactly one slot, separator, and 64-hex per-user capability.
+      if(msg.size()!=66||msg[1]!=':'||msg[0]<'0'||msg[0]>'4'||tanuesaToken.size()!=64||msg.substr(2)!=tanuesaToken){
+        diagnostics.Record("tanuesa_ws rejected command");ws.send("403");ws.close();return;
+      }
+      ControlCommand cmd;cmd.kind=ControlCommand::Select;cmd.slot=msg[0]-'0';
+      httplib::Response res;Queue(cmd,res);
+      diagnostics.Record("tanuesa_ws slot="+std::to_string(cmd.slot)+" status="+std::to_string(res.status));
+      ws.send(std::to_string(res.status));ws.close();
+    });
     server.Get("/status",[this](const auto&,auto& res){
       std::lock_guard<std::mutex> lock(mutex);
       std::string json="{\"selected\":"+std::to_string(selected)+",\"echo\":"+(echo?"true":"false")+",\"keys\":[";
@@ -382,29 +353,6 @@ selectVoice();
     server.Post("/select",[this](const auto& req,auto& res){
       ControlCommand c;c.kind=ControlCommand::Select;
       if(req.params.count("slot")!=1||!ParseNumber(req.get_param_value("slot"),0,4,c.slot)){res.status=400;return;}
-      Queue(c,res);
-    });
-    // The local HTML operation is deliberately limited to authenticated voice
-    // selection; never grant cross-origin access to settings or diagnostics.
-    server.Options("/tanuesa/select",[](const auto& req,auto& res){
-      const auto origin=req.get_header_value("Origin");
-      if(!TanuOrigin(origin)||req.get_header_value("Access-Control-Request-Method")!="POST"){res.status=403;return;}
-      res.set_header("Access-Control-Allow-Origin",origin);
-      res.set_header("Vary","Origin");
-      res.set_header("Access-Control-Allow-Methods","POST");
-      res.set_header("Access-Control-Allow-Headers","Content-Type");
-      if(req.get_header_value("Access-Control-Request-Private-Network")=="true")res.set_header("Access-Control-Allow-Private-Network","true");
-      res.status=204;
-    });
-    server.Post("/tanuesa/select",[this](const auto& req,auto& res){
-      const auto origin=req.get_header_value("Origin");
-      if(!TanuOrigin(origin)||tanuesaToken.size()!=64||req.params.count("token")!=1||
-         req.get_param_value("token")!=tanuesaToken){res.status=403;return;}
-      res.set_header("Access-Control-Allow-Origin",origin);
-      res.set_header("Vary","Origin");
-      ControlCommand c;c.kind=ControlCommand::Select;
-      if(req.target.find('?')!=std::string::npos||req.params.size()!=2||req.params.count("slot")!=1||
-         !ParseNumber(req.get_param_value("slot"),0,4,c.slot)){res.status=400;return;}
       Queue(c,res);
     });
     server.Post("/keys",[this](const auto& req,auto& res){

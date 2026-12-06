@@ -146,10 +146,9 @@ bool SaveIniEntries(const std::wstring& path,const wchar_t* section,const IniEnt
   return MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;
 }
 
-// Per-user random capability. Public distribution files cannot contain a
-// shared secret; generate the five HTML operations in the existing writable
-// settings directory, and keep the capability out of diagnostics/HTTP settings.
-std::string PrepareTanuesaHtml(std::string& directory,std::string& error)
+// The five operation HTML files are immutable bundle assets. Store only the
+// per-user capability in writable settings; Control displays the HTML argument.
+std::string PrepareTanuesaHtml(const std::string& root,std::string& directory,std::string& error,std::string& args)
 {
   try {
     const auto ini=SettingsFilePath(true);
@@ -165,57 +164,14 @@ std::string PrepareTanuesaHtml(std::string& directory,std::string& error)
         error="Cannot save local HTML capability";return {};
       }
     }
-    const auto dir=std::filesystem::path(ini).parent_path()/L"HTML";
-    std::filesystem::create_directories(dir);
+    if(root.empty()){error="Portable bundle not found";return {};}
+    const auto dir=std::filesystem::path(UTF8AsUTF16(root.c_str()).Get()).parent_path().parent_path().parent_path();
     const char* names[]={"original.html","child.html","girl.html","male.html","robot.html"};
-    for(int i=0;i<5;++i){
-      const std::string html=std::string(R"HTML(<!doctype html><html lang="ja"><meta charset="utf-8"><title>RVCRealtime</title><body style="margin:0;background:transparent"><script>
-(async()=>{
-  const slot=)HTML")+std::to_string(i)+R"HTML(;
-  const token=")HTML"+token+R"HTML(";
-  try{
-    // Retry only explicit busy responses: never duplicate an accepted request.
-    const body="slot="+encodeURIComponent(String(slot))+"&token="+encodeURIComponent(token);
-    const send=()=>new Promise((resolve,reject)=>{
-      const xhr=new XMLHttpRequest();
-      xhr.open("POST","http://127.0.0.1:18765/tanuesa/select",true);
-      xhr.timeout=2500;
-      xhr.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
-      xhr.onload=()=>resolve(xhr.status);
-      xhr.onerror=()=>reject(Error("接続不可・ブラウザ通信制限"));
-      xhr.ontimeout=()=>reject(Error("接続タイムアウト"));
-      xhr.send(body);
-    });
-    let status=0;
-    for(let attempt=0;attempt<10;++attempt){
-      status=await send();
-      if(status!==409)break;
-      await new Promise(resolve=>setTimeout(resolve,100));
-    }
-    if(status!==202)throw Error("HTTP "+status);
-    document.documentElement.dataset.result="accepted";
-    console.info("RVCRealtime: selection accepted");
-  }catch(e){
-    document.documentElement.dataset.result="error";
-    const message="RVC切替失敗: "+e.message;
-    document.body.textContent=message;
-    document.body.style.cssText="margin:0;color:white;background:#8b1c1c;font:16px sans-serif";
-    console.error(message);
-  }
-})();
-</script></body></html>)HTML";
-      const auto dest=dir/names[i];
-      {std::ifstream f(dest,std::ios::binary);if(f){const std::string old((std::istreambuf_iterator<char>(f)),{});if(old==html)continue;}}
-      wchar_t temp[MAX_PATH]{};
-      if(!GetTempFileNameW(dir.c_str(),L"tne",0,temp)){error="Cannot stage local HTML";return {};}
-      const std::filesystem::path stage(temp);
-      std::ofstream f(stage,std::ios::binary|std::ios::trunc);
-      f.write(html.data(),static_cast<std::streamsize>(html.size()));f.close();
-      if(!f||!MoveFileExW(stage.c_str(),dest.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
-        DeleteFileW(stage.c_str());error="Cannot save local HTML";return {};
-      }
+    for(const auto* name:names)if(!std::filesystem::is_regular_file(dir/name)){
+      error="Missing bundled operation HTML";return {};
     }
     directory=UTF16AsUTF8(dir.c_str()).Get();
+    args="token="+token;
     return token;
   }catch(...){error="Cannot prepare local HTML files";return {};}
 }
@@ -767,7 +723,7 @@ void RVCRealtime::ServiceLocalControl()
 {
   if (!mControlOwner.load(std::memory_order_acquire)) return;
   if (!mLocalControl) {
-    auto token=PrepareTanuesaHtml(mTanuesaDirectory,mTanuesaError);
+    auto token=PrepareTanuesaHtml(mBundledRoot,mTanuesaDirectory,mTanuesaError,mTanuesaArgs);
     mLocalControl=std::make_unique<voicebank::LocalControl>(std::move(token));
     mLocalControl->RecordDiagnostic(mTanuesaError.empty()?"tanuesa_html ready":"tanuesa_html error="+mTanuesaError);
   }
@@ -789,6 +745,7 @@ void RVCRealtime::ServiceLocalControl()
     settings.emplace("bundled", mBundledRoot.empty()?"0":"1");
     settings.emplace("warmup", StartupWarmupState());
     settings.emplace("tanuesa_dir",mTanuesaDirectory);
+    settings.emplace("tanuesa_args",mTanuesaArgs);
     settings.emplace("tanuesa_error",mTanuesaError);
     settings.emplace("root", mRvcRoot.Get());
     settings.emplace("python", mPythonPath.Get());

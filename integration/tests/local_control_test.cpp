@@ -56,15 +56,8 @@ int main(){
     httplib::Client client("127.0.0.1",port);
     auto page=client.Get("/control.html");if(!page||page->status!=200||page->body.find("VoiceBank Control")==std::string::npos)return 2;
     const char* pages[]={"/original.html","/child.html","/girl.html","/male.html","/robot.html"};
-    for(int slot=0;slot<5;++slot){
-      if(page->body.find(std::string("http://127.0.0.1:18765")+pages[slot])==std::string::npos)return 32;
-      auto voice=client.Get(pages[slot]);
-      if(!voice||voice->status!=200||voice->body.find("const slot="+std::to_string(slot)+";")==std::string::npos||
-        voice->body.find("fetch('/select',{method:'POST'")==std::string::npos||voice->body.find("s.terminal_error")==std::string::npos||voice->body.find("s.engine_enabled")==std::string::npos||voice->body.find("i<240")!=std::string::npos)return 29;
-      if(control.Take().kind!=voicebank::ControlCommand::None)return 30;
-      auto cross=client.Get(pages[slot],httplib::Headers{{"Sec-Fetch-Site","cross-site"}});
-      if(!cross||cross->status!=403)return 31;
-    }
+    for(const auto* route:pages){auto voice=client.Get(route);if(!voice||voice->status!=404)return 29;}
+    if(page->body.find("ブラウザ用切替URL")!=std::string::npos||page->body.find("tanuFiles")==std::string::npos)return 32;
     auto ds=client.Get("/diagnostics/state");
     if(!ds||ds->status!=200||ds->body.find("\"enabled\":true")==std::string::npos)return 33;
     control.RecordDiagnostic("auto_diagnostic_test missing_wet_frames=64");
@@ -77,12 +70,9 @@ int main(){
     if(!download||download->status!=200||download->get_header_value("Content-Disposition")!="attachment; filename=\"RVCRealtime-diagnostics.log\""||download->body.find("auto_diagnostic_test missing_wet_frames=64")==std::string::npos)return 53;
     auto denied=client.Get("/diagnostics/download",httplib::Headers{{"Origin","https://example.invalid"}});
     if(!denied||denied->status!=403)return 54;
-    auto tanuDenied=client.Post("/tanuesa/select",httplib::Headers{{"Origin","null"}},"slot=2&token=wrong","application/x-www-form-urlencoded");
-    if(!tanuDenied||tanuDenied->status!=403)return 55;
-    auto remoteDenied=client.Post("/tanuesa/select",httplib::Headers{{"Origin","https://example.invalid"}},"slot=2&token="+localToken,"application/x-www-form-urlencoded");
-    if(!remoteDenied||remoteDenied->status!=403)return 56;
-    auto tanuGet=client.Get("/tanuesa/select?slot=2&token="+localToken);
-    if(!tanuGet||tanuGet->status!=404)return 57;
+    // Old browser-specific routes and old HTTP operation endpoint are gone.
+    auto old=client.Post("/tanuesa/select","slot=2","application/x-www-form-urlencoded");
+    if(!old||old->status!=404)return 55;
     auto tanuSettings=client.Get("/settings",httplib::Headers{{"Origin","null"}});
     if(!tanuSettings||tanuSettings->status!=403)return 58;
     if(control.Take().kind!=voicebank::ControlCommand::None)return 59;

@@ -109,16 +109,22 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
                 if name not in replacements:req(m==old[name],"original payload changed: "+name)
                 expected[dest]=m
             if i%5000==0:print("PACKED",i,flush=True)
+        for name in ("original","child","girl","male","robot"):
+            dest=prefix+name+".html"
+            req(dest not in expected,"HTML destination collision")
+            data=(root/"integration/package/html"/(name+".html")).read_bytes()
+            w.writestr(dest,data);expected[dest]=metadata(data)
         marker=resources+"portable-rvc.marker"
         data=b"RVCRealtime portable bundle v1\n"
         w.writestr(marker,data);expected[marker]=metadata(data)
 with zipfile.ZipFile(out) as z:
     actual=inventory(z)
     req(set(actual)==set(expected),"final inventory mismatch")
-    req(len(actual)==33929 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
+    req(len(actual)==33934 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
     required=[prefix+"Control.url",prefix+"README-JA.md",prefix+"Contents/x86_64-win/RVCRealtime.vst3",resources+"worker/rvc_worker.py",resources+"RVC/runtime/python.exe",resources+"RVC/infer/rtrvc.py",resources+"RVC/configs/config.py",marker]
     for name in ("Roo","D","JamesEarlJones","WallE"):
         for suffix in ("pth","index"):required.append(resources+"RVC/models/"+name+"/model."+suffix)
+    required.extend(prefix+name+".html" for name in ("original","child","girl","male","robot"))
     req(set(required)<=set(actual),"required portable content missing")
     req(all(target(n) in actual for n in old if n.startswith("Licenses/")),"license files lost")
     for i,(n,entry) in enumerate(actual.items(),1):

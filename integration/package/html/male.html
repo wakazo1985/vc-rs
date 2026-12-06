@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>RVCRealtime male</title>
+<script>
+window.onload=function(){
+  const slot=3;
+  const token=new URLSearchParams(location.search).get("token");
+  const fail=()=>{document.documentElement.dataset.result="error";document.body.textContent="RVC切替失敗：ControlのHTML引数・接続状態を確認";document.body.style.cssText="margin:0;color:white;background:#8b1c1c;font:14px sans-serif";};
+  if(!token||!(/^[0-9a-f]{64}$/).test(token)){fail();return;}
+  let finished=false,attempt=0;
+  function connect(){
+    if(finished)return;
+    attempt++;
+    let ws;
+    try{ws=new WebSocket("ws://127.0.0.1:18765/tanuesa/ws");}catch(e){finished=true;fail();return;}
+    let received=false;
+    const timer=setTimeout(()=>{if(!received){finished=true;ws.close();fail();}},2500);
+    ws.onopen=function(){ws.send(String(slot)+":"+token);};
+    ws.onmessage=function(e){
+      if(received)return;
+      received=true;clearTimeout(timer);ws.close();
+      if(e.data==="202"){finished=true;document.documentElement.dataset.result="accepted";}
+      else if(e.data==="409"&&attempt<10){setTimeout(connect,100);}
+      else{finished=true;fail();}
+    };
+    ws.onerror=function(){if(!received&&!finished){finished=true;clearTimeout(timer);fail();}};
+    ws.onclose=function(){if(!received&&!finished){finished=true;clearTimeout(timer);fail();}};
+  }
+  connect();
+};
+</script></head><body style="margin:0;background:transparent"></body></html>

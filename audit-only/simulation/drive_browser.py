@@ -93,54 +93,44 @@ try:
         step("startup_worker_launch_no_gpu_original_preserved",bool(error) and status()["selected"]==0 and status()["output_slot"]==0 and "startup_prewarm state=error" in trace)
         page.wait_for_function("document.getElementById('warmupstate').textContent.includes('準備エラー')",timeout=15000)
         # No initial path entry, autofill or save: test F8/HTML from first startup.
-        routes=["original","child","girl","male","robot"]
+        # Test the real Control selection buttons, not the retired browser pages.
         for slot in (1,1,2,3,4,0,2,1,0):
-            voice=browser.new_page()
-            voice.goto(origin+"/"+routes[slot]+".html")
+            page.locator("#voices button").nth(slot).click(timeout=20000)
             selected=wait(lambda: (s if (s:=status())["selected"]==slot and not s["pending"] else None),20)
             if not selected:
-                step("html_select_"+str(slot),False,reason="selection not reflected");voice.close();continue
+                step("control_select_"+str(slot),False);continue
             if slot:
-                # No GPU is available. Correct behavior is original output and an
-                # explicit error, not reporting that converted audio is ready.
                 observed=wait(lambda: (s if (s:=status())["selected"]==slot and s["worker_error"] else None),70)
-                current=status()
-                step("html_select_"+str(slot),bool(observed) and current["output_slot"]==0,
-                     status=current,html=voice.locator("#state").inner_text(),gpu_conversion="not tested")
+                step("control_select_"+str(slot),bool(observed) and status()["output_slot"]==0,status=status())
             else:
-                observed=wait(lambda: (s if (s:=status())["output_slot"]==0 and not s["switching"] else None),15)
-                step("html_original",bool(observed),status=status())
-            voice.close()
-        # Execute the generated files exactly as file:// operations, not
-        # the existing HTTP pages. Never copy the capability into the report.
-        tanu_dir=pathlib.Path(urllib.parse.parse_qs(fetch("/settings"))["tanuesa_dir"][0])
+                step("control_original",bool(wait(lambda:status()["output_slot"]==0 and not status()["switching"],15)))
+        # Tanuesa's actual HTML branch creates an iframe with RelativePath+"?"+HTMLFileArgs.
+        # Emulate that exact DOM operation, with the deployed immutable HTML files.
+        tanu_settings=urllib.parse.parse_qs(fetch("/settings"))
+        tanu_dir=pathlib.Path(tanu_settings["tanuesa_dir"][0])
+        args=tanu_settings["tanuesa_args"][0]
         names=["original","child","girl","male","robot"]
-        step("tanuesa_five_local_html_files",all((tanu_dir/(n+".html")).is_file() for n in names))
+        step("tanuesa_five_bundled_html_files",tanu_dir==bundle and all((bundle/(n+".html")).is_file() for n in names))
+        step("control_lists_full_paths",all(page.locator("#tanuPath"+str(i)).input_value()==str(bundle/(n+".html")) for i,n in enumerate(names)))
+        wrapper=report_dir/"audit_embed.html"
+        wrapper.write_text("<!doctype html><div id='viewer'></div>",encoding="utf-8")
         for slot in (1,2,3,4,0):
-            tanu=browser.new_page()
-            tanu.goto((tanu_dir/(names[slot]+".html")).as_uri())
-            tanu.wait_for_function("document.documentElement.dataset.result",timeout=15000)
-            result=tanu.locator("html").get_attribute("data-result")
-            selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
-            step("tanuesa_file_"+names[slot],result=="accepted" and bool(selected),result=result,selected=status()["selected"])
-            tanu.close()
-        # Test an embedded HTML operation, in addition to direct file navigation.
-        # Never log the local capability or include it in the report.
-        wrapper=tanu_dir/"audit_embed.html"
-        try:
-            wrapper.write_text('<!doctype html><iframe sandbox="allow-scripts allow-same-origin" src="male.html"></iframe>',encoding="utf-8")
             frame_page=browser.new_page()
             frame_page.goto(wrapper.as_uri())
-            # The trigger document intentionally has no visible content.
-            # Wait for its DOM result, not for its layout to become visible.
+            frame_page.evaluate("""({relative,args})=>{const obj=document.createElement("iframe");obj.setAttribute("frameborder","0");obj.src=relative+"?"+args;obj.style.position="absolute";obj.style.visibility="hidden";document.getElementById("viewer").appendChild(obj)}""",{"relative":(bundle/(names[slot]+".html")).as_uri(),"args":args})
             frame=frame_page.frame_locator("iframe").locator("html[data-result]")
             frame.wait_for(state="attached",timeout=15000)
             result=frame.get_attribute("data-result")
-            selected=wait(lambda:status()["selected"]==3 and not status()["pending"],15)
-            step("tanuesa_embedded_html",result=="accepted" and bool(selected),result=result,selected=status()["selected"])
+            selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
+            step("tanuesa_embedded_"+names[slot],result=="accepted" and bool(selected),result=result,selected=status()["selected"])
             frame_page.close()
-        finally:
-            wrapper.unlink(missing_ok=True)
+        # Incorrect capability must not change selected voice.
+        invalid=browser.new_page()
+        invalid.goto((bundle/"male.html").as_uri()+"?token="+"0"*64)
+        invalid.wait_for_function("document.documentElement.dataset.result",timeout=10000)
+        step("tanuesa_wrong_token_denied",invalid.locator("html").get_attribute("data-result")=="error" and status()["selected"]==0)
+        invalid.close()
+        wrapper.unlink(missing_ok=True)
         # Real OS key injection may be blocked on a noninteractive hosted runner.
         for number,slot in ((8,1),(9,2),(10,3),(11,4),(8,1)):
             press(number)
@@ -150,8 +140,8 @@ try:
         original=wait(lambda:status()["selected"]==0 and status()["output_slot"]==0,5)
         step("physical_F7",bool(original),status=status())
         if not original:
-            recovery=browser.new_page();recovery.goto(origin+"/original.html")
-            wait(lambda:status()["selected"]==0 and status()["output_slot"]==0,10);recovery.close()
+            page.locator("#voices button").nth(0).click(timeout=20000)
+            wait(lambda:status()["selected"]==0 and status()["output_slot"]==0,10)
         key(12)
         try:held=wait(lambda:status()["echo"],5);time.sleep(1)
         finally:key(12,True)
@@ -222,7 +212,7 @@ try:
     close_host(state);state=None
     # Exercise the real persistent configuration upgrade, not just a clean install.
     # Use Win32 profile writes on the isolated runner; retain other sections.
-    ini=pathlib.Path(settings["tanuesa_dir"][0]).parent/"settings.ini"
+    ini=pathlib.Path(os.environ["LOCALAPPDATA"])/"RVCRealtime"/"settings.ini"
     if not ini.is_file():raise RuntimeError("legacy migration fixture missing: "+str(ini))
     write=ctypes.windll.kernel32.WritePrivateProfileStringW
     write.argtypes=[ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p]
