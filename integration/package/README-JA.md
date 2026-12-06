@@ -32,3 +32,5 @@ F10はSignalsmith Stretch MIT版をVST3へ静的組込み。Pitch -8、Formant�
 Signalsmith Stretch: https://github.com/Signalsmith-Audio/signalsmith-stretch/tree/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da ; Linear: https://github.com/Signalsmith-Audio/linear/tree/7bb1c8f36794d6980080ce817c91f8da8fe56a66 。両MITライセンスは同梱ソース内。残響の構成参考: https://www.dsprelated.com/freebooks/pasp/Artificial_Reverberation.html 。
 
 幼児・少女の個別設定はPitch・Formant・INDEX・RMS Mix。Gate・Block・Crossfade・Context・F0 MethodはRVC用、Mix・Outputは共通。F10のPitch・Formant補正だけがDSP個別設定として有効です。旧ホストIDは互換性のため維持し、不要な項目はControl上に表示しません。既存の保存済み設定は維持します（旧版からの既存移行処理を除く）。
+
+F10切替中は変換器の準備が終わるまで原音を出力し、準備後は8msのフェードで変換音に移行します。Controlの出力表示は準備中も原音となります。全ホストブロックの無音検査を追加。

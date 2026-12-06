@@ -28,6 +28,7 @@ class NativeVoice {
   size_t dryPos=0;
   float rate=48000,phase=0,attack=0,release=0,fade=0;
   int slot=0,latency=0,priming=0;
+  bool nativeOutput=false;
   float pitch=1000,formant=1000;
 public:
   void prepare(float sr){
@@ -50,10 +51,10 @@ public:
     select(0);
   }
   int maleLatency() const noexcept{return latency;}
-  bool ready() const noexcept{return priming==0;}
+  bool ready() const noexcept{return nativeOutput;}
   void select(int next) {
     if(next==slot)return;
-    slot=next;fade=0;
+    slot=next;fade=0;nativeOutput=false;
     if(next==3){
       stretch.reset();std::fill(dry.begin(),dry.end(),0.f);dryPos=0;priming=latency;
       pitch=formant=1000;
@@ -66,20 +67,27 @@ public:
     if(next==3){
       if(pitch!=semitones){stretch.setTransposeSemitones(semitones);pitch=semitones;}
       if(formant!=formantShift){stretch.setFormantSemitones(formantShift,true);formant=formantShift;}
+      // Prime the stretcher using real input, but keep this entire host
+      // block on the original voice until enough history exists.
+      const bool warming=priming>0;
+      nativeOutput=!warming;
       for(int p=0;p<n;){
         const int count=std::min(512,n-p);
         const float* in[]={input+p};float* out[]={output+p};
         stretch.process(in,count,out,count);
         for(int i=p;i<p+count;++i){
           const float delayed=dry[dryPos];dry[dryPos]=clean(input[i]);dryPos=(dryPos+1)%dry.size();
-          if(priming>0){--priming;output[i]=0;continue;}
+          if(priming>0)--priming;
+          if(warming){output[i]=input[i];continue;}
           fade=std::min(1.f,fade+1/(rate*.008f));
-          output[i]=clean(fade*(mix*output[i]*gain+(1-mix)*delayed));
+          const float processed=mix*output[i]*gain+(1-mix)*delayed;
+          output[i]=clean((1-fade)*input[i]+fade*processed);
         }
         p+=count;
       }
       return;
     }
+    nativeOutput=true;
     for(int i=0;i<n;++i){
       const float x=clean(input[i]);
       const auto p=static_cast<size_t>(phase);

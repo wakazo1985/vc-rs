@@ -608,7 +608,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
       std::clamp(-4.f+static_cast<float>(GetParam(kFormantJamesEarlJones)->Value()),-12.f,12.f),mix,gain);
     for(int frame=0;frame<nFrames;++frame)
       for(int channel=0;channel<nOut;++channel)outputs[channel][frame]=mWetOutput[static_cast<size_t>(frame)];
-    mOutputSource=mNativeVoice->ready()?target:-1;
+    mOutputSource=mNativeVoice->ready()?target:0;
     mDryWritePosition=(mDryWritePosition+nFrames)%maxDelay;
     return;
   }
