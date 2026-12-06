@@ -1,0 +1,56 @@
+name: Actual model stage isolation - CPU audit
+on:
+  push:
+    branches: [audit/male-wave-root-cause-20261207]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  model-audit:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoiceBank-WaveLink-RVC-Regression-Full-Windows-x64
+          run-id: 47381206168
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: base
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoiceBank-Portable-VST3-Build
+          run-id: 47676884497
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: update
+      - uses: actions/download-artifact@v4
+        with:
+          name: Regression-Full-Integrity-Report
+          run-id: 47381206168
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: audit
+      - name: Reconstruct verified latest package and extract
+        shell: powershell
+        run: |
+          python audit-only/assemble_portable.py base/VoiceBank-WaveLink-RVC-Regression-Full-Windows-x64.zip update/VoiceBank-Portable-VST3-Build.zip audit/full-package-audit.json final/RVCRealtime-Portable-Windows-x64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m zipfile -e final/RVCRealtime-Portable-Windows-x64.zip deployed
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compare actual model F0, generator RMS, RMS mix and SOLA
+        shell: powershell
+        run: |
+          $bundle=Join-Path $env:GITHUB_WORKSPACE 'deployed/RVCRealtime.vst3'
+          $worker=Join-Path $bundle 'Contents/Resources/worker/rvc_worker.py'
+          if ((Get-FileHash -LiteralPath $worker).Hash -ne (Get-FileHash 'integration/worker/rvc_worker.py').Hash) { throw 'Worker mismatch' }
+          $python=Join-Path $bundle 'Contents/Resources/RVC/runtime/python.exe'
+          & $python -I -B audit-only/regression/male_stage_isolation.py $bundle model-report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Actual-Model-Stage-Isolation
+          path: model-report/
+          if-no-files-found: warn
