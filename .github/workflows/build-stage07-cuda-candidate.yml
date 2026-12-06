@@ -47,7 +47,7 @@ jobs:
           assert "remaining=stateBytes-trailing" in cpp
           assert "trailing!=0 && trailing!=4" in cpp
           assert "kIndividualParameterCount=4" in hdr and "kSharedParameterCount=7" in hdr
-          assert "kFormantTrialDefaults[4]={3.0,1.0,-1.0,0.0}" in hdr
+          assert "kFormantTrialDefaults[4]={3.0,1.0,0.0,0.0}" in hdr
           import re
           rows=re.findall(r"\{(kPitch[^{}]+)\}",hdr)
           assert len(rows)==4 and all(row.split(", ")[4:]==["kThreshold","kBlockMs","kCrossfadeMs","kExtraMs","kF0Method","kDryWet","kOutputGain"] for row in rows)
@@ -57,9 +57,9 @@ jobs:
           assert "GetParam(kOutputGain)" in cpp
           assert "VoiceParameterRevision" in cpp
           assert "VoiceTuningRevision" not in cpp and "formant-only-v1" in cpp
-          assert 'InitDouble("James Earl Jones Index", 0.0,' in cpp
+          assert 'InitDouble("James Earl Jones Index", 0.50,' in cpp
           assert 'InitDouble("WALL-E Index", 0.0,' in cpp
-          assert 'InitDouble("James Earl Jones RMS Mix", 1.0,' in cpp
+          assert 'InitDouble("James Earl Jones RMS Mix", 0.25,' in cpp
           assert 'InitDouble("WALL-E RMS Mix", 1.0,' in cpp
           smoke=Path("integration/tools/vst2_smoke.cpp").read_text()
           assert "paramsCount != 25" in smoke and "paramsCount != 22" not in smoke
@@ -70,7 +70,10 @@ jobs:
           subprocess.run(["git","fetch","--no-tags","--depth=1","origin","40ffb8729be9b65157c574cddb969bd79c7dfab8"],check=True)
           old_cpp=subprocess.check_output(["git","show","FETCH_HEAD:integration/src/RVCRealtime.cpp"],text=True)
           initial_values=r"^  GetParam\(k(?:Pitch|Index|Rms)\w*\)->Init.*$"
-          assert re.findall(initial_values,cpp,re.M)==re.findall(initial_values,old_cpp,re.M)
+          # The two intentional male-only defaults are audited separately above.
+          keep=lambda text:[line for line in re.findall(initial_values,text,re.M) if "kIndexJamesEarlJones" not in line and "kRmsJamesEarlJones" not in line]
+          assert keep(cpp)==keep(old_cpp)
+          assert 'InitDouble("James Earl Jones Formant", 0.0,' in cpp and "jej-trial-v1" in cpp
           print("CLEANUP_STATIC_CONTRACT_PASS")
           PY
 

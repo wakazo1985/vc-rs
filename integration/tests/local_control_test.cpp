@@ -57,7 +57,16 @@ int main(){
     auto page=client.Get("/control.html");if(!page||page->status!=200||page->body.find("VoiceBank Control")==std::string::npos)return 2;
     const char* pages[]={"/original.html","/child.html","/girl.html","/male.html","/robot.html"};
     for(const auto* route:pages){auto voice=client.Get(route);if(!voice||voice->status!=404)return 29;}
-    if(page->body.find("ブラウザ用切替URL")!=std::string::npos||page->body.find("tanuFiles")==std::string::npos)return 32;
+    if(page->body.find("ブラウザ用切替URL")!=std::string::npos||page->body.find("tanuUrls")==std::string::npos||page->body.find("tanuFiles")==std::string::npos)return 32;
+    // Cross-site iframe navigation is allowed only for inert operation pages.
+    for(const char* name:{"original","child","girl","male","robot"}){
+      auto voice=client.Get("/tanuesa/"+std::string(name)+".html",httplib::Headers{{"Sec-Fetch-Site","cross-site"},{"Sec-Fetch-Dest","iframe"}});
+      if(!voice||voice->status!=200||voice->has_header("X-Frame-Options")||voice->body.find("location.hash")==std::string::npos||voice->body.find(localToken)!=std::string::npos)return 60;
+    }
+    if(page->get_header_value("X-Frame-Options")!="DENY")return 61;
+    auto iframeSettings=client.Get("/settings",httplib::Headers{{"Sec-Fetch-Site","cross-site"},{"Sec-Fetch-Dest","iframe"}});
+    if(!iframeSettings||iframeSettings->status!=403)return 62;
+    if(control.Take().kind!=voicebank::ControlCommand::None)return 63;
     auto ds=client.Get("/diagnostics/state");
     if(!ds||ds->status!=200||ds->body.find("\"enabled\":true")==std::string::npos)return 33;
     control.RecordDiagnostic("auto_diagnostic_test missing_wet_frames=64");

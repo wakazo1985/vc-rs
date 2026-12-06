@@ -54,7 +54,7 @@ static constexpr int kVoiceParameterIds[4][kVoiceParameterCount]={
 };
 static_assert(kNumParams==25, "4 voices x 4 settings + 7 shared + engine and selection");
 static constexpr int kSharedParameterIds[kSharedParameterCount]={kThreshold,kBlockMs,kCrossfadeMs,kExtraMs,kF0Method,kDryWet,kOutputGain};
-static constexpr double kFormantTrialDefaults[4]={3.0,1.0,-1.0,0.0};
+static constexpr double kFormantTrialDefaults[4]={3.0,1.0,0.0,0.0};
 
 enum EControlTags {
   kCtrlStatus = 100,

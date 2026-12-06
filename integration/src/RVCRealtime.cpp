@@ -289,13 +289,13 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kIndexD)->InitDouble("D Index", 1.0, 0.0, 1.0, 0.001);
   GetParam(kRmsD)->InitDouble("D RMS Mix", 0.25, 0.0, 1.0, 0.001);
   GetParam(kPitchJamesEarlJones)->InitInt("James Earl Jones Pitch", -8, -24, 24, "st");
-  GetParam(kIndexJamesEarlJones)->InitDouble("James Earl Jones Index", 0.0, 0.0, 1.0, 0.001);
-  GetParam(kRmsJamesEarlJones)->InitDouble("James Earl Jones RMS Mix", 1.0, 0.0, 1.0, 0.001);
+  GetParam(kIndexJamesEarlJones)->InitDouble("James Earl Jones Index", 0.50, 0.0, 1.0, 0.001);
+  GetParam(kRmsJamesEarlJones)->InitDouble("James Earl Jones RMS Mix", 0.25, 0.0, 1.0, 0.001);
   GetParam(kPitchWallE)->InitInt("WALL-E Pitch", 0, -24, 24, "st");
   GetParam(kIndexWallE)->InitDouble("WALL-E Index", 0.0, 0.0, 1.0, 0.001);
   GetParam(kRmsWallE)->InitDouble("WALL-E RMS Mix", 1.0, 0.0, 1.0, 0.001);
   GetParam(kFormantD)->InitDouble("D Formant", 1.0, -12.0, 12.0, 0.01, "st");
-  GetParam(kFormantJamesEarlJones)->InitDouble("James Earl Jones Formant", -1.0, -12.0, 12.0, 0.01, "st");
+  GetParam(kFormantJamesEarlJones)->InitDouble("James Earl Jones Formant", 0.0, -12.0, 12.0, 0.01, "st");
   GetParam(kFormantWallE)->InitDouble("WALL-E Formant", 0.0, -12.0, 12.0, 0.01, "st");
 
   LoadHtmlSettings(true);
@@ -723,9 +723,20 @@ void RVCRealtime::ServiceLocalControl()
 {
   if (!mControlOwner.load(std::memory_order_acquire)) return;
   if (!mLocalControl) {
+    // Persist the four migrated parameters only, under the existing owner lease.
+    // Do not overwrite any other INI values or an already acknowledged trial.
+    bool maleMigrationOk=true;
+    const bool maleMigration=!mBundledRoot.empty()&&ReadSetting(L"HtmlSaved")=="1"&&ReadSetting(L"MaleTuningRevision")!="jej-trial-v1";
+    if(maleMigration){
+      const auto entry=[this](int id){return std::make_pair(L"Param"+std::to_wstring(id),std::to_wstring(GetParam(id)->Value()));};
+      maleMigrationOk=SaveIniEntries(SettingsFilePath(true),L"Paths",{
+        entry(kPitchJamesEarlJones),entry(kFormantJamesEarlJones),entry(kIndexJamesEarlJones),entry(kRmsJamesEarlJones),
+        {L"MaleTuningRevision",L"jej-trial-v1"}});
+    }
     auto token=PrepareTanuesaHtml(mBundledRoot,mTanuesaDirectory,mTanuesaError,mTanuesaArgs);
     mLocalControl=std::make_unique<voicebank::LocalControl>(std::move(token));
     mLocalControl->RecordDiagnostic(mTanuesaError.empty()?"tanuesa_html ready":"tanuesa_html error="+mTanuesaError);
+    if(maleMigration)mLocalControl->RecordDiagnostic(maleMigrationOk?"male_trial migrated":"male_trial migration_save_failed");
   }
   if (!mLocalControl) return;
   auto command = mLocalControl->Take();
@@ -1274,7 +1285,17 @@ void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
   const bool htmlSaved=ReadSetting(L"HtmlSaved") == "1";
   if (!mBundledRoot.empty()) LoadBundledPaths();
   else if (loadLegacyPaths || htmlSaved) LoadUserConfiguration();
-  if (!htmlSaved) return;
+  // Apply the revised male-only trial once to old saved configurations.
+  // No other voice or common parameter is changed by this revision.
+  const bool maleTrial=!mBundledRoot.empty()&&ReadSetting(L"MaleTuningRevision")!="jej-trial-v1";
+  const auto applyMaleTrial=[&](){
+    if(!maleTrial)return;
+    GetParam(kPitchJamesEarlJones)->Set(-8.0);
+    GetParam(kFormantJamesEarlJones)->Set(0.0);
+    GetParam(kIndexJamesEarlJones)->Set(0.50);
+    GetParam(kRmsJamesEarlJones)->Set(0.25);
+  };
+  if (!htmlSaved) {applyMaleTrial();return;}
   const bool current=ReadSetting(L"VoiceParameterRevision")=="formant-only-v1";
   if(!current)ResetFormantTrialDefaults();
   for (int i = 0; i < kNumParams; ++i) {
@@ -1292,6 +1313,7 @@ void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
         value >= GetParam(i)->GetMin() && value <= GetParam(i)->GetMax())
       GetParam(i)->Set(value);
   }
+  applyMaleTrial();
 }
 
 bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
@@ -1352,6 +1374,7 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
     if (i != kCharacter && i != kEngine) add(L"Param"+std::to_wstring(i),std::to_string(values[i]));
   add(L"HtmlSaved","1");
   add(L"VoiceParameterRevision","formant-only-v1");
+  add(L"MaleTuningRevision","jej-trial-v1");
   if (!mBundledRoot.empty()) add(L"VoiceModelRevision","jej-walle-v1");
   if (!SaveIniEntries(settingsPath,L"Paths",entries))
     return fail("Cannot save settings.ini; previous settings retained.");

@@ -76,7 +76,7 @@ try:
         page.goto(origin+"/control.html")
         page.wait_for_function("document.getElementById('settingsdetail').textContent.includes('同梱RVCを自動認識')")
         settings=urllib.parse.parse_qs(fetch("/settings"))
-        step("voice_tuning_baseline",all(abs(float(settings["p"+str(k)][0])-v)<1e-6 for k,v in {1:12,3:0,4:0.5,13:15,14:1,15:0.25,16:-8,17:0,18:1,19:0,20:0,21:1,2:3,22:1,23:-1,24:0,5:-60,6:130,7:80,8:2000,9:0,10:100,11:0}.items()))
+        step("voice_tuning_baseline",all(abs(float(settings["p"+str(k)][0])-v)<1e-6 for k,v in {1:12,3:0,4:0.5,13:15,14:1,15:0.25,16:-8,17:0.50,18:0.25,19:0,20:0,21:1,2:3,22:1,23:0,24:0,5:-60,6:130,7:80,8:2000,9:0,10:100,11:0}.items()))
         step("automatic_bundle_paths",settings.get("bundled")==["1"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() and pathlib.Path(settings["index"+str(i)][0]).is_file() for i in range(4)) and initial["engine_enabled"] and page.locator("input[name=root]").get_attribute("readonly") is not None and page.locator("#autofill").is_hidden())
         # Before any voice selection, verify that startup actually launches
         # the bundled Python worker while selected/output remain original.
@@ -124,6 +124,30 @@ try:
             selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
             step("tanuesa_embedded_"+names[slot],result=="accepted" and bool(selected),result=result,selected=status()["selected"])
             frame_page.close()
+        # Tanuesa forOBS3.html URL case assigns obj.src=url, then appends
+        # the iframe. Use an opaque file parent and also a different HTTP
+        # origin. These are browser reproductions, not the Windows Tanu app.
+        url_list=[page.locator("#tanuUrl"+str(i)).input_value() for i in range(5)]
+        step("control_lists_operation_urls",all(u==origin+"/tanuesa/"+n+".html#"+args for u,n in zip(url_list,names)))
+        for parent in ("file","cross-origin"):
+            frame_page=browser.new_page()
+            if parent=="file":
+                frame_page.goto(wrapper.as_uri())
+            else:
+                frame_page.route("http://127.0.0.1:18766/tanu-preview",lambda route:route.fulfill(status=200,content_type="text/html",body="<div id='viewer'></div>"))
+                frame_page.goto("http://127.0.0.1:18766/tanu-preview")
+            for slot in (1,2,3,4,0):
+                frame_page.evaluate("""url=>{const viewer=document.getElementById("viewer");viewer.replaceChildren();const obj=document.createElement("iframe");obj.setAttribute("frameborder","0");obj.src=url;obj.style.position="absolute";obj.style.visibility="hidden";viewer.appendChild(obj)}""",url_list[slot])
+                frame=frame_page.frame_locator("iframe").locator("html[data-result]")
+                frame.wait_for(state="attached",timeout=15000)
+                selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
+                step("tanuesa_url_"+parent+"_"+names[slot],frame.get_attribute("data-result")=="accepted" and bool(selected))
+            frame_page.close()
+        wrong=browser.new_page()
+        wrong.goto(origin+"/tanuesa/male.html#token="+"0"*64)
+        wrong.wait_for_function("document.documentElement.dataset.result",timeout=10000)
+        step("tanuesa_url_wrong_token_denied",wrong.locator("html").get_attribute("data-result")=="error" and status()["selected"]==0)
+        wrong.close()
         # Incorrect capability must not change selected voice.
         invalid=browser.new_page()
         invalid.goto((bundle/"male.html").as_uri()+"?token="+"0"*64)
@@ -220,7 +244,7 @@ try:
     def ini_set(key,value):
         if not write("Paths",key,None if value is None else str(value),str(ini)):
             raise OSError("WritePrivateProfileStringW "+key)
-    legacy_formants={2:3,22:1,23:-1,24:0}
+    legacy_formants={2:3,22:1,23:0,24:0}
     for label,revision in (("legacy22",None),("legacy46","independent-v1")):
         ini_set("VoiceParameterRevision",revision)
         ini_set("VoiceModelRevision","jej-walle-v1")
@@ -235,6 +259,21 @@ try:
         step(label+"_25_parameter_schema",set(k for k in migrated if re.fullmatch(r"p\d+",k))=={"p"+str(i) for i in range(25) if i!=12})
         step(label+"_original_output",status()["selected"]==0 and status()["output_slot"]==0)
         close_host(state);state=None
+    # Existing saved male values are migrated once, while all other values
+    # remain unchanged. The current HTML schema is used in this fixture.
+    ini_set("VoiceParameterRevision","formant-only-v1")
+    ini_set("MaleTuningRevision",None)
+    for k,v in test_params.items():ini_set("Param"+str(k),v)
+    state=run_host("male_trial_upgrade")
+    wanted=dict(test_params);wanted.update({16:-8,23:0,17:0.50,18:0.25})
+    migrated=urllib.parse.parse_qs(fetch("/settings"))
+    step("male_trial_only_migrated",all(abs(float(migrated["p"+str(k)][0])-v)<1e-6 for k,v in wanted.items()))
+    step("male_trial_marker_saved","male_trial migrated" in fetch("/diagnostics/recent"))
+    close_host(state);state=None
+    state=run_host("male_trial_restart")
+    migrated=urllib.parse.parse_qs(fetch("/settings"))
+    step("male_trial_persisted",all(abs(float(migrated["p"+str(k)][0])-v)<1e-6 for k,v in wanted.items()))
+    close_host(state);state=None
     logs=pathlib.Path(os.environ["TEMP"])/"RVCRealtime/logs"
     if logs.exists():
         for f in logs.glob("*.log"):

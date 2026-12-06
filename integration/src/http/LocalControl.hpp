@@ -275,6 +275,11 @@ class LocalControl {
     if(pending.kind==ControlCommand::SaveSettings){++settingsId;settingsOutcome="pending";res.set_content(std::to_string(settingsId),"text/plain");}
     else res.set_content("accepted","text/plain");
   }
+  static int TanuUrlSlot(const std::string& path){
+    static const char* paths[]={"/tanuesa/original.html","/tanuesa/child.html","/tanuesa/girl.html","/tanuesa/male.html","/tanuesa/robot.html"};
+    for(int i=0;i<5;++i)if(path==paths[i])return i;
+    return -1;
+  }
   static bool TanuOrigin(const std::string& origin){
     if(origin=="null"||origin=="http://absolute"||origin=="https://absolute")return true; // file:// and opaque local HTML contexts
     for(const std::string base:{"http://127.0.0.1","http://localhost","http://[::1]"}){
@@ -293,7 +298,7 @@ public:
     server.set_pre_routing_handler([this](const httplib::Request& req,httplib::Response& res){
       const std::string host="127.0.0.1:"+std::to_string(port);
       const auto origin=req.get_header_value("Origin");
-      const bool tanu=req.path=="/tanuesa/ws"&&req.method=="GET"&&TanuOrigin(origin);
+      const bool tanu=req.method=="GET"&&(TanuUrlSlot(req.path)>=0||(req.path=="/tanuesa/ws"&&TanuOrigin(origin)));
       if(req.get_header_value("Host")!=host||(!tanu&&((!origin.empty()&&origin!="http://"+host)||req.get_header_value("Sec-Fetch-Site")=="cross-site"))){
         res.status=403;res.set_content("forbidden","text/plain");return httplib::Server::HandlerResponse::Handled;
       }
@@ -314,6 +319,43 @@ public:
     });
     server.Get("/",[](const auto&,auto& res){res.set_redirect("/control.html");});
     server.Get("/control.html",[](const auto&,auto& res){res.set_content(kControlPage,"text/html; charset=utf-8");});
+    // Tanuesa's URL operation embeds an iframe. This public page is inert
+    // without the unguessable capability in the URL fragment. GET never queues
+    // a command. Only these five paths may be embedded, not Control/settings.
+    for(const char* name:{"original","child","girl","male","robot"}){
+      server.Get("/tanuesa/"+std::string(name)+".html",[](const auto&,auto& res){
+        res.headers.erase("X-Frame-Options");
+        res.set_header("Referrer-Policy","no-referrer");
+        res.set_header("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ws://127.0.0.1:18765; base-uri 'none'; form-action 'none'");
+        res.set_content(R"TANUURL(<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>RVC たぬえさ3 URL operation</title><script>
+window.onload=function(){
+  const slot=["original.html","child.html","girl.html","male.html","robot.html"].indexOf(location.pathname.split("/").pop());
+  const token=new URLSearchParams(location.hash.slice(1)).get("token");
+  const fail=()=>{document.documentElement.dataset.result="error";document.body.textContent="RVC切替失敗：ControlのURL・接続状態を確認";};
+  if(slot<0||!token||!(/^[0-9a-f]{64}$/).test(token)){fail();return;}
+  let finished=false,attempt=0;
+  function connect(){
+    if(finished)return;
+    attempt++;
+    let ws;
+    try{ws=new WebSocket("ws://127.0.0.1:18765/tanuesa/ws");}catch(e){finished=true;fail();return;}
+    let received=false;
+    const timer=setTimeout(()=>{if(!received){finished=true;ws.close();fail();}},2500);
+    ws.onopen=()=>ws.send(String(slot)+":"+token);
+    ws.onmessage=e=>{
+      if(received)return;
+      received=true;clearTimeout(timer);ws.close();
+      if(e.data==="202"){finished=true;document.documentElement.dataset.result="accepted";}
+      else if(e.data==="409"&&attempt<10){setTimeout(connect,100);}
+      else{finished=true;fail();}
+    };
+    ws.onerror=ws.onclose=()=>{if(!received&&!finished){finished=true;clearTimeout(timer);fail();}};
+  }
+  connect();
+};
+</script></head><body style="margin:0;background:transparent"></body></html>)TANUURL","text/html; charset=utf-8");
+      });
+    }
     // Native Tanuesa HTML operation protocol; command capability stays in the
     // WebSocket message, never in the handshake URL or diagnostic logs.
     server.WebSocket("/tanuesa/ws",[this](const httplib::Request& req,httplib::ws::WebSocket& ws){
