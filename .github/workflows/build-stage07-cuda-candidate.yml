@@ -274,6 +274,8 @@ jobs:
           if ((Get-FileHash -LiteralPath $worker).Hash -ne (Get-FileHash 'integration/worker/rvc_worker.py').Hash) { throw 'Deployed Worker mismatch' }
           & $python -I -B audit-only/regression/check_input_resample.py $worker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -I -B audit-only/regression/check_low_male_sola.py $worker
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build test-only host against pinned original SDK
         shell: powershell
         run: |

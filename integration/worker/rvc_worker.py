@@ -141,7 +141,12 @@ class RVCStreamEngine:
         # remains independent of the audio callback block length.
         self.sola_buffer_frame = min(self.crossfade_frame, 4 * self.zc)
         self.effective_crossfade_ms = 1000.0 * self.sola_buffer_frame / self.sample_rate
-        self.sola_search_frame = self.zc
+        # A 10 ms search cannot cover one pitch period below 100 Hz.
+        # For the bundled low-male model, allow a full period down to 33 Hz.
+        # The extra search samples must also be present in input history and
+        # the model return window (both are derived below from this field).
+        # Keep the official 10 ms path for all other models.
+        self.sola_search_frame = self.zc * (3 if Path(cfg["model_path"]).parent.name.casefold() == "jamesearljones" else 1)
         self.extra_frame = int(round(self.extra_ms / 1000 * self.sample_rate / self.zc) * self.zc)
 
         self.config = previous.config if previous is not None else Config()
