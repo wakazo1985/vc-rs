@@ -521,6 +521,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   if(nFrames>0&&NOutChansConnected()>0)mAudioCallbackId.fetch_add(1,std::memory_order_relaxed);
   if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) { finishDiagnostics(); return; }
   const bool held=(mHotkeyCapture.EchoState()&1u)!=0 && NInChansConnected()>0;
+  if(!held&&!mHoldEcho->active()){finishDiagnostics();return;}
   for (int i = 0; i < nFrames; ++i) {
     const sample mono = static_cast<sample>(mHoldEcho->process(static_cast<float>(outputs[0][i]),held));
     for (int ch = 0; ch < NOutChansConnected(); ++ch) outputs[ch][i] = mono;
@@ -607,7 +608,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
       std::clamp(-4.f+static_cast<float>(GetParam(kFormantJamesEarlJones)->Value()),-12.f,12.f),mix,gain);
     for(int frame=0;frame<nFrames;++frame)
       for(int channel=0;channel<nOut;++channel)outputs[channel][frame]=mWetOutput[static_cast<size_t>(frame)];
-    mOutputSource=target;
+    mOutputSource=mNativeVoice->ready()?target:-1;
     mDryWritePosition=(mDryWritePosition+nFrames)%maxDelay;
     return;
   }

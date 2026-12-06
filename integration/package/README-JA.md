@@ -25,10 +25,10 @@
 
 たぬえさ3用HTML: 同梱VNyanCommand.htmlと同様にWebSocketで送信します。認証済みの切替操作のみ受け付け、受付中（409）のときのみ最大10回再試行します。診断ログにslotと受付結果を記録します（認証情報は記録しません）。実機互換性は未検証です。
 
-各モデルの個別設定はPitch・Formant・INDEX・RMS Mixの4項目（合計16項目）。Gate・Block・Crossfade・Context・F0 Method・Mix・Outputは全モデル共通の7項目に戻しました。初期値はGate -60dB、Block 130ms、Crossfade 80ms、Context 2000ms、RMVPE、Mix 100%、Output 0dB。旧版の保存済み共通値（旧Roo側のID）を引き継ぎます。各モデル切替でBlock・Crossfade・Contextが変わらない構成です。低音男性の今回の試験移行を除き、既存Pitch・INDEX・RMS Mixの保存値を維持します。原音・エコー・ショートカットは変更しません。
 
-Formantの試験初期値：Roo +3、D +1、James Earl Jones 0、WALL-E 0（半音）。旧22/46項目の状態から移行する際もこのFormant初期値を適用します。HTMLで保存した新設定は以後保持します。低音男性のみ試験設定をPitch -8、Formant 0、INDEX 0.50、RMS Mix 0.25へ変更します。既存のHTML保存設定も初回だけこの4項目を移行し、以降の保存値は維持します。HTML保存がない構成では試験値を使用し、Controlで保存すれば次回から保持します。WALL-Eとその他の設定値は変更しません。音質改善は未確認です。診断ログには設定形式とパラメータ数を記録します。旧46項目のホストID 30/38は新23/24へ変更されるため、旧Formantオートメーションは再割当が必要です。旧重複設定は使用しません。音質は実機未検証です。
 
 
 F10はSignalsmith Stretch MIT版をVST3へ静的組込み。Pitch -8、Formant基準 -4半音（旧Formant欄は補正値）。F11は固定100Hzキャリアの12帯域ボコーダーで人工雑音を加えません。RVCモデルは幼児・少女のみ、旧モデルの4ファイルは配布対象外。旧パラメータIDと保存値を互換性のため保持し、不要なDSP側項目はControlで非表示。音質・Wave Link実機は未検証です。
 Signalsmith Stretch: https://github.com/Signalsmith-Audio/signalsmith-stretch/tree/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da ; Linear: https://github.com/Signalsmith-Audio/linear/tree/7bb1c8f36794d6980080ce817c91f8da8fe56a66 。両MITライセンスは同梱ソース内。残響の構成参考: https://www.dsprelated.com/freebooks/pasp/Artificial_Reverberation.html 。
+
+幼児・少女の個別設定はPitch・Formant・INDEX・RMS Mix。Gate・Block・Crossfade・Context・F0 MethodはRVC用、Mix・Outputは共通。F10のPitch・Formant補正だけがDSP個別設定として有効です。旧ホストIDは互換性のため維持し、不要な項目はControl上に表示しません。既存の保存済み設定は維持します（旧版からの既存移行処理を除く）。

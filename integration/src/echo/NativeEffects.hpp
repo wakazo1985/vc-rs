@@ -50,6 +50,7 @@ public:
     select(0);
   }
   int maleLatency() const noexcept{return latency;}
+  bool ready() const noexcept{return priming==0;}
   void select(int next) {
     if(next==slot)return;
     slot=next;fade=0;
@@ -104,7 +105,7 @@ class HoldReverb {
     void prepare(int n){data.assign(size_t(std::max(1,n)),0.f);pos=0;low=0;}
     void clear(){std::fill(data.begin(),data.end(),0.f);pos=0;low=0;}
     float comb(float x) noexcept {const float y=data[pos];low=.35f*y+.65f*low;data[pos]=x+.76f*low;if(++pos==data.size())pos=0;return y;}
-    float allpass(float x) noexcept {const float y=data[pos];data[pos]=x+.5f*y;if(++pos==data.size())pos=0;return y-.5f*x;}
+    float allpass(float x) noexcept {const float y=data[pos]-.5f*x;data[pos]=x+.5f*y;if(++pos==data.size())pos=0;return y;}
   };
   std::array<Line,8> combs;std::array<Line,4> diffusers;
   float rate=48000,wet=0;
@@ -118,6 +119,7 @@ public:
     for(size_t i=0;i<diffusers.size();++i)diffusers[i].prepare(int(ap[i]*rate/44100));
     wet=0;wasHeld=false;
   }
+  bool active() const noexcept {return wet>0;}
   float process(float input,bool held) noexcept {
     if(held&&!wasHeld&&wet==0){for(auto& c:combs)c.clear();for(auto& a:diffusers)a.clear();}
     wasHeld=held;
@@ -125,8 +127,8 @@ public:
     const float increment=1/(rate*.010f);
     wet=std::clamp(wet+(held?increment:-increment),0.f,1.f);
     float y=0;
-    for(auto& c:combs)y+=c.comb(held?clean(input)*.12f:0.f);
-    y*=.125f;for(auto& a:diffusers)y=a.allpass(y);
+    for(auto& c:combs)y+=c.comb(held?clean(input)*.30f:0.f);
+    y*=.25f;for(auto& a:diffusers)y=a.allpass(y);
     return clean(input*(1-.22f*wet)+y*.95f*wet);
   }
 };

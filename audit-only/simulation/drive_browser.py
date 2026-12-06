@@ -127,7 +127,8 @@ try:
             frame.wait_for(state="attached",timeout=15000)
             result=frame.get_attribute("data-result")
             selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
-            step("tanuesa_embedded_"+names[slot],result=="accepted" and bool(selected),result=result,selected=status()["selected"])
+            actual=slot<3 or bool(wait(lambda:status()["output_slot"]==slot and not status()["worker_error"],15))
+            step("tanuesa_embedded_"+names[slot],result=="accepted" and bool(selected) and actual,result=result,selected=status()["selected"])
             frame_page.close()
         # User-supplied Tanuesa ZIP: forOBS3.html lines 1232-1276.
         # Non-YouTube URL branch assigns src and appends a hidden iframe.
@@ -187,7 +188,8 @@ try:
                             result="timeout"
                             events.append({"error":type(exc).__name__})
                         selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
-                        step("tanuesa_url_"+parent+"_"+names[slot],result=="accepted" and bool(selected),
+                        actual=slot<3 or bool(wait(lambda:status()["output_slot"]==slot and not status()["worker_error"],15))
+                        step("tanuesa_url_"+parent+"_"+names[slot],result=="accepted" and bool(selected) and actual,
                              result=result,selected=status()["selected"],events=list(events))
                 finally:
                     frame_page.close()
@@ -223,14 +225,16 @@ try:
         finally:key(12,True)
         released=wait(lambda:not status()["echo"],5)
         step("physical_F12_hold_release",bool(held and released),status=status())
+        step("native_legacy_fields_hidden",all(page.locator("[name=p"+str(i)+"]").is_hidden() for i in (17,18,19,20,21,24)) and all(page.locator("[name=p"+str(i)+"]").is_visible() for i in (16,23)))
         # Persist audio settings using the same UI, without manually editing paths.
         # Distinct Formants and existing voice values; a single shared set.
         test_params={1:24,3:0.15,4:0.2,13:18,14:0.2,15:0.3,16:-7,17:0.65,18:0.75,19:1,20:0.4,21:0.6,2:1,22:2,23:-2,24:0.5,5:-55,6:140,7:70,8:2100,9:1,10:95,11:-1}
         for k,v in test_params.items():
             field=page.locator('[name=p'+str(k)+']')
             if k==9:field.select_option(str(v))
-            else:field.fill(str(v))
-        step("16_individual_7_shared_fields",page.locator("#parameters fieldset").count()==5 and all(page.locator("#voiceParams"+str(i)+" [name^=p]").count()==4 for i in range(2)) and page.locator("#sharedParams [name^=p]").count()==7 and page.locator("#parameters [name^=p]").count()==24 and all(page.locator("#parameters [name=p"+str(i)+"]").count()==1 for i in range(25) if i!=12))
+            elif field.is_visible():field.fill(str(v))
+            else:field.evaluate("(el,v)=>el.value=String(v)",v) # legacy hidden host IDs, not user-visible controls
+        step("16_individual_7_shared_fields",page.locator("#parameters fieldset").count()==5 and all(page.locator("#voiceParams"+str(i)+" [name^=p]").count()==4 for i in range(4)) and page.locator("#sharedParams [name^=p]").count()==7 and page.locator("#parameters [name^=p]").count()==24 and all(page.locator("#parameters [name=p"+str(i)+"]").count()==1 for i in range(25) if i!=12))
         page.locator("#saveSettings").click()
         page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
         step("save_without_manual_paths",True)

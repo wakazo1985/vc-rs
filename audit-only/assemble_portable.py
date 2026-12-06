@@ -1,5 +1,5 @@
 """Build one relocatable VST3 bundle; verify every source/output entry."""
-import hashlib,json,pathlib,sys,zipfile,urllib.request,tempfile
+import hashlib,json,pathlib,sys,zipfile
 base,update,manifest,out=map(pathlib.Path,sys.argv[1:])
 root=pathlib.Path.cwd()
 prefix="RVCRealtime.vst3/"
