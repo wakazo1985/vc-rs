@@ -48,5 +48,45 @@ int main(){
     for(int i=0;i<rate/50;++i)r.process(0,false);
     if(r.process(.25f,false)!=.25f)return 8;
     std::cout<<"ROBOT and REVERB "<<rate<<" impulse active samples "<<nonzero<<'\n';
+    // Full-scale stress, true silence and the absence of hard clipping.
+    // This is a numerical regression, not a subjective listening test.
+    for(int slot:{3,4}){
+      v.select(0);
+      double maximum=0,noise=0,steadyMin=1e9,steadyMax=0;
+      for(int i=0;i<rate*2;++i){
+        x[i]=i<rate?.65f*std::sin(2*voicebank::kPi*180.f*i/rate)+.30f*std::sin(2*voicebank::kPi*360.f*i/rate):0.f;
+      }
+      for(int p=0;p<rate*2;p+=256){
+        int n=std::min(256,rate*2-p);
+        v.process(slot,x.data()+p,y.data()+p,n,-8,-4,1,3.9810717f);
+        for(int i=p;i<p+n;++i){
+          if(!std::isfinite(y[i])||std::abs(y[i])>=1.f)return 13;
+          maximum=std::max(maximum,double(std::abs(y[i])));
+          if(i>rate*1.8)noise=std::max(noise,double(std::abs(y[i])));
+        }
+        if(p>rate/2&&p+n<rate){
+          double power=0;for(int i=p;i<p+n;++i)power+=double(y[i])*y[i];
+          const double rms=std::sqrt(power/n);
+          steadyMin=std::min(steadyMin,rms);steadyMax=std::max(steadyMax,rms);
+        }
+      }
+      std::cout<<"DSP_STRESS "<<rate<<" slot "<<slot<<" peak "<<maximum<<" silence_peak "<<noise<<" block_rms_min "<<steadyMin<<" max "<<steadyMax<<'\n';
+      if(maximum<.01||noise>1e-4||steadyMin<1e-5)return 14;
+      v.select(0);
+      std::fill(x.begin(),x.end(),0.f);
+      v.process(slot,x.data(),y.data(),rate, -8,-4,1,1);
+      for(int i=0;i<rate;++i)if(std::abs(y[i])>1e-7)return 15;
+    }
+    // Reverb must decay to exact bypass and must not inject a random signal.
+    r.prepare(float(rate));double peak=0;
+    for(int i=0;i<rate*2;++i){
+      const float in=.95f*std::sin(2*voicebank::kPi*180.f*i/rate);
+      const float z=r.process(in,true);
+      if(!std::isfinite(z)||std::abs(z)>=1)return 16;
+      peak=std::max(peak,double(std::abs(z)));
+    }
+    for(int i=0;i<rate/20;++i)r.process(0,false);
+    for(int i=0;i<rate;++i)if(r.process(0,true)!=0)return 17;
+    std::cout<<"REVERB_STRESS "<<rate<<" peak "<<peak<<" silence=0\n";
   }
 }

@@ -34,3 +34,6 @@ Signalsmith Stretch: https://github.com/Signalsmith-Audio/signalsmith-stretch/tr
 幼児・少女の個別設定はPitch・Formant・INDEX・RMS Mix。Gate・Block・Crossfade・Context・F0 MethodはRVC用、Mix・Outputは共通。F10のPitch・Formant補正だけがDSP個別設定として有効です。旧ホストIDは互換性のため維持し、不要な項目はControl上に表示しません。既存の保存済み設定は維持します（旧版からの既存移行処理を除く）。
 
 F10切替中は変換器の準備が終わるまで原音を出力し、準備後は8msのフェードで変換音に移行します。Controlの出力表示は準備中も原音となります。全ホストブロックの無音検査を追加。
+
+DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平滑化、フィルターの微小状態抑制を追加。ロボットの開始時も8msで原音から加工音へ移行します。数値検査は過大入力、無音入力、残響再起動、定常RMSと全ブロックを対象とします。実際の声での聴感確認は別途必要です。
+参考: https://signalsmith-audio.com/code/stretch/ ; https://docs.juce.com/master/classjuce_1_1dsp_1_1DryWetMixer.html ; https://www.dsprelated.com/freebooks/pasp/Artificial_Reverberation.html
