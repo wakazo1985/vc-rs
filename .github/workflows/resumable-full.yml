@@ -1,0 +1,201 @@
+name: Verified full ZIP - small downloadable parts
+on:
+  push:
+    branches: [distribution/resumable-full-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  split:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check actual artifact redirect and Range response
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python audit-only/probe_artifact_range.py
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: 16004073742
+          run-id: 47687576066
+          github-token: ${{ github.token }}
+          path: original
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Verify original SHA256 and split without recompressing
+        run: python audit-only/split_verified_full.py
+      - name: Publish part 01
+        id: p01
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.01
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 02
+        id: p02
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.02
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 03
+        id: p03
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.03
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 04
+        id: p04
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.04
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 05
+        id: p05
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.05
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 06
+        id: p06
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.06
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 07
+        id: p07
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.07
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 08
+        id: p08
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.08
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 09
+        id: p09
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.09
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 10
+        id: p10
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.10
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 11
+        id: p11
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.11
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 12
+        id: p12
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.12
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 13
+        id: p13
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.13
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 14
+        id: p14
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.14
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 15
+        id: p15
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.15
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 16
+        id: p16
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.16
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 17
+        id: p17
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.17
+          archive: false
+          if-no-files-found: error
+      - name: Publish part 18
+        id: p18
+        uses: actions/upload-artifact@v7
+        with:
+          path: parts/RVCRealtime-Portable-Windows-x64.zip.18
+          archive: false
+          if-no-files-found: error
+      - name: Verify published digests and prepare browser joiner
+        env:
+          PART_01_ID: ${{ steps.p01.outputs.artifact-id }}
+          PART_01_SHA: ${{ steps.p01.outputs.artifact-digest }}
+          PART_02_ID: ${{ steps.p02.outputs.artifact-id }}
+          PART_02_SHA: ${{ steps.p02.outputs.artifact-digest }}
+          PART_03_ID: ${{ steps.p03.outputs.artifact-id }}
+          PART_03_SHA: ${{ steps.p03.outputs.artifact-digest }}
+          PART_04_ID: ${{ steps.p04.outputs.artifact-id }}
+          PART_04_SHA: ${{ steps.p04.outputs.artifact-digest }}
+          PART_05_ID: ${{ steps.p05.outputs.artifact-id }}
+          PART_05_SHA: ${{ steps.p05.outputs.artifact-digest }}
+          PART_06_ID: ${{ steps.p06.outputs.artifact-id }}
+          PART_06_SHA: ${{ steps.p06.outputs.artifact-digest }}
+          PART_07_ID: ${{ steps.p07.outputs.artifact-id }}
+          PART_07_SHA: ${{ steps.p07.outputs.artifact-digest }}
+          PART_08_ID: ${{ steps.p08.outputs.artifact-id }}
+          PART_08_SHA: ${{ steps.p08.outputs.artifact-digest }}
+          PART_09_ID: ${{ steps.p09.outputs.artifact-id }}
+          PART_09_SHA: ${{ steps.p09.outputs.artifact-digest }}
+          PART_10_ID: ${{ steps.p10.outputs.artifact-id }}
+          PART_10_SHA: ${{ steps.p10.outputs.artifact-digest }}
+          PART_11_ID: ${{ steps.p11.outputs.artifact-id }}
+          PART_11_SHA: ${{ steps.p11.outputs.artifact-digest }}
+          PART_12_ID: ${{ steps.p12.outputs.artifact-id }}
+          PART_12_SHA: ${{ steps.p12.outputs.artifact-digest }}
+          PART_13_ID: ${{ steps.p13.outputs.artifact-id }}
+          PART_13_SHA: ${{ steps.p13.outputs.artifact-digest }}
+          PART_14_ID: ${{ steps.p14.outputs.artifact-id }}
+          PART_14_SHA: ${{ steps.p14.outputs.artifact-digest }}
+          PART_15_ID: ${{ steps.p15.outputs.artifact-id }}
+          PART_15_SHA: ${{ steps.p15.outputs.artifact-digest }}
+          PART_16_ID: ${{ steps.p16.outputs.artifact-id }}
+          PART_16_SHA: ${{ steps.p16.outputs.artifact-digest }}
+          PART_17_ID: ${{ steps.p17.outputs.artifact-id }}
+          PART_17_SHA: ${{ steps.p17.outputs.artifact-digest }}
+          PART_18_ID: ${{ steps.p18.outputs.artifact-id }}
+          PART_18_SHA: ${{ steps.p18.outputs.artifact-digest }}
+        run: python audit-only/split_verified_full.py publish
+      - uses: actions/upload-artifact@v7
+        with:
+          path: parts/ZIP復元.html
+          archive: false
+          if-no-files-found: error
