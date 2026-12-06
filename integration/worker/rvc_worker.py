@@ -252,7 +252,8 @@ class RVCStreamEngine:
             lambda value: self.resampler(value),
             resample_input,
         )[160:]
-        self.input_wav_res[-self.block_frame_16k:] = resampled[-self.block_frame_16k:]
+        # Upstream realtime_gui.py: refresh the preceding 10 ms as well.
+        self.input_wav_res[-self.block_frame_16k - 160:] = resampled
 
         method = ("rmvpe", "fcpe", "pm")[max(0, min(2, int(f0_method)))]
         infer_wav = self.rvc.infer(

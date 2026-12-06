@@ -19,7 +19,7 @@ jobs:
       - name: Verify cleanup scope and unchanged official inference
         run: |
           git fetch --no-tags --depth=1 origin 3fea89df5cccf949eddfd423954f6557a34e05fd
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/control_page.hpp' ':!integration/src/http/LocalControl.hpp' ':!integration/src/echo/Delay.cpp' ':!integration/src/echo/Delay.h' ':!integration/tests/local_control_test.cpp' ':!integration/tests/echo_test.cpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/WorkerClient.cpp' ':!integration/src/WorkerClient.hpp' ':!integration/package/README-JA.md' ':!integration/package/html/*' ':!integration/tools/vst2_smoke.cpp'
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/control_page.hpp' ':!integration/src/http/LocalControl.hpp' ':!integration/src/echo/Delay.cpp' ':!integration/src/echo/Delay.h' ':!integration/tests/local_control_test.cpp' ':!integration/tests/echo_test.cpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/WorkerClient.cpp' ':!integration/src/WorkerClient.hpp' ':!integration/package/README-JA.md' ':!integration/package/html/*' ':!integration/tools/vst2_smoke.cpp' ':!integration/worker/rvc_worker.py'
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
           python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
           python3 integration/audit/filter_matches.py
@@ -261,6 +261,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $root=Join-Path $dest 'RVCRealtime.vst3/Contents/Resources/RVC'
           & "$root/runtime/python.exe" -I -B -c "import torch,torchaudio; print('BUNDLED_RUNTIME',torch.__version__,torch.version.cuda,'GPU',torch.cuda.is_available()); assert torch.__version__=='2.7.1+cu128'; assert not torch.cuda.is_available()"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify input resampling continuity using deployed worker and bundled runtime
+        shell: powershell
+        run: |
+          $bundle=Join-Path $env:CommonProgramFiles 'VST3/RVCRealtime.vst3'
+          $python=Join-Path $bundle 'Contents/Resources/RVC/runtime/python.exe'
+          $worker=Join-Path $bundle 'Contents/Resources/worker/rvc_worker.py'
+          if ((Get-FileHash -LiteralPath $worker).Hash -ne (Get-FileHash 'integration/worker/rvc_worker.py').Hash) { throw 'Deployed Worker mismatch' }
+          & $python -I -B audit-only/regression/check_input_resample.py $worker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build test-only host against pinned original SDK
         shell: powershell
