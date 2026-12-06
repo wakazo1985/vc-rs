@@ -76,7 +76,7 @@ try:
         page.goto(origin+"/control.html")
         page.wait_for_function("document.getElementById('settingsdetail').textContent.includes('同梱RVCを自動認識')")
         settings=urllib.parse.parse_qs(fetch("/settings"))
-        step("voice_tuning_baseline",all(abs(float(settings["p"+str(k)][0])-v)<1e-6 for k,v in {16:-8,17:0.5,18:0.5,19:0,20:0.3,21:0.5,2:3,22:1,23:-1,24:0}.items()))
+        step("voice_tuning_baseline",all(abs(float(settings["p"+str(k)][0])-v)<1e-6 for k,v in {1:12,3:0,4:0.5,13:15,14:1,15:0.25,16:-8,17:0,18:1,19:0,20:0,21:1,2:3,22:1,23:-1,24:0,5:-60,6:130,7:80,8:2000,9:0,10:100,11:0}.items()))
         step("automatic_bundle_paths",settings.get("bundled")==["1"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() and pathlib.Path(settings["index"+str(i)][0]).is_file() for i in range(4)) and initial["engine_enabled"] and page.locator("input[name=root]").get_attribute("readonly") is not None and page.locator("#autofill").is_hidden())
         # Before any voice selection, verify that startup actually launches
         # the bundled Python worker while selected/output remain original.
@@ -159,7 +159,7 @@ try:
         step("physical_F12_hold_release",bool(held and released),status=status())
         # Persist audio settings using the same UI, without manually editing paths.
         # Distinct Formants and existing voice values; a single shared set.
-        test_params={17:0.65,18:0.75,20:0.4,21:0.6,2:1,22:2,23:-2,24:0.5,5:-55,6:140,7:70,8:2100,9:1,10:95,11:-1}
+        test_params={1:24,3:0.15,4:0.2,13:18,14:0.2,15:0.3,16:-7,17:0.65,18:0.75,19:1,20:0.4,21:0.6,2:1,22:2,23:-2,24:0.5,5:-55,6:140,7:70,8:2100,9:1,10:95,11:-1}
         for k,v in test_params.items():
             field=page.locator('[name=p'+str(k)+']')
             if k==9:field.select_option(str(v))
@@ -220,6 +220,31 @@ try:
     step("independent_voice_values_after_restart",all(float(settings["p"+str(k)][0])==v for k,v in test_params.items()))
     step("relocated_original_and_config",restored["selected"]==0 and restored["output_slot"]==0 and restored["engine_enabled"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() for i in range(4)),status=restored)
     close_host(state);state=None
+    # Exercise the real persistent configuration upgrade, not just a clean install.
+    # Use Win32 profile writes on the isolated runner; retain other sections.
+    ini=pathlib.Path(settings["tanuesa_dir"][0]).parent/"settings.ini"
+    if not ini.is_file():raise RuntimeError("legacy migration fixture missing: "+str(ini))
+    write=ctypes.windll.kernel32.WritePrivateProfileStringW
+    write.argtypes=[ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p,ctypes.c_wchar_p]
+    write.restype=ctypes.c_int
+    def ini_set(key,value):
+        if not write("Paths",key,None if value is None else str(value),str(ini)):
+            raise OSError("WritePrivateProfileStringW "+key)
+    legacy_formants={2:3,22:1,23:-1,24:0}
+    for label,revision in (("legacy22",None),("legacy46","independent-v1")):
+        ini_set("VoiceParameterRevision",revision)
+        ini_set("VoiceModelRevision","jej-walle-v1")
+        for i in range(22,46):
+            ini_set("Param"+str(i),None if revision is None else 0)
+        ini_set("Param2",-4)
+        state=run_host(label)
+        migrated=urllib.parse.parse_qs(fetch("/settings"))
+        wanted={k:v for k,v in test_params.items() if k not in legacy_formants}
+        wanted.update(legacy_formants)
+        step(label+"_preserves_original_voice_and_shared_values",all(abs(float(migrated["p"+str(k)][0])-v)<1e-6 for k,v in wanted.items()))
+        step(label+"_25_parameter_schema",set(k for k in migrated if re.fullmatch(r"p\\d+",k))=={"p"+str(i) for i in range(25) if i!=12})
+        step(label+"_original_output",status()["selected"]==0 and status()["output_slot"]==0)
+        close_host(state);state=None
     logs=pathlib.Path(os.environ["TEMP"])/"RVCRealtime/logs"
     if logs.exists():
         for f in logs.glob("*.log"):

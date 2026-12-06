@@ -35,4 +35,4 @@
 
 各モデルの個別設定はPitch・Formant・INDEX・RMS Mixの4項目（合計16項目）。Gate・Block・Crossfade・Context・F0 Method・Mix・Outputは全モデル共通の7項目に戻しました。初期値はGate -60dB、Block 130ms、Crossfade 80ms、Context 2000ms、RMVPE、Mix 100%、Output 0dB。旧版の保存済み共通値（旧Roo側のID）を引き継ぎます。各モデル切替でBlock・Crossfade・Contextが変わらない構成です。既存Pitch・INDEX・RMS Mixの保存値を維持します。原音・エコー・ショートカットは変更しません。
 
-Formantの試験初期値：Roo +3、D +1、James Earl Jones -1、WALL-E 0（半音）。旧22/46項目の状態から移行する際もこのFormant初期値を適用します。HTMLで保存した新設定は以後保持します。既存のPitch・INDEX・RMS Mixの初期値と保存値は今回変更しません。旧46項目のホストID 30/38は新23/24へ変更されるため、旧Formantオートメーションは再割当が必要です。旧重複設定は使用しません。音質は実機未検証です。
+Formantの試験初期値：Roo +3、D +1、James Earl Jones -1、WALL-E 0（半音）。旧22/46項目の状態から移行する際もこのFormant初期値を適用します。HTMLで保存した新設定は以後保持します。Pitch・INDEX・RMS Mixの初期値は個別化前の版と一致させ、保存済みの値を維持します。低音男性・WALL-EのINDEX初期値は0、RMS Mix初期値は1です。診断ログには設定形式とパラメータ数を記録します。旧46項目のホストID 30/38は新23/24へ変更されるため、旧Formantオートメーションは再割当が必要です。旧重複設定は使用しません。音質は実機未検証です。

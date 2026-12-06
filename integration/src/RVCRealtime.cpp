@@ -333,11 +333,11 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kIndexD)->InitDouble("D Index", 1.0, 0.0, 1.0, 0.001);
   GetParam(kRmsD)->InitDouble("D RMS Mix", 0.25, 0.0, 1.0, 0.001);
   GetParam(kPitchJamesEarlJones)->InitInt("James Earl Jones Pitch", -8, -24, 24, "st");
-  GetParam(kIndexJamesEarlJones)->InitDouble("James Earl Jones Index", 0.5, 0.0, 1.0, 0.001);
-  GetParam(kRmsJamesEarlJones)->InitDouble("James Earl Jones RMS Mix", 0.5, 0.0, 1.0, 0.001);
+  GetParam(kIndexJamesEarlJones)->InitDouble("James Earl Jones Index", 0.0, 0.0, 1.0, 0.001);
+  GetParam(kRmsJamesEarlJones)->InitDouble("James Earl Jones RMS Mix", 1.0, 0.0, 1.0, 0.001);
   GetParam(kPitchWallE)->InitInt("WALL-E Pitch", 0, -24, 24, "st");
-  GetParam(kIndexWallE)->InitDouble("WALL-E Index", 0.3, 0.0, 1.0, 0.001);
-  GetParam(kRmsWallE)->InitDouble("WALL-E RMS Mix", 0.5, 0.0, 1.0, 0.001);
+  GetParam(kIndexWallE)->InitDouble("WALL-E Index", 0.0, 0.0, 1.0, 0.001);
+  GetParam(kRmsWallE)->InitDouble("WALL-E RMS Mix", 1.0, 0.0, 1.0, 0.001);
   GetParam(kFormantD)->InitDouble("D Formant", 1.0, -12.0, 12.0, 0.01, "st");
   GetParam(kFormantJamesEarlJones)->InitDouble("James Earl Jones Formant", -1.0, -12.0, 12.0, 0.01, "st");
   GetParam(kFormantWallE)->InitDouble("WALL-E Formant", 0.0, -12.0, 12.0, 0.01, "st");
@@ -943,7 +943,7 @@ void RVCRealtime::ServiceDiagnostics()
   if(mDiagLastTick&&now-mDiagLastTick<250)return;
   const bool firstSnapshot=mDiagLastTick==0;
   const auto elapsed=mDiagLastTick?now-mDiagLastTick:0;mDiagLastTick=now;
-  if(firstSnapshot)record("session_start auto_diagnostics=1 raw_audio=0");
+  if(firstSnapshot)record("session_start auto_diagnostics=1 raw_audio=0 parameter_schema=formant-only-v2 parameter_count="+std::to_string(kNumParams));
   if(firstSnapshot||selected!=mDiagLastConfigured||mDiagLastSettingsTick==0||now-mDiagLastSettingsTick>=10000){
     std::string line="settings selected="+std::to_string(selected);
     for(int i=0;i<kNumParams;++i)line+=" p"+std::to_string(i)+"="+std::to_string(GetParam(i)->Value());
