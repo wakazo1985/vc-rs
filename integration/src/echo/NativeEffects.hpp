@@ -1,0 +1,133 @@
+#pragma once
+// Native voice effects: Signalsmith Stretch (MIT, see bundled licenses);
+// fixed-carrier channel vocoder; Schroeder/Moorer-style damped reverb.
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
+#include <cstddef>
+#include "signalsmith-stretch.h"
+namespace voicebank {
+constexpr float kPi=3.14159265358979323846f;
+inline float clean(float x) noexcept {return std::isfinite(x)?std::clamp(x,-1.f,1.f):0.f;}
+class NativeVoice {
+  struct Band {
+    float b0=0,b2=0,a1=0,a2=0,z1=0,z2=0;
+    void setup(float f,float q,float rate){
+      const float w=2*kPi*f/rate, a=std::sin(w)/(2*q), norm=1/(1+a);
+      b0=a*norm;b2=-b0;a1=-2*std::cos(w)*norm;a2=(1-a)*norm;reset();
+    }
+    float tick(float x) noexcept {const float y=b0*x+z1;z1=z2-a1*y;z2=b2*x-a2*y;return y;}
+    void reset() noexcept {z1=z2=0;}
+  };
+  signalsmith::stretch::SignalsmithStretch<float> stretch{0};
+  std::array<Band,12> analysis{},carrier{};
+  std::array<float,12> env{};
+  std::array<float,2048> wave{};
+  std::vector<float> dry;
+  size_t dryPos=0;
+  float rate=48000,phase=0,attack=0,release=0,fade=0;
+  int slot=0,latency=0,priming=0;
+  float pitch=1000,formant=1000;
+public:
+  void prepare(float sr){
+    rate=std::max(8000.f,sr);
+    stretch.configure(1,int(rate*.060f),int(rate*.015f),true);
+    latency=stretch.inputLatency()+stretch.outputLatency();
+    dry.assign(size_t(std::max(1,latency)),0.f);
+    stretch.setFormantBase(0);
+    for(size_t i=0;i<analysis.size();++i){
+      const float f=std::min(rate*.43f,150.f*std::pow(1.38f,float(i)));
+      analysis[i].setup(f,3.f,rate);carrier[i].setup(f,3.f,rate);
+    }
+    // Fixed 100 Hz harmonic carrier, band-limited; no injected random noise.
+    const int harmonics=std::min(50,int(rate*.42f/100.f));
+    for(size_t i=0;i<wave.size();++i){
+      float y=0;for(int k=1;k<=harmonics;++k)y+=std::sin(2*kPi*k*float(i)/float(wave.size()))/float(k);
+      wave[i]=y*.50f;
+    }
+    attack=1-std::exp(-1/(rate*.006f));release=1-std::exp(-1/(rate*.035f));
+    select(0);
+  }
+  int maleLatency() const noexcept{return latency;}
+  void select(int next) {
+    if(next==slot)return;
+    slot=next;fade=0;
+    if(next==3){
+      stretch.reset();std::fill(dry.begin(),dry.end(),0.f);dryPos=0;priming=latency;
+      pitch=formant=1000;
+    }
+    if(next==4){for(auto& b:analysis)b.reset();for(auto& b:carrier)b.reset();env.fill(0);phase=0;priming=0;}
+  }
+  void process(int next,const float* input,float* output,int n,float semitones,float formantShift,float mix,float gain){
+    select(next);
+    mix=std::clamp(mix,0.f,1.f);
+    if(next==3){
+      if(pitch!=semitones){stretch.setTransposeSemitones(semitones);pitch=semitones;}
+      if(formant!=formantShift){stretch.setFormantSemitones(formantShift,true);formant=formantShift;}
+      for(int p=0;p<n;){
+        const int count=std::min(512,n-p);
+        const float* in[]={input+p};float* out[]={output+p};
+        stretch.process(in,count,out,count);
+        for(int i=p;i<p+count;++i){
+          const float delayed=dry[dryPos];dry[dryPos]=clean(input[i]);dryPos=(dryPos+1)%dry.size();
+          if(priming>0){--priming;output[i]=0;continue;}
+          fade=std::min(1.f,fade+1/(rate*.008f));
+          output[i]=clean(fade*(mix*output[i]*gain+(1-mix)*delayed));
+        }
+        p+=count;
+      }
+      return;
+    }
+    for(int i=0;i<n;++i){
+      const float x=clean(input[i]);
+      const auto p=static_cast<size_t>(phase);
+      const float carrierSample=wave[p]+(phase-float(p))*(wave[(p+1)%wave.size()]-wave[p]);
+      phase+=100.f*float(wave.size())/rate;if(phase>=float(wave.size()))phase-=float(wave.size());
+      float y=0;
+      for(size_t k=0;k<env.size();++k){
+        const float v=std::abs(analysis[k].tick(x));
+        env[k]+=(v-env[k])*(v>env[k]?attack:release);
+        if(env[k]<1e-9f)env[k]=0;
+        y+=env[k]*carrier[k].tick(carrierSample);
+      }
+      // A deterministic carrier is shaped by speech envelopes, never mixed
+      // with artificial noise or the untreated original at 100% wet.
+      fade=std::min(1.f,fade+1/(rate*.008f));
+      output[i]=clean((1-mix)*x+mix*gain*fade*std::tanh(y*7.f));
+    }
+  }
+};
+class HoldReverb {
+  struct Line {
+    std::vector<float> data;size_t pos=0;float low=0;
+    void prepare(int n){data.assign(size_t(std::max(1,n)),0.f);pos=0;low=0;}
+    void clear(){std::fill(data.begin(),data.end(),0.f);pos=0;low=0;}
+    float comb(float x) noexcept {const float y=data[pos];low=.35f*y+.65f*low;data[pos]=x+.76f*low;if(++pos==data.size())pos=0;return y;}
+    float allpass(float x) noexcept {const float y=data[pos];data[pos]=x+.5f*y;if(++pos==data.size())pos=0;return y-.5f*x;}
+  };
+  std::array<Line,8> combs;std::array<Line,4> diffusers;
+  float rate=48000,wet=0;
+  bool wasHeld=false;
+public:
+  void prepare(float sr){
+    rate=std::max(8000.f,sr);
+    const int comb[]={1116,1188,1277,1356,1422,1491,1557,1617};
+    const int ap[]={556,441,341,225};
+    for(size_t i=0;i<combs.size();++i)combs[i].prepare(int(comb[i]*rate/44100));
+    for(size_t i=0;i<diffusers.size();++i)diffusers[i].prepare(int(ap[i]*rate/44100));
+    wet=0;wasHeld=false;
+  }
+  float process(float input,bool held) noexcept {
+    if(held&&!wasHeld&&wet==0){for(auto& c:combs)c.clear();for(auto& a:diffusers)a.clear();}
+    wasHeld=held;
+    if(!held&&wet==0)return input;
+    const float increment=1/(rate*.010f);
+    wet=std::clamp(wet+(held?increment:-increment),0.f,1.f);
+    float y=0;
+    for(auto& c:combs)y+=c.comb(held?clean(input)*.12f:0.f);
+    y*=.125f;for(auto& a:diffusers)y=a.allpass(y);
+    return clean(input*(1-.22f*wet)+y*.95f*wet);
+  }
+};
+}

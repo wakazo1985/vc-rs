@@ -19,7 +19,7 @@ jobs:
       - name: Verify cleanup scope and unchanged official inference
         run: |
           git fetch --no-tags --depth=1 origin 3fea89df5cccf949eddfd423954f6557a34e05fd
-          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/control_page.hpp' ':!integration/src/http/LocalControl.hpp' ':!integration/src/echo/Delay.cpp' ':!integration/src/echo/Delay.h' ':!integration/tests/local_control_test.cpp' ':!integration/tests/echo_test.cpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/WorkerClient.cpp' ':!integration/src/WorkerClient.hpp' ':!integration/package/README-JA.md' ':!integration/package/html/*' ':!integration/tools/vst2_smoke.cpp' ':!integration/worker/rvc_worker.py'
+          git diff --exit-code FETCH_HEAD HEAD -- integration ':!integration/src/http/control_page.hpp' ':!integration/src/http/LocalControl.hpp' ':!integration/src/echo/*' ':!integration/tests/native_dsp_test.cpp' ':!integration/tests/CMakeLists.txt' ':!integration/tests/local_control_test.cpp' ':!integration/tests/echo_test.cpp' ':!integration/src/RVCRealtime.h' ':!integration/src/RVCRealtime.cpp' ':!integration/src/WorkerClient.cpp' ':!integration/src/WorkerClient.hpp' ':!integration/package/README-JA.md' ':!integration/package/html/*' ':!integration/tools/vst2_smoke.cpp' ':!integration/worker/rvc_worker.py'
           git fetch --no-tags --depth=1 origin f0165e99b7ebb330d3bf313547c5287947f6bc44
           python3 integration/audit/compare_sources.py FETCH_HEAD HEAD
           python3 integration/audit/filter_matches.py
@@ -170,7 +170,7 @@ jobs:
             $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
             if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
           }
-          $added = @('src/HotkeyState.hpp','src/echo/Delay.cpp','src/echo/Delay.h','src/echo/LICENSE','src/echo/SOURCE.md','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
+          $added = @('src/HotkeyState.hpp','src/echo/Delay.cpp','src/echo/Delay.h','src/echo/LICENSE','src/echo/SOURCE.md','src/echo/NativeEffects.hpp','src/echo/signalsmith-stretch.h','src/echo/signalsmith-linear/stft.h','src/echo/signalsmith-linear/fft.h','src/echo/Signalsmith-Stretch-LICENSE.txt','src/echo/Signalsmith-Linear-LICENSE.txt','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
           foreach ($relative in $added) {
             $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
             $file = Join-Path 'RVCRealtimeVST' $relative
@@ -273,8 +273,6 @@ jobs:
           $worker=Join-Path $bundle 'Contents/Resources/worker/rvc_worker.py'
           if ((Get-FileHash -LiteralPath $worker).Hash -ne (Get-FileHash 'integration/worker/rvc_worker.py').Hash) { throw 'Deployed Worker mismatch' }
           & $python -I -B audit-only/regression/check_input_resample.py $worker
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -I -B audit-only/regression/check_low_male_sola.py $worker
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build test-only host against pinned original SDK
         shell: powershell

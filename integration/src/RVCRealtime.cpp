@@ -4,7 +4,7 @@
 #include "IPlugPaths.h"
 #include "IControls.h"
 #if IPLUG_DSP
-#include "echo/Delay.cpp"
+// NativeEffects.hpp is compiled into the VST3; no runtime DLL.
 #endif
 
 #include <algorithm>
@@ -412,10 +412,11 @@ void RVCRealtime::OnReset()
   const int blockSize = std::max(1, GetBlockSize());
   mWorker.setSampleRate(sampleRate);
   ResizeBuffers(blockSize, sampleRate);
-  // Feedback echo: provisional 250ms interval, 45% feedback, 40% total wet.
-  mHoldEcho = std::make_unique<Sherbert::Delay>(250, 0.4f, static_cast<float>(sampleRate), 0.45f);
-  mLastEchoState = 0;
-  mLastEchoSource = -1;
+  mNativeVoice = std::make_unique<voicebank::NativeVoice>();
+  mNativeVoice->prepare(static_cast<float>(sampleRate));
+  mNativeLatency.store(mNativeVoice->maleLatency());
+  mHoldEcho = std::make_unique<voicebank::HoldReverb>();
+  mHoldEcho->prepare(static_cast<float>(sampleRate));
   mAudibleState.store(0, std::memory_order_release);
   if (mInitialReset) {
     mInitialReset = false;
@@ -428,6 +429,7 @@ void RVCRealtime::OnReset()
   SyncParametersToWorker();
   const int latency = CalculateLatencyFrames(GetParam(kBlockMs)->Value());
   mTargetDelayFrames.store(latency, std::memory_order_relaxed);
+  mReportedLatency.store(latency);
   SetLatency(latency);
 }
 
@@ -518,21 +520,9 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   mAudibleState.store((mOutputGeneration<<3)|static_cast<uint64_t>(mOutputSource+1),std::memory_order_release);
   if(nFrames>0&&NOutChansConnected()>0)mAudioCallbackId.fetch_add(1,std::memory_order_relaxed);
   if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) { finishDiagnostics(); return; }
-  const auto echoState = mHotkeyCapture.EchoState();
-  if (!(echoState & 1u) || NInChansConnected() <= 0) {
-    if (mLastEchoState != 0) mHoldEcho->reset();
-    mLastEchoState = 0;
-    finishDiagnostics();
-    return;
-  }
-  // Original Delay.h: reset when bypassed to avoid old samples in the
-  // next session. Track transitions even if release/repress is not sampled.
-  if (mLastEchoState != echoState || mLastEchoSource != mOutputSource)
-    mHoldEcho->reset();
-  mLastEchoSource = mOutputSource;
-  mLastEchoState = echoState;
+  const bool held=(mHotkeyCapture.EchoState()&1u)!=0 && NInChansConnected()>0;
   for (int i = 0; i < nFrames; ++i) {
-    const sample mono = static_cast<sample>(mHoldEcho->ProcessSample(static_cast<float>(outputs[0][i])));
+    const sample mono = static_cast<sample>(mHoldEcho->process(static_cast<float>(outputs[0][i]),held));
     for (int ch = 0; ch < NOutChansConnected(); ++ch) outputs[ch][i] = mono;
   }
   finishDiagnostics();
@@ -573,6 +563,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
 
   const bool requested = GetParam(kEngine)->Bool();
   if (!requested) {
+    if(mNativeVoice)mNativeVoice->select(0);
     passthrough();
     return;
   }
@@ -584,7 +575,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
 
   rvc::WorkerClient::AudioResult audio;
   uint64_t outputGeneration=0;
-  if (target > 0 && mConfiguredSlot.load(std::memory_order_acquire) == target) {
+  if (target > 0 && target <= 2 && mConfiguredSlot.load(std::memory_order_acquire) == target) {
     const auto generation = mWorkerGeneration.load(std::memory_order_acquire);
     audio = mWorker.transferAudio(generation, mMonoInput.data(), mWetOutput.data(),
                                   static_cast<size_t>(nFrames));
@@ -608,6 +599,19 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     mDryDelay[static_cast<size_t>(write)] = mMonoInput[frame];
   }
 
+  if (target >= 3 && mNativeVoice) {
+    const float mix=static_cast<float>(GetParam(kDryWet)->Value()/100.0);
+    const float gain=static_cast<float>(std::pow(10.0,GetParam(kOutputGain)->Value()/20.0));
+    mNativeVoice->process(target,mMonoInput.data(),mWetOutput.data(),nFrames,
+      static_cast<float>(GetParam(kPitchJamesEarlJones)->Value()),
+      std::clamp(-4.f+static_cast<float>(GetParam(kFormantJamesEarlJones)->Value()),-12.f,12.f),mix,gain);
+    for(int frame=0;frame<nFrames;++frame)
+      for(int channel=0;channel<nOut;++channel)outputs[channel][frame]=mWetOutput[static_cast<size_t>(frame)];
+    mOutputSource=target;
+    mDryWritePosition=(mDryWritePosition+nFrames)%maxDelay;
+    return;
+  }
+  if(mNativeVoice)mNativeVoice->select(0);
   if (target == 0) {
     mDryWritePosition = (mDryWritePosition + nFrames) % maxDelay;
     passthrough();
@@ -775,9 +779,9 @@ void RVCRealtime::ServiceLocalControl()
   const auto audibleGeneration=AudibleGeneration(audibleState);
   const auto generation=mWorkerGeneration.load(std::memory_order_acquire);
   const bool active=GetParam(kEngine)->Bool() && selected>0;
-  const bool configured=active && mConfiguredSlot.load(std::memory_order_acquire)==selected;
+  const bool configured=active && selected<=2 && mConfiguredSlot.load(std::memory_order_acquire)==selected;
   const bool failed=configured && mWorker.errorForGeneration(generation);
-  const int output=audible==selected && selected>0 &&
+  const int output=audible==selected && selected>0 && selected<=2 &&
       (!configured || audibleGeneration!=generation || !mWorker.isCurrentGeneration(generation)) ? -1 : audible;
   mLocalControl->Publish(selected, mHotkeyCapture.EchoHeld(), mHotkeys, result,
                          output, active && output != selected,
@@ -814,6 +818,8 @@ void RVCRealtime::ServiceWorkerSelection()
   const bool enabled = GetParam(kEngine)->Bool();
   const int target = enabled ?
     std::clamp(mRequestedSlot.load(std::memory_order_acquire), 0, kVoiceCount) : 0;
+  const int reported=target==3?mNativeLatency.load():target==4?0:CalculateLatencyFrames(GetParam(kBlockMs)->Value());
+  if(mReportedLatency.exchange(reported)!=reported)SetLatency(reported);
   if (!enabled) {
     if (mWorkerStarted) {
       mWorkerGeneration.store(0, std::memory_order_release);
@@ -823,6 +829,15 @@ void RVCRealtime::ServiceWorkerSelection()
       mWorkerStarted = false;
     }
     mStartupWarmGeneration = 0;
+    return;
+  }
+  // Native voices must not create, reload, or submit audio to an RVC model.
+  if(target>=3){
+    if(mConfiguredSlot.exchange(0)!=0||mStartupWarmGeneration){
+      mWorkerGeneration.store(0,std::memory_order_release);
+      mStartupWarmGeneration=0;
+      if(mWorkerStarted)mWorker.pauseModel();
+    }
     return;
   }
   // Start a single worker before any key press. Slot 1 is the provisional
@@ -892,8 +907,8 @@ void RVCRealtime::ServiceDiagnostics()
   const auto generation=mWorkerGeneration.load(std::memory_order_acquire);
   const bool active=selected>0&&GetParam(kEngine)->Bool();
   const auto audible=AudibleSlot(audibleState);
-  const auto worker=active?mWorker.status():rvc::kStatusOff;
-  const bool currentOutput=selected==0?audible==0:active&&audible==selected&&generation!=0&&AudibleGeneration(audibleState)==generation&&mWorker.isCurrentGeneration(generation);
+  const auto worker=active&&selected<=2?mWorker.status():rvc::kStatusOff;
+  const bool currentOutput=selected==0?audible==0:active&&audible==selected&&(selected>=3||(generation!=0&&AudibleGeneration(audibleState)==generation&&mWorker.isCurrentGeneration(generation)));
   const auto echo=mHotkeyCapture.EchoState();
   auto record=[&](const std::string& row){mLocalControl->RecordDiagnostic(row);};
   for(unsigned i=0;i<keys.size();++i)if(keys[i]!=mDiagLastKeys[i]){
@@ -905,7 +920,7 @@ void RVCRealtime::ServiceDiagnostics()
   if(selected!=mDiagLastSelected){record("selection slot="+std::to_string(selected));mDiagLastSelected=selected;mDiagSwitchTick=now;}
   if(audible!=mDiagLastAudible){record("output slot="+std::to_string(audible));mDiagLastAudible=audible;}
   if(mDiagSwitchTick&&currentOutput){record("switch_complete slot="+std::to_string(selected)+" ms="+std::to_string(now-mDiagSwitchTick));mDiagSwitchTick=0;}
-  if(worker!=mDiagLastWorker){record("worker status="+std::to_string(worker)+" detail="+(active?mWorker.statusText():std::string(selected==0?"Original":"Engine off")));mDiagLastWorker=worker;}
+  if(worker!=mDiagLastWorker){record("worker status="+std::to_string(worker)+" detail="+(active&&selected<=2?mWorker.statusText():std::string(selected==0?"Original":active?"Native DSP":"Engine off")));mDiagLastWorker=worker;}
   const int warmup=mStartupWarmGeneration?mWorker.status():-999;
   if(warmup!=mDiagLastWarmup){record("startup_prewarm state="+StartupWarmupState()+" worker="+std::to_string(warmup)+" detail="+(mStartupWarmGeneration?mWorker.statusText():std::string("inactive")));mDiagLastWarmup=warmup;}
   if(mDiagLastTick&&now-mDiagLastTick<250)return;
@@ -962,11 +977,11 @@ void RVCRealtime::OnIdle()
   }
   if (auto* status = GetUI()->GetControlWithTag(kCtrlStatus))
     status->As<ITextControl>()->SetStr(!owner ? "ORIGINAL ONLY" :
-      mRequestedSlot.load()==0 ? "ORIGINAL" : !GetParam(kEngine)->Bool() ? "OFF" :
+      mRequestedSlot.load()==0 ? "ORIGINAL" : !GetParam(kEngine)->Bool() ? "OFF" : mRequestedSlot.load()>=3 ? "NATIVE DSP" :
       validationMessage.empty() ? StatusName(mWorker.status()) : "CONFIG ERROR");
   if (auto* detail = GetUI()->GetControlWithTag(kCtrlStatusDetail)) {
     std::string message = mRequestedSlot.load()==0 ? "Original (no inference)" :
-      !GetParam(kEngine)->Bool() ? "Engine off" : validationMessage.empty() ? mWorker.statusText() : validationMessage;
+      !GetParam(kEngine)->Bool() ? "Engine off" : mRequestedSlot.load()>=3 ? "Native DSP (no RVC inference)" : validationMessage.empty() ? mWorker.statusText() : validationMessage;
     if(!validationMessage.empty()&&(mRequestedSlot.load()==0||!GetParam(kEngine)->Bool()))message += " / "+validationMessage;
     if (!owner) message = "Standby / lease error " + std::to_string(mInstanceLease.Error()) +
       " / close owner and reopen this editor to retry";
@@ -1082,7 +1097,7 @@ void RVCRealtime::ApplyVoiceParameters(int slot)
     mWorker.setParameter(static_cast<rvc::ParameterId>(i+1),static_cast<float>(value));
   }
   const int latency=CalculateLatencyFrames(GetParam(kBlockMs)->Value());
-  if(mTargetDelayFrames.exchange(latency,std::memory_order_acq_rel)!=latency)SetLatency(latency);
+  mTargetDelayFrames.store(latency,std::memory_order_release);
 }
 
 void RVCRealtime::ResetFormantTrialDefaults()
@@ -1256,7 +1271,7 @@ bool RVCRealtime::ValidateConfiguration(std::string& error) const
   if (python.empty()) { error = "runtime\\python.exe not found; select Python manually."; return false; }
   if (!PathIsFile(python)) { error = "Selected Python executable does not exist."; return false; }
   if (!Is64BitExecutable(python)) { error = "Selected Python must be a 64-bit executable."; return false; }
-  for (int slot = 0; slot < kVoiceCount; ++slot) {
+  for (int slot = 0; slot < 2; ++slot) {
     if (!PathIsFile(models[slot])) { error = "Select an RVC .pth for every character."; return false; }
     if (!PathIsFile(indices[slot])) { error = "Select an INDEX for every character."; return false; }
   }
@@ -1349,9 +1364,9 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
       const auto folder=JoinPath(root,("models\\"+std::string(names[i])).c_str());
       models[i]=JoinPath(folder,"model.pth"); indices[i]=JoinPath(folder,"model.index");
     }
-    if (!HtmlPath(models[i]) || !HtmlPath(indices[i]) ||
-        !PathIsFile(models[i]) || !PathIsFile(indices[i]))
-      return fail("PTH or INDEX file missing; check all four characters.");
+    if (i<2 && (!HtmlPath(models[i]) || !HtmlPath(indices[i]) ||
+        !PathIsFile(models[i]) || !PathIsFile(indices[i])))
+      return fail("PTH or INDEX file missing for child/girl.");
   }
   for (int i = 0; i < kNumParams; ++i) {
     if (i == kCharacter) continue;

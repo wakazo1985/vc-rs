@@ -79,7 +79,7 @@ try:
         page.wait_for_function("document.getElementById('settingsdetail').textContent.includes('同梱RVCを自動認識')")
         settings=urllib.parse.parse_qs(fetch("/settings"))
         step("voice_tuning_baseline",all(abs(float(settings["p"+str(k)][0])-v)<1e-6 for k,v in {1:12,3:0,4:0.5,13:15,14:1,15:0.25,16:-8,17:0.50,18:0.25,19:0,20:0,21:1,2:3,22:1,23:0,24:0,5:-60,6:130,7:80,8:2000,9:0,10:100,11:0}.items()))
-        step("automatic_bundle_paths",settings.get("bundled")==["1"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() and pathlib.Path(settings["index"+str(i)][0]).is_file() for i in range(4)) and initial["engine_enabled"] and page.locator("input[name=root]").get_attribute("readonly") is not None and page.locator("#autofill").is_hidden())
+        step("automatic_bundle_paths",settings.get("bundled")==["1"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() and pathlib.Path(settings["index"+str(i)][0]).is_file() for i in range(2)) and initial["engine_enabled"] and page.locator("input[name=root]").get_attribute("readonly") is not None and page.locator("#autofill").is_hidden())
         # Before any voice selection, verify that startup actually launches
         # the bundled Python worker while selected/output remain original.
         def startup_requested():
@@ -101,7 +101,10 @@ try:
             selected=wait(lambda: (s if (s:=status())["selected"]==slot and not s["pending"] else None),20)
             if not selected:
                 step("control_select_"+str(slot),False);continue
-            if slot:
+            if slot>=3:
+                observed=wait(lambda:status()["output_slot"]==slot and not status()["worker_error"] and not status()["switching"],15)
+                step("native_dsp_output_"+str(slot),bool(observed),status=status())
+            elif slot:
                 observed=wait(lambda: (s if (s:=status())["selected"]==slot and s["worker_error"] else None),70)
                 step("control_select_"+str(slot),bool(observed) and status()["output_slot"]==0,status=status())
             else:
@@ -227,7 +230,7 @@ try:
             field=page.locator('[name=p'+str(k)+']')
             if k==9:field.select_option(str(v))
             else:field.fill(str(v))
-        step("16_individual_7_shared_fields",page.locator("#parameters fieldset").count()==5 and all(page.locator("#voiceParams"+str(i)+" [name^=p]").count()==4 for i in range(4)) and page.locator("#sharedParams [name^=p]").count()==7 and page.locator("#parameters [name^=p]").count()==24 and all(page.locator("#parameters [name=p"+str(i)+"]").count()==1 for i in range(25) if i!=12))
+        step("16_individual_7_shared_fields",page.locator("#parameters fieldset").count()==5 and all(page.locator("#voiceParams"+str(i)+" [name^=p]").count()==4 for i in range(2)) and page.locator("#sharedParams [name^=p]").count()==7 and page.locator("#parameters [name^=p]").count()==24 and all(page.locator("#parameters [name=p"+str(i)+"]").count()==1 for i in range(25) if i!=12))
         page.locator("#saveSettings").click()
         page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
         step("save_without_manual_paths",True)
@@ -281,7 +284,7 @@ try:
     restored=status()
     settings=urllib.parse.parse_qs(fetch("/settings"))
     step("independent_voice_values_after_restart",all(float(settings["p"+str(k)][0])==v for k,v in test_params.items()))
-    step("relocated_original_and_config",restored["selected"]==0 and restored["output_slot"]==0 and restored["engine_enabled"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() for i in range(4)),status=restored)
+    step("relocated_original_and_config",restored["selected"]==0 and restored["output_slot"]==0 and restored["engine_enabled"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() for i in range(2)),status=restored)
     close_host(state);state=None
     # Exercise the real persistent configuration upgrade, not just a clean install.
     # Use Win32 profile writes on the isolated runner; retain other sections.

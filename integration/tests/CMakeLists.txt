@@ -39,3 +39,8 @@ if(WIN32 AND DEFINED RVC_TEST_SOURCE)
   target_compile_definitions(stability_regression PRIVATE NOMINMAX UNICODE _UNICODE)
   add_test(NAME stability_regression COMMAND stability_regression)
 endif()
+
+add_executable(native_dsp_test native_dsp_test.cpp)
+target_include_directories(native_dsp_test PRIVATE ../src)
+target_compile_features(native_dsp_test PRIVATE cxx_std_17)
+add_test(NAME native_dsp COMMAND native_dsp_test)

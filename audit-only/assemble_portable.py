@@ -20,37 +20,9 @@ def inventory(z):
         req(n.casefold() not in folded and not p.is_absolute() and ".." not in p.parts and "\\" not in n and ":" not in n,"invalid member "+n)
         folded.add(n.casefold());d[n]=i
     return d
-model_specs={
-    "Russell":("JamesEarlJones","Homiebear/JamesEarlJones_445e_14240s","JamesEarlJones_445e_14240s.zip"),
-    "Joyca":("WallE","Homiebear/Wall-E","WallE.zip"),
-}
-def get_models(folder):
-    result={}
-    for old_name,(new_name,repo_id,filename) in model_specs.items():
-        api="https://huggingface.co/api/models/"+repo_id+"?blobs=true"
-        with urllib.request.urlopen(api,timeout=90) as response: info=json.load(response)
-        revision=info["sha"]
-        member=next(x for x in info["siblings"] if x["rfilename"]==filename)
-        expected_hash=member["lfs"]["sha256"]
-        archive=folder/filename
-        url="https://huggingface.co/"+repo_id+"/resolve/"+revision+"/"+filename
-        with urllib.request.urlopen(url,timeout=120) as response, archive.open("wb") as output:
-            while chunk:=response.read(1024*1024): output.write(chunk)
-        req(digest(archive)==expected_hash,"model archive hash mismatch: "+new_name)
-        with zipfile.ZipFile(archive) as mz:
-            entries=inventory(mz)
-            for suffix in ("pth","index"):
-                choices=[x for x in entries if x.lower().endswith("."+suffix) and not pathlib.PurePosixPath(x).name.startswith(("G_","D_","trained_"))]
-                req(len(choices)==1,"ambiguous "+new_name+" "+suffix+": "+str(choices))
-                data=mz.read(choices[0])
-                req(len(data)>1024,"invalid model member: "+choices[0])
-                result["RVC/models/"+old_name+"/model."+suffix]=data
-                print("MODEL_VERIFIED",new_name,suffix,metadata(data),revision,flush=True)
-    return result
+retired_prefixes=("RVC/models/Russell/","RVC/models/Joyca/")
+def retired(n):return n.startswith(retired_prefixes)
 def target(n):
-    for old_name,(new_name,_,__) in model_specs.items():
-        if n.startswith("RVC/models/"+old_name+"/"):
-            return resources+n.replace("RVC/models/"+old_name+"/","RVC/models/"+new_name+"/",1)
     if n.startswith(oldprefix):return prefix+n[len(oldprefix):]
     if n.startswith("RVC/"):return resources+n
     if n.startswith("Licenses/"):return prefix+n
@@ -73,17 +45,15 @@ source_worker_entry="RVC/RVCRealtimeVST/worker/rvc_worker.py"
 if source_worker_entry in old:
     overrides[source_worker_entry]=worker_source
 expected={}
-with tempfile.TemporaryDirectory() as d: model_replacements=get_models(pathlib.Path(d))
 out.parent.mkdir(parents=True,exist_ok=True)
 with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
     bi,ui=inventory(z),inventory(u)
     req(set(bi)==set(old),"base inventory mismatch")
-    req(set(model_replacements)<=set(bi),"old model entries missing")
-    for old_name in model_specs:
-        req({n for n in bi if n.startswith("RVC/models/"+old_name+"/")}=={n for n in model_replacements if n.startswith("RVC/models/"+old_name+"/")},"unexpected old model payload")
+    removed={n for n in bi if retired(n)}
+    req(len(removed)==4,"unexpected retired model inventory")
     req(set(overrides)<=set(bi),"source overlay missing")
     # Validate the complete destination map before compressing gigabytes.
-    mapped={name:target(name) for name in bi}
+    mapped={name:target(name) for name in bi if not retired(name)}
     req(len({n.casefold() for n in mapped.values()})==len(bi),"destination collision")
     roots=sorted({n.split("/")[0] for n in bi})
     print("SOURCE_ROOTS",roots,"MAPPED",len(mapped),flush=True)
@@ -98,13 +68,10 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
     print("CANDIDATE_WORKER_VERIFIED",worker_expected,flush=True)
     with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=6,allowZip64=True) as w:
         for i,(name,info) in enumerate(bi.items(),1):
+            if name in removed:continue
             dest=mapped[name]
             req(dest not in expected,"destination collision")
-            if name in model_replacements:
-                data=model_replacements[name]
-                req(metadata(data)!=old[name],"old model data retained: "+name)
-                w.writestr(dest,data);expected[dest]=metadata(data)
-            elif name in overrides:
+            if name in overrides:
                 data=overrides[name].read_bytes()
                 w.writestr(dest,data);expected[dest]=metadata(data)
             else:
@@ -122,15 +89,21 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
             req(dest not in expected,"HTML destination collision")
             data=(root/"integration/package/html"/(name+".html")).read_bytes()
             w.writestr(dest,data);expected[dest]=metadata(data)
+        native_files=("NativeEffects.hpp","signalsmith-stretch.h","signalsmith-linear/stft.h","signalsmith-linear/fft.h","Signalsmith-Stretch-LICENSE.txt","Signalsmith-Linear-LICENSE.txt")
+        for name in native_files:
+            dest=resources+"RVC/RVCRealtimeVST/src/echo/"+name
+            req(dest not in expected,"DSP source collision")
+            data=(root/"integration/src/echo"/name).read_bytes()
+            w.writestr(dest,data);expected[dest]=metadata(data)
         marker=resources+"portable-rvc.marker"
         data=b"RVCRealtime portable bundle v1\n"
         w.writestr(marker,data);expected[marker]=metadata(data)
 with zipfile.ZipFile(out) as z:
     actual=inventory(z)
     req(set(actual)==set(expected),"final inventory mismatch")
-    req(len(actual)==33934 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
+    req(len(actual)==33936 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
     required=[prefix+"Control.url",prefix+"README-JA.md",prefix+"Contents/x86_64-win/RVCRealtime.vst3",resources+"worker/rvc_worker.py",resources+"RVC/runtime/python.exe",resources+"RVC/infer/rtrvc.py",resources+"RVC/configs/config.py",marker]
-    for name in ("Roo","D","JamesEarlJones","WallE"):
+    for name in ("Roo","D"):
         for suffix in ("pth","index"):required.append(resources+"RVC/models/"+name+"/model."+suffix)
     required.extend(prefix+name+".html" for name in ("original","child","girl","male","robot"))
     req(set(required)<=set(actual),"required portable content missing")

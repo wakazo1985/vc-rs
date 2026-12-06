@@ -7,7 +7,7 @@
 #include "HotkeyState.hpp"
 #include <memory>
 #include <cstddef>
-#include "echo/Delay.h"
+#include "echo/NativeEffects.hpp"
 
 #include <array>
 #include <atomic>
@@ -102,11 +102,11 @@ private:
   std::string mTanuesaDirectory, mTanuesaError, mTanuesaArgs;
 #if IPLUG_DSP
   void ProcessVoiceBlock(sample** inputs, sample** outputs, int nFrames);
-  std::unique_ptr<Sherbert::Delay> mHoldEcho;
-  uint64_t mLastEchoState = 0;
+  std::unique_ptr<voicebank::NativeVoice> mNativeVoice;
+  std::unique_ptr<voicebank::HoldReverb> mHoldEcho;
+  std::atomic<int> mNativeLatency{0},mReportedLatency{0};
   int mOutputSource = -1;
   uint64_t mOutputGeneration = 0;
-  int mLastEchoSource = -1;
  #endif
   // Publish slot and generation together (low 3 bits: slot+1).
   std::atomic<uint64_t> mAudibleState {0};
