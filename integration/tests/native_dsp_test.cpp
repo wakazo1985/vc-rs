@@ -101,6 +101,33 @@ int main(){
       v.process(slot,x.data(),y.data(),rate, -8,-4,1,1);
       for(int i=0;i<rate;++i)if(std::abs(y[i])>1e-7)return 15;
     }
+    // Separate periodic vowels from broadband unvoiced consonants on
+    // the actual production DSP. A fixed carrier alone fails the latter.
+    for(int kind:{0,1}){
+      v.select(0);uint32_t seed=123;float low=0;
+      for(int i=0;i<rate*2;++i){
+        seed=1664525u*seed+1013904223u;
+        const float noise=float(seed>>8)/8388608.f-1;
+        low+=.2f*(noise-low);
+        x[i]=kind?.2f*(noise-low):.15f*std::sin(2*3.141592653589793*180*i/rate);
+      }
+      for(int p=0;p<rate*2;p+=512)v.process(4,x.data()+p,y.data()+p,std::min(512,rate*2-p),0,0,1,1);
+      double energy=0,lagError=0;
+      for(int i=rate;i<rate*2;++i){
+        if(!std::isfinite(y[i]))return 36;
+        energy+=double(y[i])*y[i];
+        const double delta=y[i]-y[i-rate/100];lagError+=delta*delta;
+      }
+      const double rms=std::sqrt(energy/rate),periodError=std::sqrt(lagError/energy);
+      std::cout<<"ROBOT_UV rate="<<rate<<" unvoiced="<<kind<<" rms="<<rms<<" lag10ms="<<periodError<<'\n';
+      if(rms<.015||rms>.2||(kind?periodError<.65:periodError>.15))return 37;
+    }
+    // A short voiced burst must not create an extended artificial syllable.
+    v.select(0);
+    for(int i=0;i<rate;++i)x[i]=i<rate/100?.15f*std::sin(2*3.141592653589793*180*i/rate):0.f;
+    v.process(4,x.data(),y.data(),rate,0,0,1,1);
+    double tail=0;for(int i=rate/20;i<rate;++i)tail+=double(y[i])*y[i];
+    std::cout<<"ROBOT_BURST_TAIL rate="<<rate<<" energy_per_sample="<<tail/(rate-rate/20)<<'\n';
     // Actual production robot response: 7 equal-level sine inputs.
     // Regression against the former 20–22 dB spectral imbalance.
     double lowest=1e9,highest=0;

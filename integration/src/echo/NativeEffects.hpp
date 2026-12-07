@@ -51,6 +51,10 @@ class NativeVoice {
   signalsmith::stretch::SignalsmithStretch<float> stretch{0};
   std::array<Band,18> analysis{},carrier{};
   std::array<float,18> env{};
+  // U/V Blend: preserve actual high-frequency consonants rather than
+  // synthesizing hiss or forcing all speech to the periodic carrier.
+  int highBandStart=18;
+  float uvBlend=0,uvSmooth=0,uvHpCoef=0,uvLow1=0,uvLow2=0;
   static constexpr size_t waveSize=2048;
   std::array<std::array<float,waveSize>,49> waves{};
   std::array<float,49> carrierHz{};
@@ -71,10 +75,12 @@ public:
     latency=stretch.inputLatency()+stretch.outputLatency();
     dry.assign(size_t(std::max(1,latency)),0.f);
     stretch.setFormantBase(0);
+    highBandStart=0;
     for(size_t i=0;i<analysis.size();++i){
       const float high=std::min(rate*.40f,8000.f);
       const float f=150.f*std::pow(high/150.f,float(i)/float(analysis.size()-1));
       analysis[i].setup(f,3.f,rate);carrier[i].setup(f,3.f,rate);
+      if(f<2500.f)highBandStart=int(i)+1;
     }
     // A prebuilt, band-limited oscillator table for every legacy Pitch value.
     // No allocation, table synthesis or alias-prone frequency changes on the
@@ -101,7 +107,9 @@ public:
       for(auto& sample:wave)sample*=norm;
     }
     carrierIndex=previousCarrierIndex=24;carrierBlend=1;carrierFrequency=100;bandShift=0;
-    attack=1-std::exp(-1/(rate*.006f));release=1-std::exp(-1/(rate*.035f));smooth=1-std::exp(-1/(rate*.010f));
+    attack=1-std::exp(-1/(rate*.003f));release=1-std::exp(-1/(rate*.022f));smooth=1-std::exp(-1/(rate*.010f));
+    uvSmooth=1-std::exp(-1/(rate*.004f));uvHpCoef=1-std::exp(-2*kPi*2000.f/rate);
+    uvBlend=uvLow1=uvLow2=0;
     select(0);
   }
   int maleLatency() const noexcept{return latency;}
@@ -113,7 +121,7 @@ public:
       stretch.reset();std::fill(dry.begin(),dry.end(),0.f);dryPos=0;priming=latency;
       pitch=formant=1000;
     }
-    if(next==4){for(auto& b:analysis)b.reset();for(auto& b:carrier)b.reset();env.fill(0);phase=0;priming=0;carrierIndex=previousCarrierIndex=24;carrierBlend=1;carrierFrequency=100;bandShift=0;}
+    if(next==4){for(auto& b:analysis)b.reset();for(auto& b:carrier)b.reset();env.fill(0);uvBlend=uvLow1=uvLow2=0;phase=0;priming=0;carrierIndex=previousCarrierIndex=24;carrierBlend=1;carrierFrequency=100;bandShift=0;}
   }
   void process(int next,const float* input,float* output,int n,float semitones,float formantShift,float mix,float gain){
     select(next);
@@ -171,11 +179,27 @@ public:
       const float carrierSample=carrierBlend>=1?sampleTable(carrierIndex):
         (1-carrierBlend)*sampleTable(previousCarrierIndex)+carrierBlend*sampleTable(carrierIndex);
       phase+=carrierFrequency*float(waveSize)/rate;if(phase>=float(waveSize))phase-=float(waveSize);
+      float totalPower=0,highPower=0,largestHigh=0;
       for(size_t k=0;k<env.size();++k){
         const float v=std::abs(analysis[k].tick(x));
         env[k]+=(v-env[k])*(v>env[k]?attack:release);
         if(env[k]<1e-9f)env[k]=0;
+        const float power=env[k]*env[k];totalPower+=power;
+        if(int(k)>=highBandStart){highPower+=power;largestHigh=std::max(largestHigh,power);}
       }
+      // Apple's EVOC U/V Blend principle: use high-pass-filtered input for
+      // unvoiced speech. Broadband high-band dominance AND spread are
+      // required, so a high-frequency single tone remains vocoded.
+      // Thresholds are measured candidate values, not Apple's proprietary DSP.
+      const float highRatio=highPower/(totalPower+1e-20f);
+      const float spread=highPower/(largestHigh+1e-20f);
+      const float targetUv=std::clamp((highRatio-.5f)/.3f,0.f,1.f)*
+                           std::clamp((spread-2.5f)/1.5f,0.f,1.f);
+      uvBlend=zeroTiny(uvBlend+(targetUv-uvBlend)*uvSmooth);
+      uvLow1=zeroTiny(uvLow1+uvHpCoef*(x-uvLow1));
+      float consonant=x-uvLow1;
+      uvLow2=zeroTiny(uvLow2+uvHpCoef*(consonant-uvLow2));
+      consonant-=uvLow2;
       // Move the voice's spectral envelope relative to the carrier filters.
       // At Formant=0 this is exactly the original per-band mapping.
       float y=0;
@@ -185,10 +209,12 @@ public:
         const auto envelope=[&](int b){return b>=0&&b<int(env.size())?env[size_t(b)]:0.f;};
         y+=((1-frac)*envelope(lo)+frac*envelope(lo+1))*carrier[k].tick(carrierSample);
       }
-      // A deterministic carrier is shaped by speech envelopes, never mixed
-      // with artificial noise or the untreated original at 100% wet.
+      // The voiced path retains the fixed-pitch robotic carrier. Only the
+      // detected unvoiced part uses actual high-pass consonant energy.
+      // No generated noise, no reverb, no extra unfiltered dry path.
       fade=std::min(1.f,fade+1/(rate*.008f));
-      const float processed=(1-smoothedMix)*x+smoothedMix*smoothedGain*(y*3.5f);
+      const float robot=(1-uvBlend)*(y*3.5f)+uvBlend*(consonant*1.1f);
+      const float processed=(1-smoothedMix)*x+smoothedMix*smoothedGain*robot;
       output[i]=smoothedMix==0.f?input[i]:protect((1-fade)*x+fade*processed);
     }
     nativeOutput=smoothedMix>1e-4f;
