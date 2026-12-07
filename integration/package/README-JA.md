@@ -10,7 +10,7 @@
 6. F7原音 / F8幼児 / F9少女 / F10低音男性（匿名インタビュー風DSP） / F11ロボット（固定キャリア・ボコーダー） / F12長押しエコー。Control.urlは任意の設定変更とログ確認用です。プラグインのロード後に開きます。http://127.0.0.1:18765/control.html
 7. たぬえさ3のオペレーションのURLタブに、Control.urlの「たぬえさ3連携」に表示される各キャラクターのURLをコピーして登録します。認証情報もURLに含まれるため、追加の引数は不要です。表示時間は3秒以上を推奨します。URLは共有しないでください。HTMLタブで使用する場合は同じ欄のHTMLファイル方式を展開し、同梱HTMLと共通引数を登録できます。固定ポート18765。
 
-エコーは300ms間隔のフィードバックディレイ。初回反復30%、以後は各反復50%（約-6dB）に減衰。原音は通常時100%、F12長押し中だけ有効、押下・解除は10msで滑らかに切り替えます。実機での聴感は未確認です。モデルは原本SHA-256で照合。モデル再配布ライセンスは未確認のため個人検証用途に限定し、第三者に再配布しないでください。
+エコーは55msの短いフィードバックディレイ。ウェットゲイン20%、フィードバック22%、反復経路のHPF 150Hz・LPF 3000Hz。原音は通常時100%、F12長押し中だけ有効、押下・解除は10msで滑らかに切り替えます。実機での聴感は未確認です。モデルは原本SHA-256で照合。モデル再配布ライセンスは未確認のため個人検証用途に限定し、第三者に再配布しないでください。
 
 公式RVC: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/tree/81eed5e8f68b6bed1789f682fe78cdd324495afc
 公式CUDA要件: requirments_cu128_py312.txt / torch 2.7.1+cu128 / torchaudio 2.7.1+cu128。
@@ -29,7 +29,7 @@
 
 
 F10はSignalsmith Stretch MIT版をVST3へ静的組込み。Pitch -8、Formant基準 -4半音（旧Formant欄は補正値）。F11は固定100Hzキャリアの12帯域ボコーダーで人工雑音を加えません。RVCモデルは幼児・少女のみ、旧モデルの4ファイルは配布対象外。旧パラメータIDと保存値を互換性のため保持し、不要なDSP側項目はControlで非表示。音質・Wave Link実機は未検証です。
-Signalsmith Stretch: https://github.com/Signalsmith-Audio/signalsmith-stretch/tree/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da ; Linear: https://github.com/Signalsmith-Audio/linear/tree/7bb1c8f36794d6980080ce817c91f8da8fe56a66 。両MITライセンスは同梱ソース内。残響の構成参考: https://www.dsprelated.com/freebooks/pasp/Artificial_Reverberation.html 。
+Signalsmith Stretch: https://github.com/Signalsmith-Audio/signalsmith-stretch/tree/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da ; Linear: https://github.com/Signalsmith-Audio/linear/tree/7bb1c8f36794d6980080ce817c91f8da8fe56a66 。両MITライセンスは同梱ソース内。
 
 幼児・少女の個別設定はPitch・Formant・INDEX・RMS Mix。Gate・Block・Crossfade・Context・F0 MethodはRVC用、Mix・Outputは共通。F10のPitch・Formant補正だけがDSP個別設定として有効です。旧ホストIDは互換性のため維持し、不要な項目はControl上に表示しません。既存の保存済み設定は維持します（旧版からの既存移行処理を除く）。
 
@@ -48,6 +48,8 @@ DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平
 
 音質修正候補: F10はSignalsmith公式presetDefault (split computation有効)とPitch -8を使用。Formant=0は独立フォルマント補正なし、非ゼロはピッチ連動の声質からの相対補正。旧版の隠れた-4加算を廃止し、既存の個別設定値・キー・モデル構成は保持。F11は18帯域、最大8kHzの帯域制限付き100Hz搬送波、Schroeder位相、1/sqrt(k)倍音振幅、RMS .40、処理ゲイン3.5へ変更。これは比較検査で帯域音量差を縮小した候補であり、聴感・実機検査の合格を意味しない。資料: https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da/README.md ; https://www.dsprelated.com/freebooks/sasp/Dudley_s_Channel_Vocoder.html ; https://doi.org/10.1088/0967-3334/36/5/895 。
 
-追加音質修正: リバーブを廃止して固定間隔エコーへ変更。AudacityのDelay既定値300ms・約-6dB/反復を参考にし、初回反復30%は二重音を弱くする調整値。原音の22%減衰を廃止。F11のtanh常時非線形加工を除去し、過大入力時だけ既存ピーク保護を適用。F10は既存修正版を維持。インパルス反復、解除・再押下、ロボットの振幅比例性を検査。資料: https://www.audacityteam.org/manual/effects/delay-and-reverb/delay/ ; https://www.dsprelated.com/freebooks/pasp/Feedback_Comb_Filters.html 。実際の声での音質は未検証。
+追加音質修正: リバーブを廃止し、旧300msの反復を55msのフィルター付き短時間ディレイに変更。原音の22%減衰を廃止。F11のtanh常時非線形加工を除去し、過大入力時だけ既存ピーク保護を適用。F10は既存修正版を維持。インパルス反復、解除・再押下、ロボットの振幅比例性を検査。資料: https://www.audacityteam.org/manual/effects/delay-and-reverb/delay/ ; https://www.dsprelated.com/freebooks/pasp/Feedback_Comb_Filters.html 。実際の声での音質は未検証。
 
 ロボット設定修正：ControlでPitch（既存ID19、0=100Hz、±24半音）とFormant（既存ID24、共鳴シフト±12半音）を表示し、F11のDSPへ接続。Pitchに応じた帯域制限付き搬送波、Formantによるスペクトル包絡移動。共通Mix 100%は加工音のみ、0%は原音のみ。既存保存値、他キャラ、エコーは維持。旧RVC専用INDEX/RMSは使わないため非表示。公式参考 https://www.ableton.com/en/manual/live-audio-effect-reference/ ; https://tal-software.com/products/tal-vocoder 。実機の聴感は未検証。
+
+エコー再修正: 300msの長い反復と無加工の反復音を廃止。Sound On Soundの短時間ボーカルディレイ、Ableton Echoのフィルター・フィードバック構成を参考にした候補値（55ms、20%、22%、150Hz/3000Hz）。設定値は公式プリセットの再現ではない。F12の解除・再押下、周波数別ウェット実測、反復減衰を検査。ロボットMix 0の原音バイパスの丸め誤差も修正。資料 https://www.soundonsound.com/techniques/digital-delay-tactics ; https://www.ableton.com/en/manual/live-audio-effect-reference/ 。聴感未確認。

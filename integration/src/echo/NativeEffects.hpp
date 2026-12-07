@@ -189,41 +189,47 @@ public:
       // with artificial noise or the untreated original at 100% wet.
       fade=std::min(1.f,fade+1/(rate*.008f));
       const float processed=(1-smoothedMix)*x+smoothedMix*smoothedGain*(y*3.5f);
-      output[i]=protect((1-fade)*x+fade*processed);
+      output[i]=smoothedMix==0.f?input[i]:protect((1-fade)*x+fade*processed);
     }
     nativeOutput=smoothedMix>1e-4f;
   }
 };
-// Fixed delay: d[n]=x[n]+g*d[n-D], y[n]=x[n]+w*d[n-D].
-// Audacity Delay default interval 0.3 s; feedback 0.5 (-6.02 dB).
-// First repeat is deliberately quieter (0.30) than the original.
+// Short, filtered vocal feedback delay. No reverb or modulation.
+// Filter only the repeated sound, not the direct voice.
 class HoldEcho {
   std::vector<float> delay;
   size_t pos=0;
   int ramp=0,rampLength=1;
   bool wasHeld=false;
-  static constexpr float feedback=.5f,repeatGain=.30f;
+  float hpState=0,lpState=0,hpCoef=0,lpCoef=0;
+  static constexpr float feedback=.22f,repeatGain=.20f;
+  void clearHistory() noexcept {
+    std::fill(delay.begin(),delay.end(),0.f);pos=0;hpState=lpState=0;
+  }
 public:
   void prepare(float sr){
     const float rate=std::max(8000.f,sr);
-    delay.assign(size_t(std::max(1,int(std::lround(rate*.300f)))),0.f);
+    delay.assign(size_t(std::max(1,int(std::lround(double(rate)*.055)))),0.f);
     rampLength=std::max(1,int(std::lround(rate*.010f)));
+    hpCoef=1-std::exp(-2*kPi*150.f/rate);
+    lpCoef=1-std::exp(-2*kPi*3000.f/rate);
     reset();
   }
-  void reset() noexcept {std::fill(delay.begin(),delay.end(),0.f);pos=0;ramp=0;wasHeld=false;}
+  void reset() noexcept {clearHistory();ramp=0;wasHeld=false;}
   bool active() const noexcept {return ramp>0;}
   float process(float input,bool held) noexcept {
     if(delay.empty())return input;
-    if(held&&!wasHeld){std::fill(delay.begin(),delay.end(),0.f);pos=0;}
+    if(held&&!wasHeld)clearHistory();
     wasHeld=held;
     if(!held&&ramp==0)return input;
     ramp=std::clamp(ramp+(held?1:-1),0,rampLength);
     const float delayed=delay[pos];
-    delay[pos]=held?zeroTiny(clean(input)+feedback*delayed):0.f;
+    hpState=zeroTiny(hpState+hpCoef*(delayed-hpState));
+    const float high=delayed-hpState;
+    lpState=zeroTiny(lpState+lpCoef*(high-lpState));
+    delay[pos]=held?zeroTiny(clean(input)+feedback*lpState):0.f;
     if(++pos==delay.size())pos=0;
-    const float wet=repeatGain*float(ramp)/float(rampLength)*delayed;
-    // Exact unity dry path when no echo is present; overload protection only
-    // when mixing an actual repeat. No added dry attenuation or diffuse tail.
+    const float wet=repeatGain*float(ramp)/float(rampLength)*lpState;
     return wet==0.f?input:protect(input+wet);
   }
 };
