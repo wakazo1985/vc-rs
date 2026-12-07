@@ -39,3 +39,5 @@ DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平
 参考: https://signalsmith-audio.com/code/stretch/ ; https://docs.juce.com/master/classjuce_1_1dsp_1_1DryWetMixer.html ; https://www.dsprelated.com/freebooks/pasp/Artificial_Reverberation.html
 
 追加監査修正：原音・DSP間の出力切替には旧音声を再生せず短い不連続補正を適用。低音男性の定常Mixは同じ遅延の信号で混合。原音・ロボットの通知遅延は0。F12の新規押下・実出力切替時に残響履歴を消去。RVC設定エラーはDSPから分離。旧ホストIDは保持。ホストの動的遅延通知対応と実際の音質は未検証。旧Delayソースは過去の監査用として保持し、現行単体試験はHoldReverbを使用します。
+
+再監査：切替補正を有界な補間へ変更、残響消去を含む最終出力段で補正。RVC変換ブロックに非有限値があれば原音へ退避し、加工音は過大振幅を制限。ライブ用途でホスト通知遅延を固定0とし、切替によるホスト再初期化を回避する設計です。RVC/低音男性そのものの処理遅延は残り、録音・DAWの自動遅延補償には適しません。実機検査は別途必要です。

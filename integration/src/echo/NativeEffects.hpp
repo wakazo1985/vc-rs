@@ -22,15 +22,19 @@ inline float protect(float x) noexcept {
 inline float zeroTiny(float x) noexcept {return std::abs(x)<1e-20f?0.f:x;}
 // Short de-click correction, no delayed copy of the outgoing voice.
 class SourceTransition {
-  float last=0,correction=0;
+  float last=0,anchor=0;
   int left=0,length=1,slot=-1;uint64_t generation=0;bool seen=false;
 public:
-  void prepare(float sr) noexcept {length=std::max(1,int(sr*.005f));last=correction=0;left=0;slot=-1;generation=0;seen=false;}
+  void prepare(float sr) noexcept {length=std::max(1,int(sr*.005f));last=anchor=0;left=0;slot=-1;generation=0;seen=false;}
   float process(float x,int source,uint64_t gen) noexcept {
+    x=clean(x);
     if(!seen){seen=true;slot=source;generation=gen;last=x;return x;}
-    if(source!=slot||gen!=generation){slot=source;generation=gen;correction=last-x;left=length;}
-    const float y=left>0?x+correction*float(left--)/float(length):x;
-    last=std::isfinite(y)?y:0.f;return last;
+    if(source!=slot||gen!=generation){slot=source;generation=gen;anchor=last;left=length;}
+    // Convex interpolation: both terms are bounded; no additive overshoot,
+    // no replay of historical speech. The anchor fades to the new live signal.
+    if(left>0){const float w=float(left--)/float(length);last=clean(w*anchor+(1-w)*x);}
+    else last=x;
+    return last;
   }
 };
 class NativeVoice {
@@ -106,7 +110,6 @@ public:
           const float delayed=dry[dryPos];dry[dryPos]=clean(input[i]);dryPos=(dryPos+1)%dry.size();
           if(priming>0)--priming;
           if(warming){output[i]=input[i];continue;}
-          fade=std::min(1.f,fade+1/(rate*.008f));
           const float processed=smoothedMix*output[i]*smoothedGain+(1-smoothedMix)*delayed;
           // Both wet and dry refer to the same delayed input; never blend live speech with delayed speech.
           output[i]=protect(processed);

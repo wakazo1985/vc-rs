@@ -102,6 +102,6 @@ int wmain(int argc,wchar_t** argv){
     controller->release();proc->release();component->terminate();component->release();host->release();factory->release();
     if(exitDll)exitDll();FreeLibrary(dll);
     std::cout<<"AUDIO_FINAL blocks="<<blocks<<" quiet="<<quiet<<" invalid="<<invalid<<" nonmono="<<nonmono<<" different_from_dry="<<dryMismatch<<" process_overrun="<<overrun<<" max_process_ms="<<maxProcessMs<<" peak="<<peak<<std::endl;
-    return blocks>0&&invalid==0&&nonmono==0&&quiet==0&&overrun==0?0:1;
+    return blocks>0&&invalid==0&&nonmono==0&&quiet==0&&overrun==0&&peak<=1.0?0:1;
   }catch(const std::exception& e){std::cerr<<"HOST_FAIL "<<e.what()<<std::endl;return 1;}
 }

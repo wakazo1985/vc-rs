@@ -9,6 +9,15 @@ int main(){
     if(std::abs(transition.process(-.25f,0,0)-.25f)>1e-6f)return 19;
     for(int i=0;i<rate/100;++i)transition.process(-.25f,0,0);
     if(transition.process(-.25f,0,0)!=-.25f)return 20;
+    // Reproduce the former additive overshoot, alternate signs and change generations.
+    transition.prepare(float(rate));
+    transition.process(.9f,3,1);transition.process(-.9f,0,2);
+    for(int i=0;i<rate/100;++i){
+      const float z=transition.process(i%2?.9f:-.9f,0,2);
+      if(!std::isfinite(z)||std::abs(z)>.900001f)return 22;
+    }
+    if(transition.process(NAN,0,2)!=0)return 23;
+    std::cout<<"TRANSITION_BOUND_PASS "<<rate<<'\n';
     voicebank::NativeVoice v;v.prepare(float(rate));
     std::vector<float> x(rate*2),y(x.size());
     for(size_t i=0;i<x.size();++i)x[i]=.15f*std::sin(2*voicebank::kPi*220.f*float(i)/rate);
@@ -57,7 +66,7 @@ int main(){
     // This is a numerical regression, not a subjective listening test.
     for(int slot:{3,4}){
       v.select(0);
-      double maximum=0,noise=0,steadyMin=1e9,steadyMax=0;
+      double maximum=0,noise=0,steadyMin=1e9,steadyMax=0,windowPower=0;int windowSamples=0;
       for(int i=0;i<rate*2;++i){
         x[i]=i<rate?.65f*std::sin(2*voicebank::kPi*180.f*i/rate)+.30f*std::sin(2*voicebank::kPi*360.f*i/rate):0.f;
       }
@@ -69,14 +78,18 @@ int main(){
           maximum=std::max(maximum,double(std::abs(y[i])));
           if(i>rate*1.8)noise=std::max(noise,double(std::abs(y[i])));
         }
-        if(p>rate/2&&p+n<rate){
-          double power=0;for(int i=p;i<p+n;++i)power+=double(y[i])*y[i];
-          const double rms=std::sqrt(power/n);
-          steadyMin=std::min(steadyMin,rms);steadyMax=std::max(steadyMax,rms);
+        // 50ms RMS windows remove carrier-phase and block-size bias.
+        for(int i=p;i<p+n;++i)if(i>=rate/2&&i<rate){
+          windowPower+=double(y[i])*y[i];++windowSamples;
+          if(windowSamples>=rate/20){
+            const double rms=std::sqrt(windowPower/windowSamples);
+            steadyMin=std::min(steadyMin,rms);steadyMax=std::max(steadyMax,rms);
+            windowPower=0;windowSamples=0;
+          }
         }
       }
       std::cout<<"DSP_STRESS "<<rate<<" slot "<<slot<<" peak "<<maximum<<" silence_peak "<<noise<<" block_rms_min "<<steadyMin<<" max "<<steadyMax<<'\n';
-      if(maximum<.01||noise>1e-4||steadyMin<1e-5||steadyMax/steadyMin>20.0)return 14;
+      if(maximum<.01||noise>1e-4||steadyMin<1e-5||steadyMax/steadyMin>2.0)return 14;
       v.select(0);
       std::fill(x.begin(),x.end(),0.f);
       v.process(slot,x.data(),y.data(),rate, -8,-4,1,1);

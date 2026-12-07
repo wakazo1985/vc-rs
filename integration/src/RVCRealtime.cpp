@@ -419,7 +419,7 @@ void RVCRealtime::OnReset()
   mHoldEcho = std::make_unique<voicebank::HoldReverb>();
   mHoldEcho->prepare(static_cast<float>(sampleRate));
   mSourceTransition.prepare(static_cast<float>(sampleRate));
-  mLastEchoState=0;mLastEchoGeneration=0;mLastEchoSource=-1;
+  mLastEchoState=0;mLastEchoGeneration=0;mLastEchoSource=-1;mOutputTransitionEpoch=0;
   mAudibleState.store(0, std::memory_order_release);
   if (mInitialReset) {
     mInitialReset = false;
@@ -433,10 +433,9 @@ void RVCRealtime::OnReset()
   SyncParametersToWorker();
   const int latency = CalculateLatencyFrames(GetParam(kBlockMs)->Value());
   mTargetDelayFrames.store(latency, std::memory_order_relaxed);
-  const int slot=GetParam(kEngine)->Bool()?mRequestedSlot.load():0;
-  const int reported=slot==3?mNativeLatency.load():slot==1||slot==2?latency:0;
-  mReportedLatency.store(reported);
-  SetLatency(reported);
+  // Live monitoring uses intentional variable effect delay, not host PDC.
+  // Fixed zero notification avoids host deactivation during character switching.
+  SetLatency(0);
 }
 
 void RVCRealtime::OnParamChange(const int paramIdx)
@@ -525,9 +524,6 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   mOutputGeneration = 0;
   mAuditRead.store(0,std::memory_order_relaxed);mAuditConverted.store(false,std::memory_order_relaxed);
   ProcessVoiceBlock(inputs, outputs, nFrames);
-  if(mControlOwner.load(std::memory_order_relaxed)&&NInChansConnected()>0&&NOutChansConnected()>0){
-    for(int i=0;i<nFrames;++i){const sample mono=static_cast<sample>(mSourceTransition.process(static_cast<float>(outputs[0][i]),mOutputSource,mOutputGeneration));for(int ch=0;ch<NOutChansConnected();++ch)outputs[ch][i]=mono;}
-  }
   mAudibleState.store((mOutputGeneration<<3)|static_cast<uint64_t>(mOutputSource+1),std::memory_order_release);
   if(nFrames>0&&NOutChansConnected()>0)mAudioCallbackId.fetch_add(1,std::memory_order_relaxed);
   if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) { finishDiagnostics(); return; }
@@ -535,11 +531,14 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   const bool held=(echoState&1u)!=0 && NInChansConnected()>0;
   // A new hold or a different actual voice must not carry over old reverb history.
   if(mOutputSource!=mLastEchoSource||mOutputGeneration!=mLastEchoGeneration||
-     (held&&echoState!=mLastEchoState))mHoldEcho->reset();
+     (held&&echoState!=mLastEchoState)){
+    mHoldEcho->reset();++mOutputTransitionEpoch;
+  }
   mLastEchoState=echoState;mLastEchoSource=mOutputSource;mLastEchoGeneration=mOutputGeneration;
-  if(!held&&!mHoldEcho->active()){finishDiagnostics();return;}
   for (int i = 0; i < nFrames; ++i) {
-    const sample mono = static_cast<sample>(mHoldEcho->process(static_cast<float>(outputs[0][i]),held));
+    const float dry=static_cast<float>(outputs[0][i]);
+    const float effected=(held||mHoldEcho->active())?mHoldEcho->process(dry,held):dry;
+    const sample mono=static_cast<sample>(mSourceTransition.process(effected,mOutputSource,mOutputTransitionEpoch));
     for (int ch = 0; ch < NOutChansConnected(); ++ch) outputs[ch][i] = mono;
   }
   finishDiagnostics();
@@ -643,6 +642,12 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     return;
   }
 
+  // Reject an entire nonfinite converted block rather than emitting corrupted audio.
+  for(int i=0;i<nFrames;++i)if(!std::isfinite(mWetOutput[i])){
+    mDiagInvalidSamples.fetch_add(1,std::memory_order_relaxed);
+    mDryWritePosition=(mDryWritePosition+nFrames)%maxDelay;
+    passthrough();return;
+  }
   mOutputSource = target;
   mOutputGeneration = outputGeneration;
   const float mix = static_cast<float>(GetParam(kDryWet)->Value() / 100.0);
@@ -650,7 +655,7 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   for (int frame = 0; frame < nFrames; ++frame) {
     const int read = (readPosition + frame) % maxDelay;
     const float wet = mWetOutput[static_cast<size_t>(frame)] * gain;
-    const sample mono = static_cast<sample>(mDryDelay[static_cast<size_t>(read)] * (1.0f - mix) + wet * mix);
+    const sample mono = static_cast<sample>(voicebank::protect(mDryDelay[static_cast<size_t>(read)] * (1.0f - mix) + wet * mix));
     for (int channel = 0; channel < nOut; ++channel)
       outputs[channel][frame] = mono;
   }
@@ -837,8 +842,6 @@ void RVCRealtime::ServiceWorkerSelection()
   const bool enabled = GetParam(kEngine)->Bool();
   const int target = enabled ?
     std::clamp(mRequestedSlot.load(std::memory_order_acquire), 0, kVoiceCount) : 0;
-  const int reported=target==3?mNativeLatency.load():target==1||target==2?CalculateLatencyFrames(GetParam(kBlockMs)->Value()):0;
-  if(mReportedLatency.exchange(reported)!=reported)SetLatency(reported);
   if (!enabled) {
     if (mWorkerStarted) {
       mWorkerGeneration.store(0, std::memory_order_release);

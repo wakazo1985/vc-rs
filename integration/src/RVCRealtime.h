@@ -104,9 +104,9 @@ private:
   void ProcessVoiceBlock(sample** inputs, sample** outputs, int nFrames);
   std::unique_ptr<voicebank::NativeVoice> mNativeVoice;
   std::unique_ptr<voicebank::HoldReverb> mHoldEcho;
-  std::atomic<int> mNativeLatency{0},mReportedLatency{0};
+  std::atomic<int> mNativeLatency{0};
   voicebank::SourceTransition mSourceTransition;
-  uint64_t mLastEchoState=0,mLastEchoGeneration=0;
+  uint64_t mLastEchoState=0,mLastEchoGeneration=0,mOutputTransitionEpoch=0;
   int mLastEchoSource=-1;
   int mOutputSource = -1;
   uint64_t mOutputGeneration = 0;
