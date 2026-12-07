@@ -1,0 +1,30 @@
+name: DSP distortion isolation
+on:
+  push:
+    branches: ['audit/dsp-distortion-20261207']
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          mkdir actual linear
+          g++ -O3 -std=c++17 -I integration/src audit-only/regression/dsp_distortion.cpp -o "$PWD/measure"
+          (cd actual && ../measure)
+          # Isolate only the robot nonlinear stage; identical carrier/filter/envelope.
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('integration/src/echo/NativeEffects.hpp')
+          s=p.read_text()
+          assert s.count('std::tanh(y*3.5f)')==1
+          p.write_text(s.replace('std::tanh(y*3.5f)','(y*3.5f)'))
+          PY
+          g++ -O3 -std=c++17 -I integration/src audit-only/regression/dsp_distortion.cpp -o "$PWD/measure-linear"
+          (cd linear && ../measure-linear)
+          python -m pip install numpy
+          python audit-only/regression/dsp_distortion.py | tee distortion.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distortion-report
+          path: distortion.txt
