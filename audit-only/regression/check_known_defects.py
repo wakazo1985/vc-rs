@@ -86,7 +86,57 @@ def shutdown():
         code="#include <iostream>\nint main(){int shutdownRetries=0,attempt=0;bool stop=true;while(attempt<6){++attempt;bool ok=attempt>=4;if("+inc+")++shutdownRetries;if("+stop+")break;if(ok)break;}std::cout<<attempt;}"
     attempts=int(compile_run(code))
     return attempts==4,dict(attempts=attempts,expected=4,scenario="initial failure plus three retries; disk recovers on fourth attempt")
+def control_timeout():
+    page=(root/"integration/src/http/control_page.hpp").read_text(encoding="utf-8")
+    helper=capture(r"(function controlFetch\(path,options=\{\}\)\{.*?\n\})",page)
+    # Test production helper with an actual stalled fetch and abort signal.
+    # Shorten only the waiting interval in the test adapter, not production.
+    harness=r"""
+const assert=require('node:assert/strict');
+let seen=0;
+const realTimeout=AbortSignal.timeout;
+AbortSignal.timeout=ms=>{assert.equal(ms,5000);return realTimeout(20);};
+let keep=setInterval(()=>{},1000);
+globalThis.fetch=(path,opts)=>{
+  assert.equal(path,'/settings');assert.equal(opts.method,'POST');seen++;
+  return Promise.resolve({text:()=>new Promise((resolve,reject)=>{
+    opts.signal.addEventListener('abort',()=>reject(opts.signal.reason),{once:true});
+  })});
+};
+""" + helper + r"""
+(async()=>{
+ try {
+   const response=await controlFetch('/settings',{method:'POST'});
+   await assert.rejects(response.text(),e=>e.name==='TimeoutError');
+   assert.equal(seen,1);
+   console.log('PASS');
+ }finally{clearInterval(keep);}
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+    got=subprocess.check_output(["node","-e",harness],text=True,timeout=10).strip()
+    return got=="PASS",dict(response_body_timeout=True,post_count=1,timeout_ms=5000)
+def stop_command():
+    import ast,runpy
+    path=root/"integration/worker/rvc_worker.py"
+    src=path.read_text(encoding="utf-8")
+    env=runpy.run_path(str(path))
+    tree=ast.parse(src)
+    fn=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="run")
+    loop=next(n for n in ast.walk(fn) if isinstance(n,ast.While))
+    stop=next(n for n in loop.body if isinstance(n,ast.If) and any(isinstance(x,ast.Break) for x in n.body))
+    condition=compile(ast.Expression(stop.test),str(path),"eval")
+    shared=bytearray(env["MAP_BYTES"])
+    env["shared"]=shared
+    write=env["write_value"]
+    write(shared,env["COMMAND_OFFSET"],"I",env["COMMAND_STOP"])
+    write(shared,8,"i",env["STATUS_READY"]) # inference completed after stop was requested
+    got=eval(condition,env)
+    write(shared,env["COMMAND_OFFSET"],"I",0)
+    normal=eval(condition,env)
+    return got and not normal and "writeAt<uint32_t>(ipc_->view, kCommandOffset, kCommandStop);" in worker,dict(late_ready_still_stops=got,normal_inference_stops=normal)
 for id,fn,kind in [
+    ("R11_control_response_timeout",control_timeout,"executed_production_javascript"),
+    ("R12_worker_stop_race",stop_command,"executed_production_condition"),
     ("R01_stale_generation",stale,"compiled_condition"),
     ("R06_html_stalled",browser,"executed_production_javascript"),
     ("R07_stereo_peak",peak,"compiled_production_loop"),

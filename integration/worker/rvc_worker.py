@@ -17,6 +17,7 @@ MAGIC = 0x50564352
 PROTOCOL_VERSION = 2
 COMMAND_OFFSET = 68
 COMMAND_RELOAD = 1
+COMMAND_STOP = 2
 HEADER_BYTES = 4096
 MAX_FRAMES = 131072
 MAP_BYTES = HEADER_BYTES + MAX_FRAMES * 4 * 2
@@ -329,7 +330,9 @@ def run(args: argparse.Namespace) -> int:
                 continue
             if result != WAIT_OBJECT_0:
                 raise OSError("WaitForSingleObject failed")
-            if read_value(shared, 8, "i") == STATUS_STOP:
+            # Check the host-owned stop command before the duplicate sequence guard.
+            # A late inference may replace STATUS_STOP with STATUS_READY.
+            if read_value(shared, COMMAND_OFFSET, "I") == COMMAND_STOP or read_value(shared, 8, "i") == STATUS_STOP:
                 break
             sequence = read_value(shared, 12, "I")
             if sequence == last_sequence:

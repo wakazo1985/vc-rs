@@ -32,6 +32,7 @@ constexpr uint32_t kProtocolVersion = 2;
 constexpr uint32_t kCommandOffset = 68;
 constexpr uint32_t kCommandInfer = 0;
 constexpr uint32_t kCommandReload = 1;
+constexpr uint32_t kCommandStop = 2;
 constexpr uint32_t kHeaderBytes = 4096;
 constexpr uint32_t kMaxFrames = 131072;
 constexpr uint32_t kMapBytes = kHeaderBytes + kMaxFrames * sizeof(float) * 2;
@@ -629,6 +630,9 @@ bool WorkerClient::stopWorker()
     }
     if (ipc_) ipc_->stopping = true;
     if (ipc_ && ipc_->view != nullptr && ipc_->requestEvent != nullptr) {
+        // Stop is a host-owned command, not a worker-owned response status.
+        // A late inference response cannot overwrite this command.
+        writeAt<uint32_t>(ipc_->view, kCommandOffset, kCommandStop);
         writeAt<int32_t>(ipc_->view, 8, -2);
         SetEvent(ipc_->requestEvent);
     }
