@@ -45,3 +45,5 @@ DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平
 完全版の分割配布は同一ビルドの全検査合格後に実行し、検査報告のSHA-256から元ZIPを確認します。過去の配布ブランチの固定artifact IDは使用しません。分割ファイルは最大300MiB、全18個。復元HTMLはChromiumで通常結合・欠損・破損・書込み失敗・キャンセル・非対応ブラウザを検査します（保存先選択と書込みはテスト代替であり、4.7GB実保存は未検証）。
 
 公式根拠: https://steinbergmedia.github.io/vst3_doc/vstinterfaces/classSteinberg_1_1Vst_1_1IAudioProcessor.html ; https://iplug2.github.io/docs/_i_plug_v_s_t3_8cpp_source.html ; https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da/README.md 。RVC推論ASTは固定公式VSTと比較し、公式GUIの10ms重複リサンプル代入だけ許容します。GPU実推論は別途必須です。
+
+音質修正候補: F10はSignalsmith公式presetDefault (split computation有効)とPitch -8を使用。Formant=0は独立フォルマント補正なし、非ゼロはピッチ連動の声質からの相対補正。旧版の隠れた-4加算を廃止し、既存の個別設定値・キー・モデル構成は保持。F11は18帯域、最大8kHzの帯域制限付き100Hz搬送波、Schroeder位相、1/sqrt(k)倍音振幅、RMS .40、処理ゲイン3.5へ変更。これは比較検査で帯域音量差を縮小した候補であり、聴感・実機検査の合格を意味しない。資料: https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da/README.md ; https://www.dsprelated.com/freebooks/sasp/Dudley_s_Channel_Vocoder.html ; https://doi.org/10.1088/0967-3334/36/5/895 。

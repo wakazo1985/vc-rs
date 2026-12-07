@@ -101,6 +101,51 @@ int main(){
       v.process(slot,x.data(),y.data(),rate, -8,-4,1,1);
       for(int i=0;i<rate;++i)if(std::abs(y[i])>1e-7)return 15;
     }
+    // Actual production robot response: 7 equal-level sine inputs.
+    // Regression against the former 20–22 dB spectral imbalance.
+    double lowest=1e9,highest=0;
+    for(int hz:{180,500,1000,2000,4000,6000,8000}){
+      v.select(0);
+      for(int i=0;i<rate*2;++i)x[i]=.15f*std::sin(2*3.141592653589793*hz*double(i)/rate);
+      for(int p=0;p<rate*2;p+=512)v.process(4,x.data()+p,y.data()+p,std::min(512,rate*2-p),0,0,1,1);
+      double sum=0;
+      for(int i=rate;i<rate*2;++i){
+        if(!std::isfinite(y[i])||std::abs(y[i])>=1.f)return 26;
+        sum+=double(y[i])*y[i];
+      }
+      const double rms=std::sqrt(sum/rate);
+      lowest=std::min(lowest,rms);highest=std::max(highest,rms);
+      if(rms<.045||rms>.16)return 27;
+      std::cout<<"ROBOT_RESPONSE rate="<<rate<<" hz="<<hz<<" rms="<<rms<<'\n';
+    }
+    const double spread=20*std::log10(highest/lowest);
+    std::cout<<"ROBOT_SPREAD rate="<<rate<<" db="<<spread<<'\n';
+    if(spread>7.0)return 28;
+    // Reproduce the harmonic vowel case from the audit with production F10.
+    // The control input's natural cycle fluctuations are not treated as bugs.
+    for(int f0:{100,137,180,220})for(int vowel:{0,1,2}){
+      const float formants[3][3]={{730,1090,2440},{300,870,2240},{270,2290,3010}};
+      double norm=0;
+      for(int i=0;i<rate*2;++i){
+        double z=0;for(int h=1;h<=40;++h){
+          double f=f0*h;if(f>=rate/2)break;
+          double weight=.02;for(int k=0;k<3;++k){double d=(f-formants[vowel][k])/(80+40*k);weight+=1/(1+d*d);}
+          z+=weight/h*std::sin(2*3.141592653589793*f*i/rate);
+        }x[i]=z;norm=std::max(norm,std::abs(z));
+      }
+      for(auto& sample:x)sample*=.35/norm;
+      v.select(0);
+      for(int p=0;p<rate*2;p+=512)v.process(3,x.data()+p,y.data()+p,std::min(512,rate*2-p),-8,0,1,1);
+      double lo=1e9,hi=0;int window=rate/20;
+      for(int p=rate;p+window<=rate*2;p+=window){
+        double sum=0;for(int i=p;i<p+window;++i){if(!std::isfinite(y[i]))return 29;sum+=double(y[i])*y[i];}
+        double rms=std::sqrt(sum/window);lo=std::min(lo,rms);hi=std::max(hi,rms);
+      }
+      if(lo<1e-5)return 30;
+      const double ripple=20*std::log10(hi/lo);
+      std::cout<<"MALE_VOWEL rate="<<rate<<" f0="<<f0<<" vowel="<<vowel<<" ripple_db="<<ripple<<'\n';
+      if(ripple>1.0)return 31;
+    }
     // Reverb must decay to exact bypass and must not inject a random signal.
     r.prepare(float(rate));double peak=0;
     for(int i=0;i<rate*2;++i){

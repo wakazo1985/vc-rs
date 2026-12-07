@@ -49,8 +49,8 @@ class NativeVoice {
     void reset() noexcept {z1=z2=0;}
   };
   signalsmith::stretch::SignalsmithStretch<float> stretch{0};
-  std::array<Band,12> analysis{},carrier{};
-  std::array<float,12> env{};
+  std::array<Band,18> analysis{},carrier{};
+  std::array<float,18> env{};
   std::array<float,2048> wave{};
   std::vector<float> dry;
   size_t dryPos=0;
@@ -62,20 +62,26 @@ class NativeVoice {
 public:
   void prepare(float sr){
     rate=std::max(8000.f,sr);
-    stretch.configure(1,int(rate*.060f),int(rate*.015f),true);
+    // Official quality preset; keep split computation for live audio.
+    stretch.presetDefault(1,rate,true);
     latency=stretch.inputLatency()+stretch.outputLatency();
     dry.assign(size_t(std::max(1,latency)),0.f);
     stretch.setFormantBase(0);
     for(size_t i=0;i<analysis.size();++i){
-      const float f=std::min(rate*.43f,150.f*std::pow(1.38f,float(i)));
+      const float high=std::min(rate*.40f,8000.f);
+      const float f=150.f*std::pow(high/150.f,float(i)/float(analysis.size()-1));
       analysis[i].setup(f,3.f,rate);carrier[i].setup(f,3.f,rate);
     }
-    // Fixed 100 Hz harmonic carrier, band-limited; no injected random noise.
-    const int harmonics=std::min(50,int(rate*.42f/100.f));
+    // Band-limited 100 Hz multisine with Schroeder phase offsets.
+    // A shallower spectrum preserves consonant bands without random noise.
+    const int harmonics=std::min(80,int(rate*.42f/100.f));
+    double energy=0;
     for(size_t i=0;i<wave.size();++i){
-      float y=0;for(int k=1;k<=harmonics;++k)y+=std::sin(2*kPi*k*float(i)/float(wave.size()))/float(k);
-      wave[i]=y*.50f;
+      float y=0;for(int k=1;k<=harmonics;++k)y+=std::cos(2*kPi*k*float(i)/float(wave.size())-kPi*k*(k-1)/harmonics)/std::sqrt(float(k));
+      wave[i]=y*.50f;energy+=double(wave[i])*wave[i];
     }
+    const float normalization=.40f/std::sqrt(energy/wave.size());
+    for(auto& sample:wave)sample*=normalization;
     attack=1-std::exp(-1/(rate*.006f));release=1-std::exp(-1/(rate*.035f));smooth=1-std::exp(-1/(rate*.010f));
     select(0);
   }
@@ -97,7 +103,7 @@ public:
     const auto updateLevels=[&](){smoothedMix+=(mix-smoothedMix)*smooth;smoothedGain+=(gain-smoothedGain)*smooth;};
     if(next==3){
       if(pitch!=semitones){stretch.setTransposeSemitones(semitones);pitch=semitones;}
-      if(formant!=formantShift){stretch.setFormantSemitones(formantShift,true);formant=formantShift;}
+      if(formant!=formantShift){stretch.setFormantSemitones(formantShift,false);formant=formantShift;}
       // Prime the stretcher using real input, but keep this entire host
       // block on the original voice until enough history exists.
       const bool warming=priming>0;
@@ -136,7 +142,7 @@ public:
       // A deterministic carrier is shaped by speech envelopes, never mixed
       // with artificial noise or the untreated original at 100% wet.
       fade=std::min(1.f,fade+1/(rate*.008f));
-      const float processed=(1-smoothedMix)*x+smoothedMix*smoothedGain*std::tanh(y*7.f);
+      const float processed=(1-smoothedMix)*x+smoothedMix*smoothedGain*std::tanh(y*3.5f);
       output[i]=protect((1-fade)*x+fade*processed);
     }
   }
