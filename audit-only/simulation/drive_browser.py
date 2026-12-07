@@ -230,7 +230,8 @@ try:
         finally:key(12,True)
         released=wait(lambda:not status()["echo"],5)
         step("physical_F12_hold_release",bool(held and released),status=status())
-        step("native_legacy_fields_hidden",all(page.locator("[name=p"+str(i)+"]").is_hidden() for i in (17,18,19,20,21,24)) and all(page.locator("[name=p"+str(i)+"]").is_visible() for i in (16,23)))
+        step("native_legacy_fields_hidden",all(page.locator("[name=p"+str(i)+"]").is_hidden() for i in (17,18,20,21)) and all(page.locator("[name=p"+str(i)+"]").is_visible() for i in (16,23,19,24)))
+        step("robot_controls_visible",page.locator("#voiceParams3 [name=p19]").is_visible() and page.locator("#voiceParams3 [name=p24]").is_visible() and "100Hz" in page.locator("#voiceParams3 label").first.inner_text())
         # Persist audio settings using the same UI, without manually editing paths.
         # Distinct Formants and existing voice values; a single shared set.
         test_params={1:24,3:0.15,4:0.2,13:18,14:0.2,15:0.3,16:-7,17:0.65,18:0.75,19:1,20:0.4,21:0.6,2:1,22:2,23:-2,24:0.5,5:-55,6:140,7:70,8:2100,9:1,10:95,11:-1}

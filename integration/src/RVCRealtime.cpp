@@ -631,8 +631,8 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     const float mix=static_cast<float>(GetParam(kDryWet)->Value()/100.0);
     const float gain=static_cast<float>(std::pow(10.0,GetParam(kOutputGain)->Value()/20.0));
     mNativeVoice->process(target,mMonoInput.data(),mWetOutput.data(),nFrames,
-      static_cast<float>(GetParam(kPitchJamesEarlJones)->Value()),
-      std::clamp(static_cast<float>(GetParam(kFormantJamesEarlJones)->Value()),-12.f,12.f),mix,gain);
+      static_cast<float>(GetParam(target==4?kPitchWallE:kPitchJamesEarlJones)->Value()),
+      std::clamp(static_cast<float>(GetParam(target==4?kFormantWallE:kFormantJamesEarlJones)->Value()),-12.f,12.f),mix,gain);
     for(int frame=0;frame<nFrames;++frame)
       for(int channel=0;channel<nOut;++channel)outputs[channel][frame]=mWetOutput[static_cast<size_t>(frame)];
     mOutputSource=mNativeVoice->ready()?target:0;

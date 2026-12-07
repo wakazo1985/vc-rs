@@ -141,6 +141,34 @@ int main(){
       std::cout<<"ROBOT_LINEARITY residual="<<ratio<<" peak="<<peak<<'\n';
       if(power<1e-6||peak>.85f||ratio>1e-3)return 32;
     }
+    if(rate==48000){
+      // Verify the actual robot DSP responds to both UI-backed parameters.
+      // Unlike a mere waveform-difference test, check the oscillator period.
+      std::vector<float> base(x.size()),higher(x.size()),shifted(x.size());
+      for(int i=0;i<rate*2;++i)x[i]=.15f*std::sin(2*3.141592653589793*180*i/rate);
+      const auto render=[&](float pitch,float formant,std::vector<float>& out){
+        v.select(0);
+        for(int p=0;p<rate*2;p+=512)v.process(4,x.data()+p,out.data()+p,std::min(512,rate*2-p),pitch,formant,1,1);
+      };
+      render(0,0,base);render(12,0,higher);render(0,6,shifted);
+      const auto lagError=[&](const std::vector<float>& out,int lag){
+        double err=0,energy=0;for(int i=rate+lag;i<rate*2;++i){
+          double d=out[i]-out[i-lag];err+=d*d;energy+=double(out[i])*out[i];
+        }return std::sqrt(err/energy);
+      };
+      const double base5=lagError(base,240),higher5=lagError(higher,240);
+      double shape=0,energy=0,dryError=0;
+      for(int i=rate;i<rate*2;++i){
+        shape+=double(shifted[i]-base[i])*(shifted[i]-base[i]);
+        energy+=double(base[i])*base[i];
+        dryError+=double(base[i]-x[i])*(base[i]-x[i]);
+      }
+      std::cout<<"ROBOT_CONTROLS base_5ms="<<base5<<" plus12_5ms="<<higher5<<" formant_delta="<<std::sqrt(shape/energy)<<" dry_delta="<<std::sqrt(dryError/energy)<<'\n';
+      if(energy<1e-6||base5<.3||higher5>.2||shape/energy<.01||dryError/energy<.3)return 33;
+      v.select(0);v.process(4,x.data(),y.data(),512,0,0,0,1);
+      if(v.ready())return 34;
+      for(int i=0;i<512;++i)if(y[i]!=x[i])return 35;
+    }
     // Reproduce the harmonic vowel case from the audit with production F10.
     // The control input's natural cycle fluctuations are not treated as bugs.
     for(int f0:{100,137,180,220})for(int vowel:{0,1,2}){

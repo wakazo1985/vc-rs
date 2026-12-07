@@ -51,7 +51,11 @@ class NativeVoice {
   signalsmith::stretch::SignalsmithStretch<float> stretch{0};
   std::array<Band,18> analysis{},carrier{};
   std::array<float,18> env{};
-  std::array<float,2048> wave{};
+  static constexpr size_t waveSize=2048;
+  std::array<std::array<float,waveSize>,49> waves{};
+  std::array<float,49> carrierHz{};
+  int carrierIndex=24,previousCarrierIndex=24;
+  float carrierBlend=1,carrierFrequency=100,bandShift=0,bandStep=1;
   std::vector<float> dry;
   size_t dryPos=0;
   float rate=48000,phase=0,attack=0,release=0,fade=0;
@@ -72,16 +76,31 @@ public:
       const float f=150.f*std::pow(high/150.f,float(i)/float(analysis.size()-1));
       analysis[i].setup(f,3.f,rate);carrier[i].setup(f,3.f,rate);
     }
-    // Band-limited 100 Hz multisine with Schroeder phase offsets.
-    // A shallower spectrum preserves consonant bands without random noise.
-    const int harmonics=std::min(80,int(rate*.42f/100.f));
-    double energy=0;
-    for(size_t i=0;i<wave.size();++i){
-      float y=0;for(int k=1;k<=harmonics;++k)y+=std::cos(2*kPi*k*float(i)/float(wave.size())-kPi*k*(k-1)/harmonics)/std::sqrt(float(k));
-      wave[i]=y*.50f;energy+=double(wave[i])*wave[i];
+    // A prebuilt, band-limited oscillator table for every legacy Pitch value.
+    // No allocation, table synthesis or alias-prone frequency changes on the
+    // realtime thread. At Pitch 0 retain the previously verified carrier.
+    const float high=std::min(rate*.40f,8000.f);
+    bandStep=std::log2(high/150.f)/float(analysis.size()-1);
+    for(int t=0;t<49;++t){
+      auto& wave=waves[t];wave.fill(0);
+      const float hz=100.f*std::exp2(float(t-24)/12.f);carrierHz[t]=hz;
+      const int harmonics=std::max(1,int(std::min(8000.f,rate*.42f)/hz));
+      // Recurrence uses double precision, with trig evaluated per harmonic.
+      for(int k=1;k<=harmonics;++k){
+        const double angle=-3.141592653589793*k*(k-1)/harmonics;
+        const double step=2*3.141592653589793*k/waveSize;
+        const double cs=std::cos(step),sn=std::sin(step),amp=.5/std::sqrt(double(k));
+        double re=std::cos(angle),im=std::sin(angle);
+        for(size_t i=0;i<waveSize;++i){
+          wave[i]+=float(amp*re);
+          const double next=re*cs-im*sn;im=im*cs+re*sn;re=next;
+        }
+      }
+      double energy=0;for(float sample:wave)energy+=double(sample)*sample;
+      const float norm=.40f/std::sqrt(energy/waveSize);
+      for(auto& sample:wave)sample*=norm;
     }
-    const float normalization=.40f/std::sqrt(energy/wave.size());
-    for(auto& sample:wave)sample*=normalization;
+    carrierIndex=previousCarrierIndex=24;carrierBlend=1;carrierFrequency=100;bandShift=0;
     attack=1-std::exp(-1/(rate*.006f));release=1-std::exp(-1/(rate*.035f));smooth=1-std::exp(-1/(rate*.010f));
     select(0);
   }
@@ -94,12 +113,20 @@ public:
       stretch.reset();std::fill(dry.begin(),dry.end(),0.f);dryPos=0;priming=latency;
       pitch=formant=1000;
     }
-    if(next==4){for(auto& b:analysis)b.reset();for(auto& b:carrier)b.reset();env.fill(0);phase=0;priming=0;}
+    if(next==4){for(auto& b:analysis)b.reset();for(auto& b:carrier)b.reset();env.fill(0);phase=0;priming=0;carrierIndex=previousCarrierIndex=24;carrierBlend=1;carrierFrequency=100;bandShift=0;}
   }
   void process(int next,const float* input,float* output,int n,float semitones,float formantShift,float mix,float gain){
     select(next);
     mix=std::clamp(mix,0.f,1.f);
-    if(firstSettings){smoothedMix=mix;smoothedGain=gain;firstSettings=false;}
+    if(firstSettings){
+      smoothedMix=mix;smoothedGain=gain;
+      if(next==4){
+        carrierIndex=previousCarrierIndex=std::clamp(int(std::lround(semitones))+24,0,48);
+        carrierFrequency=carrierHz[carrierIndex];carrierBlend=1;
+        bandShift=std::clamp(formantShift,-12.f,12.f)/(12.f*bandStep);
+      }
+      firstSettings=false;
+    }
     const auto updateLevels=[&](){smoothedMix+=(mix-smoothedMix)*smooth;smoothedGain+=(gain-smoothedGain)*smooth;};
     if(next==3){
       if(pitch!=semitones){stretch.setTransposeSemitones(semitones);pitch=semitones;}
@@ -125,19 +152,38 @@ public:
       }
       return;
     }
-    nativeOutput=true;
+    const int targetCarrier=std::clamp(int(std::lround(semitones))+24,0,48);
+    if(targetCarrier!=carrierIndex){
+      previousCarrierIndex=carrierIndex;carrierIndex=targetCarrier;carrierBlend=0;
+    }
+    const float targetShift=std::clamp(formantShift,-12.f,12.f)/(12.f*bandStep);
     for(int i=0;i<n;++i){
       updateLevels();
+      carrierFrequency+=(carrierHz[carrierIndex]-carrierFrequency)*smooth;
+      carrierBlend=std::min(1.f,carrierBlend+1/(rate*.010f));
+      bandShift+=(targetShift-bandShift)*smooth;
       const float x=clean(input[i]);
       const auto p=static_cast<size_t>(phase);
-      const float carrierSample=wave[p]+(phase-float(p))*(wave[(p+1)%wave.size()]-wave[p]);
-      phase+=100.f*float(wave.size())/rate;if(phase>=float(wave.size()))phase-=float(wave.size());
-      float y=0;
+      const auto sampleTable=[&](int index){
+        const auto& table=waves[index];
+        return table[p]+(phase-float(p))*(table[(p+1)%waveSize]-table[p]);
+      };
+      const float carrierSample=carrierBlend>=1?sampleTable(carrierIndex):
+        (1-carrierBlend)*sampleTable(previousCarrierIndex)+carrierBlend*sampleTable(carrierIndex);
+      phase+=carrierFrequency*float(waveSize)/rate;if(phase>=float(waveSize))phase-=float(waveSize);
       for(size_t k=0;k<env.size();++k){
         const float v=std::abs(analysis[k].tick(x));
         env[k]+=(v-env[k])*(v>env[k]?attack:release);
         if(env[k]<1e-9f)env[k]=0;
-        y+=env[k]*carrier[k].tick(carrierSample);
+      }
+      // Move the voice's spectral envelope relative to the carrier filters.
+      // At Formant=0 this is exactly the original per-band mapping.
+      float y=0;
+      for(size_t k=0;k<env.size();++k){
+        const float index=float(k)-bandShift;
+        const int lo=int(std::floor(index));const float frac=index-lo;
+        const auto envelope=[&](int b){return b>=0&&b<int(env.size())?env[size_t(b)]:0.f;};
+        y+=((1-frac)*envelope(lo)+frac*envelope(lo+1))*carrier[k].tick(carrierSample);
       }
       // A deterministic carrier is shaped by speech envelopes, never mixed
       // with artificial noise or the untreated original at 100% wet.
@@ -145,6 +191,7 @@ public:
       const float processed=(1-smoothedMix)*x+smoothedMix*smoothedGain*(y*3.5f);
       output[i]=protect((1-fade)*x+fade*processed);
     }
+    nativeOutput=smoothedMix>1e-4f;
   }
 };
 // Fixed delay: d[n]=x[n]+g*d[n-D], y[n]=x[n]+w*d[n-D].
