@@ -21,7 +21,8 @@ def inventory(z):
         folded.add(n.casefold());d[n]=i
     return d
 retired_prefixes=("RVC/models/Russell/","RVC/models/Joyca/")
-def retired(n):return n.startswith(retired_prefixes)
+retired_sources=("RVC/RVCRealtimeVST/src/echo/Delay.cpp","RVC/RVCRealtimeVST/src/echo/Delay.h")
+def retired(n):return n.startswith(retired_prefixes) or n in retired_sources
 def target(n):
     if n.startswith(oldprefix):return prefix+n[len(oldprefix):]
     if n.startswith("RVC/"):return resources+n
@@ -34,7 +35,7 @@ report=json.loads(manifest.read_text(encoding="utf-8"))
 req(report["inner_sha256"]==basehash,"wrong report")
 old=report["all_file_manifest"]
 req(len(old)==33928,"wrong baseline inventory")
-changed=["RVCRealtime.cpp","RVCRealtime.h","WorkerClient.cpp","WorkerClient.hpp","http/control_page.hpp","http/LocalControl.hpp","echo/Delay.cpp","echo/Delay.h"]
+changed=["RVCRealtime.cpp","RVCRealtime.h","WorkerClient.cpp","WorkerClient.hpp","http/control_page.hpp","http/LocalControl.hpp"]
 overrides={"RVC/RVCRealtimeVST/src/"+p:root/"integration/src"/p for p in changed}
 overrides["README-JA.md"]=root/"integration/package/README-JA.md"
 # Keep the embedded build configuration in sync with the binary latency policy.
@@ -53,7 +54,7 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
     bi,ui=inventory(z),inventory(u)
     req(set(bi)==set(old),"base inventory mismatch")
     removed={n for n in bi if retired(n)}
-    req(len(removed)==4,"unexpected retired model inventory")
+    req(len(removed)==6 and set(retired_sources)<=removed,"unexpected retired model/source inventory")
     req(set(overrides)<=set(bi),"source overlay missing")
     # Validate the complete destination map before compressing gigabytes.
     mapped={name:target(name) for name in bi if not retired(name)}
@@ -106,7 +107,8 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
 with zipfile.ZipFile(out) as z:
     actual=inventory(z)
     req(set(actual)==set(expected),"final inventory mismatch")
-    req(len(actual)==len(old)-len(removed)+5+len(native_files)+1==33936 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
+    req(len(actual)==len(old)-len(removed)+5+len(native_files)+1==33934 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
+    req(not any(resources+n in actual for n in retired_sources),"retired Delay implementation retained")
     req(not any(n.startswith(resources+"RVC/models/"+name+"/") for n in actual for name in ("Russell","Joyca","JamesEarlJones","WallE")),"retired model payload retained")
     required=[prefix+"Control.url",prefix+"README-JA.md",prefix+"Contents/x86_64-win/RVCRealtime.vst3",resources+"worker/rvc_worker.py",resources+"RVC/runtime/python.exe",resources+"RVC/infer/rtrvc.py",resources+"RVC/configs/config.py",marker]
     for name in ("Roo","D"):

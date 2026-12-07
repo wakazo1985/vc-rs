@@ -17,6 +17,12 @@ int main(){
       if(!std::isfinite(z)||std::abs(z)>.900001f)return 22;
     }
     if(transition.process(NAN,0,2)!=0)return 23;
+    // Disconnect/reconnect input bus: no old anchor is allowed on restart.
+    transition.prepare(float(rate));
+    transition.process(.75f,3,1);
+    transition.reset();
+    if(transition.process(0.f,-1,2)!=0.f)return 24;
+    if(transition.process(0.f,-1,2)!=0.f)return 25;
     std::cout<<"TRANSITION_BOUND_PASS "<<rate<<'\n';
     voicebank::NativeVoice v;v.prepare(float(rate));
     std::vector<float> x(rate*2),y(x.size());

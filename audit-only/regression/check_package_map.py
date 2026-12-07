@@ -10,6 +10,7 @@ def statement(body,name):
 defs=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ("req","retired","target")]
 defs.extend(statement(tree.body,n) for n in ("prefix","oldprefix","resources","retired_prefixes") if n!="resources")
 defs.append(statement(tree.body,"resources"))
+defs.append(statement(tree.body,"retired_sources"))
 # The top-level "with" owns the source and destination inventory checks.
 body=next(n.body for n in tree.body if isinstance(n,ast.With) and any(assignment(s,"mapped") for s in n.body))
 start=body.index(statement(body,"removed"))
@@ -20,7 +21,7 @@ bi=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))["all_file_m
 assert len(bi)==33928
 scope={"bi":bi}
 exec(compile(ast.Module(body=defs+nodes,type_ignores=[]),str(src),"exec"),scope)
-assert len(scope["removed"])==4 and len(scope["mapped"])==33924
+assert len(scope["removed"])==6 and len(scope["mapped"])==33922
 # A real case-insensitive destination collision must still fail.
 bad=dict(bi)
 key=next(n for n in bad if n.startswith("RVC/") and not scope["retired"](n))

@@ -26,6 +26,7 @@ class SourceTransition {
   int left=0,length=1,slot=-1;uint64_t generation=0;bool seen=false;
 public:
   void prepare(float sr) noexcept {length=std::max(1,int(sr*.005f));last=anchor=0;left=0;slot=-1;generation=0;seen=false;}
+  void reset() noexcept {last=anchor=0;left=0;slot=-1;generation=0;seen=false;}
   float process(float x,int source,uint64_t gen) noexcept {
     x=clean(x);
     if(!seen){seen=true;slot=source;generation=gen;last=x;return x;}

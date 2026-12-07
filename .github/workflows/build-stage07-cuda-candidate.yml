@@ -159,7 +159,12 @@ jobs:
           Copy-Item integration/src/WorkerClient.hpp RVC-Official/RVCRealtimeVST/src/
           Copy-Item integration/worker/rvc_worker.py RVC-Official/RVCRealtimeVST/worker/
           Copy-Item integration/src/HotkeyState.hpp RVC-Official/RVCRealtimeVST/src/
-          Copy-Item integration/src/echo RVC-Official/RVCRealtimeVST/src/ -Recurse
+          $echoDest = 'RVC-Official/RVCRealtimeVST/src/echo'
+          New-Item -ItemType Directory -Force $echoDest | Out-Null
+          foreach ($name in @('NativeEffects.hpp','signalsmith-stretch.h','signalsmith-linear','Signalsmith-Stretch-LICENSE.txt','Signalsmith-Linear-LICENSE.txt')) {
+            Copy-Item "integration/src/echo/$name" $echoDest -Recurse
+          }
+          if (Test-Path "$echoDest/Delay.cpp") { throw 'Retired Delay implementation copied' }
           Copy-Item integration/src/http RVC-Official/RVCRealtimeVST/src/ -Recurse
           Copy-Item integration/config.h RVC-Official/RVCRealtimeVST/config.h
           Copy-Item integration/tools/vst2_smoke.cpp RVC-Official/RVCRealtimeVST/tools/
@@ -174,7 +179,7 @@ jobs:
             $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
             if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
           }
-          $added = @('src/HotkeyState.hpp','src/echo/Delay.cpp','src/echo/Delay.h','src/echo/LICENSE','src/echo/SOURCE.md','src/echo/NativeEffects.hpp','src/echo/signalsmith-stretch.h','src/echo/signalsmith-linear/stft.h','src/echo/signalsmith-linear/fft.h','src/echo/Signalsmith-Stretch-LICENSE.txt','src/echo/Signalsmith-Linear-LICENSE.txt','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
+          $added = @('src/HotkeyState.hpp','src/echo/NativeEffects.hpp','src/echo/signalsmith-stretch.h','src/echo/signalsmith-linear/stft.h','src/echo/signalsmith-linear/fft.h','src/echo/Signalsmith-Stretch-LICENSE.txt','src/echo/Signalsmith-Linear-LICENSE.txt','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
           foreach ($relative in $added) {
             $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
             $file = Join-Path 'RVCRealtimeVST' $relative
