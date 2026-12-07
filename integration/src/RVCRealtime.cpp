@@ -781,9 +781,19 @@ void RVCRealtime::ServiceLocalControl()
   auto command = mLocalControl->Take();
   const char* result = nullptr;
   if (command.kind == voicebank::ControlCommand::Select) {
-    if (command.slot != mRequestedSlot.load(std::memory_order_relaxed))
+    const int before=mRequestedSlot.load(std::memory_order_acquire);
+    if (command.slot != before)
       SetParameterValue(kCharacter, static_cast<double>(command.slot) / kVoiceCount);
-    result = "selected";
+    const int after=mRequestedSlot.load(std::memory_order_acquire);
+    // Record receipt separately from actual DSP/worker output. Do not log
+    // capabilities or reload an already selected, healthy voice.
+    mLocalControl->RecordDiagnostic("control_select requested="+std::to_string(command.slot)+
+      " before="+std::to_string(before)+" after="+std::to_string(after)+
+      " configured="+std::to_string(mConfiguredSlot.load())+
+      " audible="+std::to_string(AudibleSlot(mAudibleState.load()))+
+      " warmup="+StartupWarmupState()+" generation="+std::to_string(mWorkerGeneration.load())+
+      " worker_status="+std::to_string(mWorker.status()));
+    result = after==command.slot?"selected":"select_failed";
   } else if (command.kind == voicebank::ControlCommand::SaveKeys) {
     result = SetHotkeyMapping(command.keys) ? "saved" : "save_failed";
   } else if (command.kind == voicebank::ControlCommand::SaveSettings) {
@@ -924,10 +934,14 @@ void RVCRealtime::ServiceWorkerSelection()
     ApplyVoiceParameters(target - 1);
     // Reuse the prepared first model (even if still loading) without a second
     // request. Other selections and warmup errors use the existing reload/retry.
-    if(target==1&&mStartupWarmGeneration&&!mWorker.errorForGeneration(mStartupWarmGeneration))
+    const bool reuseWarm=target==1&&mStartupWarmGeneration&&!mWorker.errorForGeneration(mStartupWarmGeneration);
+    if(reuseWarm)
       generation=mStartupWarmGeneration;
     else
       generation=mWorker.selectModel(mModelPaths[target - 1].Get(), mIndexPaths[target - 1].Get());
+    if(mLocalControl)mLocalControl->RecordDiagnostic("worker_select slot="+std::to_string(target)+
+      " generation="+std::to_string(generation)+" reuse_prewarm="+std::to_string(reuseWarm)+
+      " worker_status="+std::to_string(mWorker.status()));
     mStartupWarmGeneration=0;
   }
   mWorkerGeneration.store(generation, std::memory_order_release);

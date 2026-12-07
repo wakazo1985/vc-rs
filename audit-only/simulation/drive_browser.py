@@ -132,8 +132,11 @@ try:
             frame.wait_for(state="attached",timeout=15000)
             result=frame.get_attribute("data-result")
             selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
-            actual=slot<3 or bool(wait(lambda:status()["output_slot"]==slot and not status()["worker_error"],15))
-            step("tanuesa_embedded_"+names[slot],result=="accepted" and bool(selected) and actual,result=result,selected=status()["selected"])
+            # GPU-free runner can only check command delivery for RVC slots;
+            # explicitly distinguish it from real converted output.
+            observed=status()
+            actual=slot in (1,2) or bool(wait(lambda:status()["output_slot"]==slot and not status()["worker_error"],15))
+            step("tanuesa_embedded_"+names[slot],result=="accepted" and bool(selected) and actual,result=result,selected=observed["selected"],output_slot=observed["output_slot"],audio_verified=slot not in (1,2) and actual)
             frame_page.close()
         # User-supplied Tanuesa ZIP: forOBS3.html lines 1232-1276.
         # Non-YouTube URL branch assigns src and appends a hidden iframe.
@@ -193,9 +196,10 @@ try:
                             result="timeout"
                             events.append({"error":type(exc).__name__})
                         selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
-                        actual=slot<3 or bool(wait(lambda:status()["output_slot"]==slot and not status()["worker_error"],15))
+                        observed=status()
+                        actual=slot in (1,2) or bool(wait(lambda:status()["output_slot"]==slot and not status()["worker_error"],15))
                         step("tanuesa_url_"+parent+"_"+names[slot],result=="accepted" and bool(selected) and actual,
-                             result=result,selected=status()["selected"],events=list(events))
+                             result=result,selected=observed["selected"],output_slot=observed["output_slot"],audio_verified=slot not in (1,2) and actual,events=list(events))
                 finally:
                     frame_page.close()
         finally:

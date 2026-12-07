@@ -53,3 +53,5 @@ DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平
 ロボット設定修正：ControlでPitch（既存ID19、0=100Hz、±24半音）とFormant（既存ID24、共鳴シフト±12半音）を表示し、F11のDSPへ接続。Pitchに応じた帯域制限付き搬送波、Formantによるスペクトル包絡移動。共通Mix 100%は加工音のみ、0%は原音のみ。既存保存値、他キャラ、エコーは維持。旧RVC専用INDEX/RMSは使わないため非表示。公式参考 https://www.ableton.com/en/manual/live-audio-effect-reference/ ; https://tal-software.com/products/tal-vocoder 。実機の聴感は未検証。
 
 エコー再修正: 300msの長い反復と無加工の反復音を廃止。Sound On Soundの短時間ボーカルディレイ、Ableton Echoのフィルター・フィードバック構成を参考にした候補値（55ms、20%、22%、150Hz/3000Hz）。設定値は公式プリセットの再現ではない。F12の解除・再押下、周波数別ウェット実測、反復減衰を検査。ロボットMix 0の原音バイパスの丸め誤差も修正。資料 https://www.soundonsound.com/techniques/digital-delay-tactics ; https://www.ableton.com/en/manual/live-audio-effect-reference/ 。聴感未確認。
+
+幼児たぬえさ診断: control_select に要求・反映前後・実出力・準備状態・世代、worker_select にモデル選択・事前準備再利用・世代を追加。認証トークンは記録しない。GPUなしの統合検査では幼児・少女の操作受付と実変換を区別し、audio_verified=falseと記録。実機での幼児不反応の原因はログで特定する必要がある。
