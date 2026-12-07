@@ -234,6 +234,9 @@ try:
         finally:key(12,True)
         released=wait(lambda:not status()["echo"],5)
         step("physical_F12_hold_release",bool(held and released),status=status())
+        echo_log=fetch("/diagnostics/recent")
+        wet_peaks=[float(n) for n in re.findall(r"echo_wet_peak=([0-9.]+)",echo_log)]
+        step("physical_F12_actual_wet_signal",bool(wet_peaks) and max(wet_peaks)>.001,peak=max(wet_peaks,default=0.0))
         step("native_legacy_fields_hidden",all(page.locator("[name=p"+str(i)+"]").is_hidden() for i in (17,18,20,21)) and all(page.locator("[name=p"+str(i)+"]").is_visible() for i in (16,23,19,24)))
         step("robot_controls_visible",page.locator("#voiceParams3 [name=p19]").is_visible() and page.locator("#voiceParams3 [name=p24]").is_visible() and "100Hz" in page.locator("#voiceParams3 label").first.inner_text())
         # Persist audio settings using the same UI, without manually editing paths.

@@ -91,6 +91,16 @@ jobs:
           node-version: '22'
       - name: Require all known-defect regressions
         run: python3 audit-only/regression/check_known_defects.py regression-report/known-defects.json
+      - name: Render actual production DSP on spoken speech
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq espeak-ng ffmpeg
+          mkdir -p regression-report/speech
+          espeak-ng -v en-us -s 150 -w /tmp/speech.wav "This is a robot voice test. Please check every word, including the sounds of six, seven, and eight. The microphone echo should be clearly audible, without artificial background noise."
+          ffmpeg -hide_banner -loglevel error -y -i /tmp/speech.wav -ar 48000 -ac 1 -f s16le /tmp/speech.raw
+          c++ -std=c++17 -O2 audit-only/robot_speech_render.cpp -o /tmp/render
+          /tmp/render /tmp/speech.raw regression-report/speech
+          python3 audit-only/verify_speech_render.py regression-report/speech
       - uses: actions/upload-artifact@v4
         if: always()
         with:
