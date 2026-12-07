@@ -1,0 +1,15 @@
+name: DSP root cause numerical sweep
+on:
+  push:
+    branches: ['audit/dsp-root-cause-20261207']
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -O3 -std=c++17 -I integration/src audit-only/regression/dsp_root_cause.cpp -o dsp-root-cause
+      - run: ./dsp-root-cause | tee dsp-root-cause.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DSP-root-cause-measurements
+          path: dsp-root-cause.txt
