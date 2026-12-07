@@ -1,6 +1,6 @@
 #pragma once
 // Native voice effects: Signalsmith Stretch (MIT, see bundled licenses);
-// fixed-carrier channel vocoder; single feedback delay for held echo.
+// LPC TalkBox with unvoiced input preservation; independent held echo.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -48,6 +48,26 @@ class RobotTalkBox {
   std::array<float,1600> car0{},car1{},window{},buf0{},buf1{},warped{};
   int N=1,O=1,pos=0,K=0;
   float emphasis=0,FX=0,formantRatio=1;
+  float unvoiced0=0,unvoiced1=0,unvoicedOut=0;
+  // Score the original analysis frame BEFORE applying formant warping.
+  // Periodicity rather than a high-frequency level threshold distinguishes
+  // a voiced harmonic tone from aperiodic consonants. Reference: UIUC
+  // ECE401 LPC vocoder exercise, autocorrelation criterion 0.25.
+  // The upper transition threshold is an adapter design choice.
+  float unvoicedWeight(const float* samples,int n)const noexcept{
+    const float fs=rate*.5f;
+    const int stride=std::max(1,int(fs/6000.f));
+    const int firstLag=std::max(1,int(fs/400.f));
+    const int lastLag=std::min(n/2,int(fs/70.f));
+    float best=0.f;
+    for(int lag=firstLag;lag<=lastLag;lag+=stride){
+      double xy=0,xx=0,yy=0;
+      for(int i=0;i<n-lag;i+=stride){const double a=samples[i],b=samples[i+lag];xy+=a*b;xx+=a*a;yy+=b*b;}
+      if(xx>1e-12&&yy>1e-12)best=std::max(best,float(xy/std::sqrt(xx*yy)));
+    }
+    const float t=std::clamp((best-.25f)/.35f,0.f,1.f);
+    return 1.f-t*t*(3.f-2.f*t);
+  }
   float d0=0,d1=0,d2=0,d3=0,d4=0,u0=0,u1=0,u2=0,u3=0,u4=0;
   float rate=48000,phase=0,frequency=100,levelCoef=0,wetPower=0,dryPower=0;
   std::vector<float> dry;
@@ -150,6 +170,7 @@ public:
     buf0.fill(0);buf1.fill(0);car0.fill(0);car1.fill(0);
     d0=d1=d2=d3=d4=u0=u1=u2=u3=u4=0;pos=K=0;emphasis=FX=0;
     phase=0;frequency=100;dryPos=0;wetPower=dryPower=0;
+    unvoiced0=unvoiced1=unvoicedOut=0;
     std::fill(dry.begin(),dry.end(),0.f);warm=2*N;first=true;
   }
   // Polynomial band-limited saw oscillator, continuous phase, no random noise.
@@ -173,23 +194,31 @@ public:
       int p0=pos,p1=(pos+N/2)%N;
       car0[p0]=car1[p1]=x;
       x=voice-emphasis;emphasis=voice;
-      float w=window[p0];FX=buf0[p0]*w;buf0[p0]=x*w;
-      if(++p0>=N){lpc(buf0.data(),car0.data(),N,O);p0=0;}
-      w=1-w;FX+=buf1[p1]*w;buf1[p1]=x*w;
-      if(++p1>=N){lpc(buf1.data(),car1.data(),N,O);}
+      float w=window[p0];FX=buf0[p0]*w*(1-unvoiced0);buf0[p0]=x*w;
+      unvoicedOut=w*unvoiced0+(1-w)*unvoiced1;
+      if(++p0>=N){unvoiced0=unvoicedWeight(buf0.data(),N);lpc(buf0.data(),car0.data(),N,O);p0=0;}
+      w=1-w;FX+=buf1[p1]*w*(1-unvoiced1);buf1[p1]=x*w;
+      if(++p1>=N){unvoiced1=unvoicedWeight(buf1.data(),N);lpc(buf1.data(),car1.data(),N,O);}
       pos=p0;
     }
     p=u0+h0*FX;u0=u1;u1=zeroTiny(FX-h0*p);
     q=u2+h1*u4;u2=u3;u3=zeroTiny(u4-h1*q);u4=FX;
     const float wet=.5f*(p+q); // upstream full-wet parameter taper
     const float delayed=dry[dryPos];dry[dryPos]=voice;dryPos=(dryPos+1)%dry.size();
+    // Do not increase the voiced gain because the unvoiced portion was
+    // deliberately removed from the periodic excitation. Compare like energy.
+    const float voicedDry=delayed*(1-unvoicedOut);
     wetPower=zeroTiny(wetPower+levelCoef*(wet*wet-wetPower));
-    dryPower=zeroTiny(dryPower+levelCoef*(delayed*delayed-dryPower));
+    dryPower=zeroTiny(dryPower+levelCoef*(voicedDry*voicedDry-dryPower));
     if(warm>0){--warm;return voice;}
     // Match average speech energy, but never amplify by more than 12 dB.
     // Unlike a hard gate, this preserves onset/consonants without new hiss.
     const float normal=std::clamp(std::sqrt((dryPower+1e-10f)/(wetPower+1e-10f)),.25f,4.f);
-    return mix==0?voice:protect((1-mix)*delayed+mix*gain*wet*normal);
+    // The actual delayed consonant is retained, not recreated by the
+    // fixed oscillator. Complementary overlap weights preserve timing;
+    // no synthetic noise or second independently delayed dry signal.
+    const float processed=wet*normal+unvoicedOut*delayed;
+    return mix==0?voice:protect((1-mix)*delayed+mix*gain*processed);
   }
 };
 

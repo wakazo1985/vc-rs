@@ -60,3 +60,5 @@ DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平
 参考: https://github.com/pluginguru/mda-effects/tree/66d0536c142af567bb2fe4f547aa61379faaca00 ; https://cdn.roland.com/assets/media/pdf/COSM_EffectsList_E_.pdf#page=15 ; https://manual.audacityteam.org/man/echo.html 。
 
 mda TalkBox MIT license: Contents/Resources/RVC/RVCRealtimeVST/src/echo/mda-TalkBox-LICENSE.txt
+
+ロボット追加修正: 固定搬送波による無声音の再合成を抑え、実入力の無声音成分をLPC出力と同じ遅延で保持。窓ごとの正規化自己相関を使用（0.25はUIUCのLPC資料を参考、上限0.60と補間方式は実装上の候補）。人工雑音は生成しない。音量正規化は有声音成分と比較。既存のPitch/Formant、F10、F12は維持。合成無声音の波形相関・周期性・出力エネルギーを検査するが、実際の日本語の聴感やWALL-Eとの一致を保証するものではない。参考 https://courses.physics.illinois.edu/ece401/fa2020/mp5overview.html ; https://support.apple.com/en-ie/guide/logicpro/lgsifc368933/mac

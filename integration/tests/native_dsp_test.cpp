@@ -101,6 +101,27 @@ int main(){
       v.process(slot,x.data(),y.data(),rate, -8,-4,1,1);
       for(int i=0;i<rate;++i)if(std::abs(y[i])>1e-7)return 15;
     }
+    // Test specifically the missing consonant path. A reproducible
+    // aperiodic, high-frequency signal represents an unvoiced segment;
+    // the previous fixed oscillator cannot retain its actual waveform.
+    v.select(0);
+    uint32_t noiseSeed=123456789;float previousNoise=0;
+    for(int i=0;i<rate*2;++i){
+      noiseSeed=noiseSeed*1664525u+1013904223u;
+      const float z=float(noiseSeed>>8)/8388608.f-1.f;
+      x[i]=.08f*(z-previousNoise);previousNoise=z;
+    }
+    for(int p=0;p<rate*2;p+=256)v.process(4,x.data()+p,y.data()+p,std::min(256,rate*2-p),0,0,1,1);
+    double xy=0,xx=0,yy=0,periodError=0;
+    for(int i=rate;i<2*rate;++i){
+      const double a=x[i-v.robotLatency()],b=y[i];
+      if(!std::isfinite(b))return 38;
+      xx+=a*a;yy+=b*b;xy+=a*b;
+      const double d=b-y[i-rate/100];periodError+=d*d;
+    }
+    const double consonantCorr=xy/std::sqrt(xx*yy);
+    std::cout<<"ROBOT_UNVOICED rate="<<rate<<" delayed_input_correlation="<<consonantCorr<<" periodic_error="<<std::sqrt(periodError/yy)<<'\n';
+    if(!std::isfinite(consonantCorr)||consonantCorr<.8||std::sqrt(periodError/yy)<.8||yy/xx<.25)return 39;
     // The former fixed-band tests do not apply to an LPC resynthesizer.
     // Verify different vowels remain distinct, output is finite and audible,
     // carrier pitch controls the resynthesis and Formant changes its envelope.
