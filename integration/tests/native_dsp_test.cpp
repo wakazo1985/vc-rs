@@ -4,6 +4,11 @@
 #include <cmath>
 int main(){
   for(int rate:{44100,48000,96000}){
+    voicebank::SourceTransition transition;transition.prepare(float(rate));
+    if(transition.process(.25f,3,0)!=.25f)return 18;
+    if(std::abs(transition.process(-.25f,0,0)-.25f)>1e-6f)return 19;
+    for(int i=0;i<rate/100;++i)transition.process(-.25f,0,0);
+    if(transition.process(-.25f,0,0)!=-.25f)return 20;
     voicebank::NativeVoice v;v.prepare(float(rate));
     std::vector<float> x(rate*2),y(x.size());
     for(size_t i=0;i<x.size();++i)x[i]=.15f*std::sin(2*voicebank::kPi*220.f*float(i)/rate);
@@ -71,7 +76,7 @@ int main(){
         }
       }
       std::cout<<"DSP_STRESS "<<rate<<" slot "<<slot<<" peak "<<maximum<<" silence_peak "<<noise<<" block_rms_min "<<steadyMin<<" max "<<steadyMax<<'\n';
-      if(maximum<.01||noise>1e-4||steadyMin<1e-5)return 14;
+      if(maximum<.01||noise>1e-4||steadyMin<1e-5||steadyMax/steadyMin>20.0)return 14;
       v.select(0);
       std::fill(x.begin(),x.end(),0.f);
       v.process(slot,x.data(),y.data(),rate, -8,-4,1,1);
@@ -85,6 +90,8 @@ int main(){
       if(!std::isfinite(z)||std::abs(z)>=1)return 16;
       peak=std::max(peak,double(std::abs(z)));
     }
+    r.reset();
+    for(int i=0;i<rate;++i)if(r.process(0,true)!=0)return 21;
     for(int i=0;i<rate/20;++i)r.process(0,false);
     for(int i=0;i<rate;++i)if(r.process(0,true)!=0)return 17;
     std::cout<<"REVERB_STRESS "<<rate<<" peak "<<peak<<" silence=0\n";

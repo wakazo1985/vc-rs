@@ -373,12 +373,13 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
                                               IText(12.f, kAmber, "Roboto-Regular", EAlign::Near)), kCtrlStatusDetail);
 
     // Four independent controls per voice; seven common controls exactly once.
-    const char* titles[]={"ROO","D","JAMES EARL JONES","WALL-E"};
+    const char* titles[]={"ROO","D","LOW MALE DSP","ROBOT DSP"};
     const char* labels[]={"PITCH","FORMANT","INDEX","RMS MIX","GATE","BLOCK","CROSSFADE","CONTEXT","F0 METHOD","MIX","OUTPUT"};
     for(int voice=0;voice<kVoiceCount;++voice){
       const float x=18.f+voice*188.f;
       graphics->AttachControl(new ITextControl(IRECT(x,295.f,x+180.f,319.f),titles[voice],IText(12.f,kMuted,"Roboto-Regular",EAlign::Center)));
       for(int item=0;item<kIndividualParameterCount;++item){
+        if(voice==3||(voice==2&&item>=2))continue; // compatibility IDs are not active DSP controls
         const int id=kVoiceParameterIds[voice][item];
         const float y=320.f+item*42.f;
         const IRECT cell(x,y,x+180.f,y+40.f);
@@ -417,20 +418,25 @@ void RVCRealtime::OnReset()
   mNativeLatency.store(mNativeVoice->maleLatency());
   mHoldEcho = std::make_unique<voicebank::HoldReverb>();
   mHoldEcho->prepare(static_cast<float>(sampleRate));
+  mSourceTransition.prepare(static_cast<float>(sampleRate));
+  mLastEchoState=0;mLastEchoGeneration=0;mLastEchoSource=-1;
   mAudibleState.store(0, std::memory_order_release);
   if (mInitialReset) {
     mInitialReset = false;
     GetParam(kCharacter)->Set(0.0);
     std::string error;
     const bool valid=ValidateConfiguration(error);
-    GetParam(kEngine)->Set(valid?1.0:0.0);
+    mRvcConfigValid.store(valid);
+    GetParam(kEngine)->Set(1.0);
     if(!valid&&!mBundledRoot.empty()){std::lock_guard<std::mutex> lock(mStateMutex);mValidationMessage.Set(error.c_str());}
   }
   SyncParametersToWorker();
   const int latency = CalculateLatencyFrames(GetParam(kBlockMs)->Value());
   mTargetDelayFrames.store(latency, std::memory_order_relaxed);
-  mReportedLatency.store(latency);
-  SetLatency(latency);
+  const int slot=GetParam(kEngine)->Bool()?mRequestedSlot.load():0;
+  const int reported=slot==3?mNativeLatency.load():slot==1||slot==2?latency:0;
+  mReportedLatency.store(reported);
+  SetLatency(reported);
 }
 
 void RVCRealtime::OnParamChange(const int paramIdx)
@@ -442,6 +448,7 @@ void RVCRealtime::OnParamChange(const int paramIdx)
     return;
   }
   if (paramIdx != kEngine) {
+    for(const int id:kSharedParameterIds)if(id==paramIdx){mVoiceParamsDirty.store(true,std::memory_order_release);break;}
     const int active=mConfiguredSlot.load(std::memory_order_acquire);
     if(active>0){
       for(const int id:kVoiceParameterIds[active-1])
@@ -458,13 +465,14 @@ void RVCRealtime::OnParamChange(const int paramIdx)
   if (paramIdx == kEngine) {
     if (value >= 0.5) {
       std::string error;
-      if (!ValidateConfiguration(error)) {
+      const bool valid=ValidateConfiguration(error);
+      mRvcConfigValid.store(valid,std::memory_order_release);
+      if (!valid) {
         {
           std::lock_guard<std::mutex> lock(mStateMutex);
           mValidationMessage.Set(error.c_str());
         }
-        GetParam(kEngine)->Set(0.0);
-        SendParameterValueFromAPI(kEngine, 0.0, false);
+        // RVC failure is not a native DSP failure; keep the master engine enabled.
         mWorkerGeneration.store(0, std::memory_order_release);
         mConfigurationDirty.store(true, std::memory_order_release);
         return;
@@ -517,10 +525,18 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   mOutputGeneration = 0;
   mAuditRead.store(0,std::memory_order_relaxed);mAuditConverted.store(false,std::memory_order_relaxed);
   ProcessVoiceBlock(inputs, outputs, nFrames);
+  if(mControlOwner.load(std::memory_order_relaxed)&&NInChansConnected()>0&&NOutChansConnected()>0){
+    for(int i=0;i<nFrames;++i){const sample mono=static_cast<sample>(mSourceTransition.process(static_cast<float>(outputs[0][i]),mOutputSource,mOutputGeneration));for(int ch=0;ch<NOutChansConnected();++ch)outputs[ch][i]=mono;}
+  }
   mAudibleState.store((mOutputGeneration<<3)|static_cast<uint64_t>(mOutputSource+1),std::memory_order_release);
   if(nFrames>0&&NOutChansConnected()>0)mAudioCallbackId.fetch_add(1,std::memory_order_relaxed);
   if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) { finishDiagnostics(); return; }
-  const bool held=(mHotkeyCapture.EchoState()&1u)!=0 && NInChansConnected()>0;
+  const uint64_t echoState=mHotkeyCapture.EchoState();
+  const bool held=(echoState&1u)!=0 && NInChansConnected()>0;
+  // A new hold or a different actual voice must not carry over old reverb history.
+  if(mOutputSource!=mLastEchoSource||mOutputGeneration!=mLastEchoGeneration||
+     (held&&echoState!=mLastEchoState))mHoldEcho->reset();
+  mLastEchoState=echoState;mLastEchoSource=mOutputSource;mLastEchoGeneration=mOutputGeneration;
   if(!held&&!mHoldEcho->active()){finishDiagnostics();return;}
   for (int i = 0; i < nFrames; ++i) {
     const sample mono = static_cast<sample>(mHoldEcho->process(static_cast<float>(outputs[0][i]),held));
@@ -697,7 +713,8 @@ bool RVCRealtime::AcquireControl()
     SetParameterValue(kCharacter,0.0);
     mRequestedSlot.store(0,std::memory_order_release);
     std::string error;
-    GetParam(kEngine)->Set(ValidateConfiguration(error)?1.0:0.0);
+    mRvcConfigValid.store(ValidateConfiguration(error));
+    GetParam(kEngine)->Set(1.0);
     SyncParametersToWorker();
     mWasStandby=false;
   }
@@ -781,7 +798,7 @@ void RVCRealtime::ServiceLocalControl()
   const auto generation=mWorkerGeneration.load(std::memory_order_acquire);
   const bool active=GetParam(kEngine)->Bool() && selected>0;
   const bool configured=active && selected<=2 && mConfiguredSlot.load(std::memory_order_acquire)==selected;
-  const bool failed=configured && mWorker.errorForGeneration(generation);
+  const bool failed=(active&&selected<=2&&!mRvcConfigValid.load())||(configured && mWorker.errorForGeneration(generation));
   const int output=audible==selected && selected>0 && selected<=2 &&
       (!configured || audibleGeneration!=generation || !mWorker.isCurrentGeneration(generation)) ? -1 : audible;
   mLocalControl->Publish(selected, mHotkeyCapture.EchoHeld(), mHotkeys, result,
@@ -799,6 +816,7 @@ void RVCRealtime::ServiceLocalControl()
 std::string RVCRealtime::StartupWarmupState() const
 {
   if(!GetParam(kEngine)->Bool())return "off";
+  if(!mRvcConfigValid.load())return "error";
   if(!mStartupWarmGeneration)return mWorkerStarted?"active":"pending";
   if(mWorker.isCurrentGeneration(mStartupWarmGeneration))return "ready";
   if(mWorker.errorForGeneration(mStartupWarmGeneration))return "error";
@@ -819,7 +837,7 @@ void RVCRealtime::ServiceWorkerSelection()
   const bool enabled = GetParam(kEngine)->Bool();
   const int target = enabled ?
     std::clamp(mRequestedSlot.load(std::memory_order_acquire), 0, kVoiceCount) : 0;
-  const int reported=target==3?mNativeLatency.load():target==4?0:CalculateLatencyFrames(GetParam(kBlockMs)->Value());
+  const int reported=target==3?mNativeLatency.load():target==1||target==2?CalculateLatencyFrames(GetParam(kBlockMs)->Value()):0;
   if(mReportedLatency.exchange(reported)!=reported)SetLatency(reported);
   if (!enabled) {
     if (mWorkerStarted) {
@@ -841,6 +859,7 @@ void RVCRealtime::ServiceWorkerSelection()
     }
     return;
   }
+  if(!mRvcConfigValid.load(std::memory_order_acquire))return;
   // Start a single worker before any key press. Slot 1 is the provisional
   // prepared model; keep the actual selection and audible source at original.
   // Worker has no input while target==0, so only its existing synthetic
@@ -1033,40 +1052,29 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   if (startPos < 0) return startPos;
   startPos = chunk.GetStr(python, startPos);
   if (startPos < 0) return startPos;
-  {
-    std::lock_guard<std::mutex> lock(mStateMutex);
-    for (int slot = 0; slot < kVoiceCount; ++slot) {
-      mModelPaths[slot].Set(models[slot].Get());
-      mIndexPaths[slot].Set(indices[slot].Get());
-    }
-    mRvcRoot.Set(root.Get());
-    mPythonPath.Set(python.Get());
-  }
-  mWorkerGeneration.store(0, std::memory_order_release);
-  mConfigurationDirty.store(true, std::memory_order_release);
-  // iPlug2 IPlugVST3State::GetState appends one int32 bypass flag.
-  // SetState supplies that entire stream to UnserializeState, then reads the
-  // bypass flag at our returned offset. Do not consume it as a parameter.
-  // VST2/preset chunks contain only the parameter doubles.
+  // Validate the complete state before making any changes.
   const int stateBytes=chunk.Size()-startPos;
+  if(stateBytes<0)return -1;
   const int trailing=stateBytes%static_cast<int>(sizeof(double));
   if(trailing!=0 && trailing!=4)return -1;
   const int remaining=stateBytes-trailing;
-  if(remaining==kLegacyParamCount*static_cast<int>(sizeof(double)) ||
-     remaining==kPreviousIndependentParamCount*static_cast<int>(sizeof(double))){
-    const int oldCount=remaining/static_cast<int>(sizeof(double));
-    for(int i=0;i<oldCount;++i){
-      double value=0.0;
-      startPos=chunk.Get(&value,startPos);
-      if(startPos<0||!std::isfinite(value))return -1;
-      if(i<kLegacyParamCount && i!=kFormant)
-        GetParam(i)->Set(std::clamp(value,GetParam(i)->GetMin(),GetParam(i)->GetMax()));
-    }
+  const int count=remaining/static_cast<int>(sizeof(double));
+  if(count!=kLegacyParamCount&&count!=kPreviousIndependentParamCount&&count!=kNumParams)return -1;
+  std::vector<double> staged(static_cast<size_t>(count));
+  for(auto& value:staged){startPos=chunk.Get(&value,startPos);if(startPos<0||!std::isfinite(value))return -1;}
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    for(int slot=0;slot<kVoiceCount;++slot){mModelPaths[slot].Set(models[slot].Get());mIndexPaths[slot].Set(indices[slot].Get());}
+    mRvcRoot.Set(root.Get());mPythonPath.Set(python.Get());
+  }
+  mWorkerGeneration.store(0,std::memory_order_release);
+  mConfigurationDirty.store(true,std::memory_order_release);
+  if(count==kNumParams){
+    for(int i=0;i<count;++i)GetParam(i)->Set(std::clamp(staged[i],GetParam(i)->GetMin(),GetParam(i)->GetMax()));
+  }else{
+    for(int i=0;i<kLegacyParamCount;++i)if(i!=kFormant)GetParam(i)->Set(std::clamp(staged[i],GetParam(i)->GetMin(),GetParam(i)->GetMax()));
     ResetFormantTrialDefaults();
-  }else if(remaining==kNumParams*static_cast<int>(sizeof(double))){
-    startPos=UnserializeParams(chunk,startPos);
-    if(startPos<0)return startPos;
-  }else return -1;
+  }
   // Upgrade old host state without resetting other parameters.
   if (!mBundledRoot.empty()) {
     if (ParentDirectory(models[2].Get()) != JoinPath(mBundledRoot,"models\\JamesEarlJones")) GetParam(kPitchJamesEarlJones)->Set(-8.0);
@@ -1077,7 +1085,8 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   GetParam(kCharacter)->Set(0.0);
   // Arm the engine; original output does not require a Python worker.
   std::string error;
-  GetParam(kEngine)->Set(ValidateConfiguration(error)?1.0:0.0);
+  mRvcConfigValid.store(ValidateConfiguration(error));
+  GetParam(kEngine)->Set(1.0);
   SyncParametersToWorker();
   UpdateFileLabels();
   return startPos;

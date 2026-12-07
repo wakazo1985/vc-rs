@@ -6,6 +6,7 @@
 #include <cmath>
 #include <vector>
 #include <cstddef>
+#include <cstdint>
 #include "signalsmith-stretch.h"
 namespace voicebank {
 constexpr float kPi=3.14159265358979323846f;
@@ -19,6 +20,19 @@ inline float protect(float x) noexcept {
   return a<=knee?x:std::copysign(knee+margin*std::tanh((a-knee)/margin),x);
 }
 inline float zeroTiny(float x) noexcept {return std::abs(x)<1e-20f?0.f:x;}
+// Short de-click correction, no delayed copy of the outgoing voice.
+class SourceTransition {
+  float last=0,correction=0;
+  int left=0,length=1,slot=-1;uint64_t generation=0;bool seen=false;
+public:
+  void prepare(float sr) noexcept {length=std::max(1,int(sr*.005f));last=correction=0;left=0;slot=-1;generation=0;seen=false;}
+  float process(float x,int source,uint64_t gen) noexcept {
+    if(!seen){seen=true;slot=source;generation=gen;last=x;return x;}
+    if(source!=slot||gen!=generation){slot=source;generation=gen;correction=last-x;left=length;}
+    const float y=left>0?x+correction*float(left--)/float(length):x;
+    last=std::isfinite(y)?y:0.f;return last;
+  }
+};
 class NativeVoice {
   struct Band {
     float b0=0,b2=0,a1=0,a2=0,z1=0,z2=0;
@@ -94,7 +108,8 @@ public:
           if(warming){output[i]=input[i];continue;}
           fade=std::min(1.f,fade+1/(rate*.008f));
           const float processed=smoothedMix*output[i]*smoothedGain+(1-smoothedMix)*delayed;
-          output[i]=protect((1-fade)*input[i]+fade*processed);
+          // Both wet and dry refer to the same delayed input; never blend live speech with delayed speech.
+          output[i]=protect(processed);
         }
         p+=count;
       }
@@ -142,6 +157,7 @@ public:
     for(size_t i=0;i<diffusers.size();++i)diffusers[i].prepare(int(ap[i]*rate/44100));
     wet=0;wasHeld=false;
   }
+  void reset() noexcept {for(auto& c:combs)c.clear();for(auto& a:diffusers)a.clear();wet=0;wasHeld=false;}
   bool active() const noexcept {return wet>0;}
   float process(float input,bool held) noexcept {
     if(held&&!wasHeld&&wet==0){for(auto& c:combs)c.clear();for(auto& a:diffusers)a.clear();}

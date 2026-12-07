@@ -105,6 +105,9 @@ private:
   std::unique_ptr<voicebank::NativeVoice> mNativeVoice;
   std::unique_ptr<voicebank::HoldReverb> mHoldEcho;
   std::atomic<int> mNativeLatency{0},mReportedLatency{0};
+  voicebank::SourceTransition mSourceTransition;
+  uint64_t mLastEchoState=0,mLastEchoGeneration=0;
+  int mLastEchoSource=-1;
   int mOutputSource = -1;
   uint64_t mOutputGeneration = 0;
  #endif
@@ -159,6 +162,7 @@ private:
   std::atomic<int> mConfiguredSlot {0};
   std::atomic<uint64_t> mWorkerGeneration {0};
   std::atomic<bool> mConfigurationDirty {false};
+  std::atomic<bool> mRvcConfigValid{true};
   bool mWorkerStarted = false; // main-thread lifecycle only
   uint64_t mStartupWarmGeneration = 0; // idle thread only; never submitted to audio callback in original mode
   int mDiagLastWarmup = -999;

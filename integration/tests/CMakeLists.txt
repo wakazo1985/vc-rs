@@ -6,7 +6,7 @@ target_include_directories(hotkey_state_test PRIVATE ../src)
 target_compile_features(hotkey_state_test PRIVATE cxx_std_17)
 add_test(NAME hotkey_state COMMAND hotkey_state_test)
 
-add_executable(echo_test echo_test.cpp ../src/echo/Delay.cpp)
+add_executable(echo_test echo_test.cpp)
 target_include_directories(echo_test PRIVATE ../src)
 target_compile_features(echo_test PRIVATE cxx_std_17)
 add_test(NAME echo_impulse_reset COMMAND echo_test)
