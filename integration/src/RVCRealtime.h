@@ -38,6 +38,7 @@ enum EParams {
   kPitchWallE, kIndexWallE, kRmsWallE,
   kFormantD, kFormantJamesEarlJones, kFormantWallE,
   kEchoTime, kEchoLevel, kEchoFeedback,
+  kRobotStrength, kRobotMetal, kRobotClarity,
   kNumParams
 };
 
@@ -53,7 +54,7 @@ static constexpr int kVoiceParameterIds[4][kVoiceParameterCount]={
   {kPitchJamesEarlJones, kFormantJamesEarlJones, kIndexJamesEarlJones, kRmsJamesEarlJones, kThreshold, kBlockMs, kCrossfadeMs, kExtraMs, kF0Method, kDryWet, kOutputGain},
   {kPitchWallE, kFormantWallE, kIndexWallE, kRmsWallE, kThreshold, kBlockMs, kCrossfadeMs, kExtraMs, kF0Method, kDryWet, kOutputGain}
 };
-static_assert(kNumParams==28, "25 previous IDs + 3 independent echo settings");
+static_assert(kRobotStrength==28 && kNumParams==31, "28 previous IDs + 3 robot-only controls");
 static constexpr int kSharedParameterIds[kSharedParameterCount]={kThreshold,kBlockMs,kCrossfadeMs,kExtraMs,kF0Method,kDryWet,kOutputGain};
 static constexpr double kFormantTrialDefaults[4]={3.0,1.0,0.0,0.0};
 

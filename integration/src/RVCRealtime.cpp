@@ -300,6 +300,9 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kEchoTime)->InitDouble("Echo Time",120,30,500,1,"ms");
   GetParam(kEchoLevel)->InitDouble("Echo Level",55,0,100,1,"%");
   GetParam(kEchoFeedback)->InitDouble("Echo Feedback",50,0,85,1,"%");
+  GetParam(kRobotStrength)->InitDouble("Robot Strength",100,0,100,1,"%");
+  GetParam(kRobotMetal)->InitDouble("Robot Metal",0,0,100,1,"%");
+  GetParam(kRobotClarity)->InitDouble("Robot Clarity",100,0,100,1,"%");
 
   LoadHtmlSettings(true);
   LoadHotkeyMapping();
@@ -652,7 +655,8 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     const float gain=static_cast<float>(std::pow(10.0,GetParam(kOutputGain)->Value()/20.0));
     mNativeVoice->process(target,mMonoInput.data(),mWetOutput.data(),nFrames,
       static_cast<float>(GetParam(target==4?kPitchWallE:kPitchJamesEarlJones)->Value()),
-      std::clamp(static_cast<float>(GetParam(target==4?kFormantWallE:kFormantJamesEarlJones)->Value()),-12.f,12.f),mix,gain);
+      std::clamp(static_cast<float>(GetParam(target==4?kFormantWallE:kFormantJamesEarlJones)->Value()),-12.f,12.f),mix,gain,
+      float(GetParam(kRobotStrength)->Value()/100.0),float(GetParam(kRobotMetal)->Value()/100.0),float(GetParam(kRobotClarity)->Value()/100.0));
     for(int frame=0;frame<nFrames;++frame)
       for(int channel=0;channel<nOut;++channel)outputs[channel][frame]=mWetOutput[static_cast<size_t>(frame)];
     mOutputSource=mNativeVoice->ready()?target:0;
@@ -1001,7 +1005,7 @@ void RVCRealtime::ServiceDiagnostics()
   if(mDiagLastTick&&now-mDiagLastTick<250)return;
   const bool firstSnapshot=mDiagLastTick==0;
   const auto elapsed=mDiagLastTick?now-mDiagLastTick:0;mDiagLastTick=now;
-  if(firstSnapshot)record("session_start auto_diagnostics=1 raw_audio=0 parameter_schema=formant-echo-v3 parameter_count="+std::to_string(kNumParams));
+  if(firstSnapshot)record("session_start auto_diagnostics=1 raw_audio=0 parameter_schema=formant-echo-robot-v4 parameter_count="+std::to_string(kNumParams));
   if(firstSnapshot||selected!=mDiagLastConfigured||mDiagLastSettingsTick==0||now-mDiagLastSettingsTick>=10000){
     std::string line="settings selected="+std::to_string(selected);
     for(int i=0;i<kNumParams;++i)line+=" p"+std::to_string(i)+"="+std::to_string(GetParam(i)->Value());
@@ -1118,7 +1122,7 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   if(trailing!=0 && trailing!=4)return -1;
   const int remaining=stateBytes-trailing;
   const int count=remaining/static_cast<int>(sizeof(double));
-  if(count!=kLegacyParamCount&&count!=kPreviousIndependentParamCount&&count!=kEchoTime&&count!=kNumParams)return -1;
+  if(count!=kLegacyParamCount&&count!=kPreviousIndependentParamCount&&count!=kEchoTime&&count!=kRobotStrength&&count!=kNumParams)return -1;
   std::vector<double> staged(static_cast<size_t>(count));
   for(auto& value:staged){startPos=chunk.Get(&value,startPos);if(startPos<0||!std::isfinite(value))return -1;}
   {
@@ -1128,7 +1132,7 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   }
   mWorkerGeneration.store(0,std::memory_order_release);
   mConfigurationDirty.store(true,std::memory_order_release);
-  if(count==kNumParams||count==kEchoTime){
+  if(count==kNumParams||count==kRobotStrength||count==kEchoTime){
     for(int i=0;i<count;++i)GetParam(i)->Set(std::clamp(staged[i],GetParam(i)->GetMin(),GetParam(i)->GetMax()));
   }else{
     for(int i=0;i<kLegacyParamCount;++i)if(i!=kFormant)GetParam(i)->Set(std::clamp(staged[i],GetParam(i)->GetMin(),GetParam(i)->GetMax()));
@@ -1385,7 +1389,8 @@ void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
   for (int i = 0; i < kNumParams; ++i) {
     // Old INI IDs 0..21 remain stable. Former duplicate IDs are ignored.
     // Never overwrite existing Pitch, INDEX or RMS Mix as part of this migration.
-    if(i>=kEchoTime&&ReadSetting(L"EchoParameterRevision")!="echo-v1")continue;
+    if(i>=kRobotStrength&&ReadSetting(L"RobotParameterRevision")!="robot-v1")continue;
+    if(i>=kEchoTime&&i<kRobotStrength&&ReadSetting(L"EchoParameterRevision")!="echo-v1")continue;
     if(!current && (i>=kLegacyParamCount || i==kFormant))continue;
     if (i == kCharacter || i == kEngine) continue;
     if (!mBundledRoot.empty() && ReadSetting(L"VoiceModelRevision") != "jej-walle-v1") {
@@ -1460,6 +1465,7 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
   add(L"HtmlSaved","1");
   add(L"VoiceParameterRevision","formant-only-v1");
   add(L"EchoParameterRevision","echo-v1");
+  add(L"RobotParameterRevision","robot-v1");
   add(L"MaleTuningRevision","jej-trial-v1");
   if (!mBundledRoot.empty()) add(L"VoiceModelRevision","jej-walle-v1");
   if (!SaveIniEntries(settingsPath,L"Paths",entries))

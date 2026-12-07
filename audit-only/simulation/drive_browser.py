@@ -84,7 +84,7 @@ try:
         page.goto(origin+"/control.html")
         page.wait_for_function("document.getElementById('settingsdetail').textContent.includes('同梱RVCを自動認識')")
         settings=urllib.parse.parse_qs(fetch("/settings"))
-        step("voice_tuning_baseline",all(abs(float(settings["p"+str(k)][0])-v)<1e-6 for k,v in {1:12,3:0,4:0.5,13:15,14:1,15:0.25,16:-8,17:0.50,18:0.25,19:0,20:0,21:1,2:3,22:1,23:0,24:0,5:-60,6:130,7:80,8:2000,9:0,10:100,11:0,25:120,26:55,27:50}.items()))
+        step("voice_tuning_baseline",all(abs(float(settings["p"+str(k)][0])-v)<1e-6 for k,v in {1:12,3:0,4:0.5,13:15,14:1,15:0.25,16:-8,17:0.50,18:0.25,19:0,20:0,21:1,2:3,22:1,23:0,24:0,5:-60,6:130,7:80,8:2000,9:0,10:100,11:0,25:120,26:55,27:50,28:100,29:0,30:100}.items()))
         step("automatic_bundle_paths",settings.get("bundled")==["1"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() and pathlib.Path(settings["index"+str(i)][0]).is_file() for i in range(2)) and initial["engine_enabled"] and page.locator("input[name=root]").get_attribute("readonly") is not None and page.locator("#autofill").is_hidden())
         # Before any voice selection, verify that startup actually launches
         # the bundled Python worker while selected/output remain original.
@@ -245,16 +245,16 @@ try:
             return bool(m and n and float(m.group(1))==0 and float(n.group(1))>.01)
         step("physical_F12_released_dry",bool(wait(released_dry,5)))
         step("native_legacy_fields_hidden",all(page.locator("[name=p"+str(i)+"]").is_hidden() for i in (17,18,20,21)) and all(page.locator("[name=p"+str(i)+"]").is_visible() for i in (16,23,19,24)))
-        step("robot_controls_visible",page.locator("#voiceParams3 [name=p19]").is_visible() and page.locator("#voiceParams3 [name=p24]").is_visible() and "100Hz" in page.locator("#voiceParams3 label").first.inner_text())
+        step("robot_controls_visible",all(page.locator("#voiceParams3 [name=p"+str(i)+"]").is_visible() for i in (19,24,28,29,30)) and page.locator("#voiceParams3 input:visible").count()==5 and "100Hz" in page.locator("#voiceParams3 label").first.inner_text())
         # Persist audio settings using the same UI, without manually editing paths.
         # Distinct Formants and existing voice values; a single shared set.
-        test_params={1:24,3:0.15,4:0.2,13:18,14:0.2,15:0.3,16:-7,17:0.65,18:0.75,19:1,20:0.4,21:0.6,2:1,22:2,23:-2,24:0.5,5:-55,6:140,7:70,8:2100,9:1,10:95,11:-1,25:140,26:65,27:40}
+        test_params={1:24,3:0.15,4:0.2,13:18,14:0.2,15:0.3,16:-7,17:0.65,18:0.75,19:1,20:0.4,21:0.6,2:1,22:2,23:-2,24:0.5,5:-55,6:140,7:70,8:2100,9:1,10:95,11:-1,25:140,26:65,27:40,28:70,29:35,30:85}
         for k,v in test_params.items():
             field=page.locator('[name=p'+str(k)+']')
             if k==9:field.select_option(str(v))
             elif field.is_visible():field.fill(str(v))
             else:field.evaluate("(el,v)=>el.value=String(v)",v) # legacy hidden host IDs, not user-visible controls
-        step("16_individual_7_shared_fields",page.locator("#parameters fieldset").count()==6 and page.locator("#echoParams [name^=p]").count()==3 and all(page.locator("#voiceParams"+str(i)+" [name^=p]").count()==4 for i in range(4)) and page.locator("#sharedParams [name^=p]").count()==7 and page.locator("#parameters [name^=p]").count()==27 and all(page.locator("#parameters [name=p"+str(i)+"]").count()==1 for i in range(28) if i!=12))
+        step("16_individual_7_shared_fields",page.locator("#parameters fieldset").count()==6 and page.locator("#echoParams [name^=p]").count()==3 and all(page.locator("#voiceParams"+str(i)+" [name^=p]").count()==(7 if i==3 else 4) for i in range(4)) and page.locator("#sharedParams [name^=p]").count()==7 and page.locator("#parameters [name^=p]").count()==30 and all(page.locator("#parameters [name=p"+str(i)+"]").count()==1 for i in range(31) if i!=12))
         page.locator("#saveSettings").click()
         page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
         step("save_without_manual_paths",True)
@@ -325,6 +325,7 @@ try:
         ini_set("VoiceParameterRevision",revision)
         ini_set("VoiceModelRevision","jej-walle-v1")
         ini_set("EchoParameterRevision",None)
+        ini_set("RobotParameterRevision",None)
         for i in range(22,46):
             ini_set("Param"+str(i),None if revision is None else 0)
         ini_set("Param2",-4)
@@ -333,14 +334,16 @@ try:
         wanted={k:v for k,v in test_params.items() if k not in legacy_formants and k<25}
         wanted.update(legacy_formants)
         step(label+"_preserves_original_voice_and_shared_values",all(abs(float(migrated["p"+str(k)][0])-v)<1e-6 for k,v in wanted.items()))
-        step(label+"_28_parameter_schema",set(k for k in migrated if re.fullmatch(r"p\d+",k))=={"p"+str(i) for i in range(28) if i!=12})
+        step(label+"_31_parameter_schema",set(k for k in migrated if re.fullmatch(r"p\d+",k))=={"p"+str(i) for i in range(31) if i!=12})
         step(label+"_echo_defaults",all(float(migrated["p"+str(k)][0])==v for k,v in {25:120,26:55,27:50}.items()))
+        step(label+"_robot_defaults",all(float(migrated["p"+str(k)][0])==v for k,v in {28:100,29:0,30:100}.items()))
         step(label+"_original_output",status()["selected"]==0 and status()["output_slot"]==0)
         close_host(state);state=None
     # Test the immediate predecessor schema: 25 parameters, old voice revision,
     # no echo revision. Leftover IDs must not be interpreted as echo settings.
     ini_set("VoiceParameterRevision","formant-only-v1")
     ini_set("EchoParameterRevision",None)
+    ini_set("RobotParameterRevision",None)
     for k,v in test_params.items():ini_set("Param"+str(k),v)
     for k in (25,26,27):ini_set("Param"+str(k),0)
     state=run_host("legacy25")
@@ -348,10 +351,21 @@ try:
     step("legacy25_voice_values",all(abs(float(migrated["p"+str(k)][0])-v)<1e-6 for k,v in test_params.items() if k<25))
     step("legacy25_echo_defaults",all(float(migrated["p"+str(k)][0])==v for k,v in {25:120,26:55,27:50}.items()))
     close_host(state);state=None
+    # Preserve the immediately previous 28-ID schema, ignore stale new IDs.
+    ini_set("VoiceParameterRevision","formant-only-v1")
+    ini_set("EchoParameterRevision","echo-v1")
+    ini_set("RobotParameterRevision",None)
+    for k,v in test_params.items():ini_set("Param"+str(k),v)
+    state=run_host("legacy28")
+    migrated=urllib.parse.parse_qs(fetch("/settings"))
+    step("legacy28_previous_values",all(float(migrated["p"+str(k)][0])==v for k,v in test_params.items() if k<28))
+    step("legacy28_robot_defaults",all(float(migrated["p"+str(k)][0])==v for k,v in {28:100,29:0,30:100}.items()))
+    close_host(state);state=None
     # Existing saved male values are migrated once, while all other values
     # remain unchanged. The current HTML schema is used in this fixture.
     ini_set("VoiceParameterRevision","formant-only-v1")
     ini_set("EchoParameterRevision","echo-v1")
+    ini_set("RobotParameterRevision","robot-v1")
     ini_set("MaleTuningRevision",None)
     for k,v in test_params.items():ini_set("Param"+str(k),v)
     state=run_host("male_trial_upgrade")

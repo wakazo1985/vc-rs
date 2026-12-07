@@ -49,6 +49,8 @@ class RobotTalkBox {
   int N=1,O=1,pos=0,K=0;
   float emphasis=0,FX=0,formantRatio=1;
   float unvoiced0=0,unvoiced1=0,unvoicedOut=0;
+  float strength=1,metal=0,clarity=1,metalPhase=0,controlCoef=0;
+  bool firstControls=true;
   // Score the original analysis frame BEFORE applying formant warping.
   // Periodicity rather than a high-frequency level threshold distinguishes
   // a voiced harmonic tone from aperiodic consonants. Reference: UIUC
@@ -162,6 +164,7 @@ public:
     for(int i=0;i<N;++i)window[i]=.5f-.5f*std::cos(2*kPi*i/N);
     dry.assign(size_t(2*N),0.f);
     levelCoef=1-std::exp(-1/(rate*.060f));
+    controlCoef=1-std::exp(-1/(rate*.010f));
     reset();
   }
   int latency()const noexcept{return 2*N;}
@@ -171,11 +174,22 @@ public:
     d0=d1=d2=d3=d4=u0=u1=u2=u3=u4=0;pos=K=0;emphasis=FX=0;
     phase=0;frequency=100;dryPos=0;wetPower=dryPower=0;
     unvoiced0=unvoiced1=unvoicedOut=0;
+    strength=clarity=1;metal=metalPhase=0;firstControls=true;
     std::fill(dry.begin(),dry.end(),0.f);warm=2*N;first=true;
   }
   // Polynomial band-limited saw oscillator, continuous phase, no random noise.
   // The carrier is a new signal; speech is resynthesized by LPC.
-  float tick(float voice,float semitones,float formant,float mix,float gain)noexcept{
+  float tick(float voice,float semitones,float formant,float mix,float gain,
+             float strengthTarget=1,float metalTarget=0,float clarityTarget=1)noexcept{
+    strengthTarget=std::clamp(strengthTarget,0.f,1.f);
+    metalTarget=std::clamp(metalTarget,0.f,1.f);
+    clarityTarget=std::clamp(clarityTarget,0.f,1.f);
+    if(firstControls){strength=strengthTarget;metal=metalTarget;clarity=clarityTarget;firstControls=false;}
+    else{
+      strength+=(strengthTarget-strength)*controlCoef;
+      metal+=(metalTarget-metal)*controlCoef;
+      clarity+=(clarityTarget-clarity)*controlCoef;
+    }
     const float wanted=100.f*std::exp2(std::clamp(semitones,-24.f,24.f)/12.f);
     formantRatio=std::exp2(std::clamp(formant,-12.f,12.f)/12.f);
     if(first){frequency=wanted;first=false;}else frequency+=(wanted-frequency)*levelCoef;
@@ -194,10 +208,10 @@ public:
       int p0=pos,p1=(pos+N/2)%N;
       car0[p0]=car1[p1]=x;
       x=voice-emphasis;emphasis=voice;
-      float w=window[p0];FX=buf0[p0]*w*(1-unvoiced0);buf0[p0]=x*w;
-      unvoicedOut=w*unvoiced0+(1-w)*unvoiced1;
+      float w=window[p0];FX=buf0[p0]*w*(1-clarity*unvoiced0);buf0[p0]=x*w;
+      unvoicedOut=clarity*(w*unvoiced0+(1-w)*unvoiced1);
       if(++p0>=N){unvoiced0=unvoicedWeight(buf0.data(),N);lpc(buf0.data(),car0.data(),N,O);p0=0;}
-      w=1-w;FX+=buf1[p1]*w*(1-unvoiced1);buf1[p1]=x*w;
+      w=1-w;FX+=buf1[p1]*w*(1-clarity*unvoiced1);buf1[p1]=x*w;
       if(++p1>=N){unvoiced1=unvoicedWeight(buf1.data(),N);lpc(buf1.data(),car1.data(),N,O);}
       pos=p0;
     }
@@ -217,8 +231,15 @@ public:
     // The actual delayed consonant is retained, not recreated by the
     // fixed oscillator. Complementary overlap weights preserve timing;
     // no synthetic noise or second independently delayed dry signal.
-    const float processed=wet*normal+unvoicedOut*delayed;
-    return mix==0?voice:protect((1-mix)*delayed+mix*gain*processed);
+    // Ring modulation adds sum/difference sidebands to voiced LPC output.
+    // Keep consonants outside the ring modulation path; no noise source.
+    // 137 Hz is an initial design choice, not a vendor preset.
+    const float ring=std::sin(2*kPi*metalPhase);
+    metalPhase+=137.f/rate;if(metalPhase>=1)metalPhase-=1;
+    const float voiced=wet*normal*((1-metal)+metal*ring);
+    const float processed=voiced+unvoicedOut*delayed;
+    const float robotSignal=(1-strength)*delayed+strength*processed;
+    return mix==0?voice:protect((1-mix)*delayed+mix*gain*robotSignal);
   }
 };
 
@@ -251,7 +272,8 @@ public:
     if(next==3){stretch.reset();std::fill(dry.begin(),dry.end(),0.f);dryPos=0;priming=latency;pitch=formant=1000;}
     if(next==4)robot.reset();
   }
-  void process(int next,const float* input,float* output,int n,float semitones,float formantShift,float mix,float gain){
+  void process(int next,const float* input,float* output,int n,float semitones,float formantShift,float mix,float gain,
+               float robotStrength=1,float robotMetal=0,float robotClarity=1){
     select(next);mix=std::clamp(mix,0.f,1.f);
     if(firstSettings){smoothedMix=mix;smoothedGain=gain;firstSettings=false;}
     const auto updateLevels=[&](){smoothedMix+=(mix-smoothedMix)*smooth;smoothedGain+=(gain-smoothedGain)*smooth;};
@@ -282,7 +304,7 @@ public:
     const bool warming=!robot.ready();
     for(int i=0;i<n;++i){
       updateLevels();
-      const float y=robot.tick(clean(input[i]),semitones,formantShift,smoothedMix,smoothedGain);
+      const float y=robot.tick(clean(input[i]),semitones,formantShift,smoothedMix,smoothedGain,robotStrength,robotMetal,robotClarity);
       output[i]=warming||smoothedMix==0.f?input[i]:y;
     }
     nativeOutput=!warming&&smoothedMix>1e-4f;

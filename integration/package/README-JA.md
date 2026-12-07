@@ -62,3 +62,5 @@ DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平
 mda TalkBox MIT license: Contents/Resources/RVC/RVCRealtimeVST/src/echo/mda-TalkBox-LICENSE.txt
 
 ロボット追加修正: 固定搬送波による無声音の再合成を抑え、実入力の無声音成分をLPC出力と同じ遅延で保持。窓ごとの正規化自己相関を使用（0.25はUIUCのLPC資料を参考、上限0.60と補間方式は実装上の候補）。人工雑音は生成しない。音量正規化は有声音成分と比較。既存のPitch/Formant、F10、F12は維持。合成無声音の波形相関・周期性・出力エネルギーを検査するが、実際の日本語の聴感やWALL-Eとの一致を保証するものではない。参考 https://courses.physics.illinois.edu/ece401/fa2020/mp5overview.html ; https://support.apple.com/en-ie/guide/logicpro/lgsifc368933/mac
+
+ロボット専用設定は5項目。Pitch・Formantは維持。ロボット感(0–100%, 既定100)は遅延整合した原音とLPC加工音の比率、金属感(0–100%, 既定0)は有声音のリングモジュレーション量（137Hzは初期設計値）、明瞭度(0–100%, 既定100)は子音保持量。旧28個のID・値は維持し、28–30を追加。既定値で直前のLPC処理を維持。参照: https://www.ableton.com/en/live-manual/12/live-audio-effect-reference/ 。Wave Link実機の聴感は未確認。

@@ -122,6 +122,31 @@ int main(){
     const double consonantCorr=xy/std::sqrt(xx*yy);
     std::cout<<"ROBOT_UNVOICED rate="<<rate<<" delayed_input_correlation="<<consonantCorr<<" periodic_error="<<std::sqrt(periodError/yy)<<'\n';
     if(!std::isfinite(consonantCorr)||consonantCorr<.8||std::sqrt(periodError/yy)<.8||yy/xx<.25)return 39;
+    // Robot-only controls must change actual DSP, not merely UI values.
+    // Hold the other two controls constant for each comparison.
+    {
+      voicebank::RobotTalkBox r;r.prepare(float(rate));
+      uint32_t seed=4321;float prev=0;
+      std::vector<float> src(rate),base(rate),less(rate),metallic(rate),unclear(rate);
+      for(int i=0;i<rate;++i){
+        seed=seed*1664525u+1013904223u;const float z=float(seed>>8)/8388608.f-1;
+        src[i]=i<rate/2?.18f*std::sin(2*voicebank::kPi*173*i/rate)+.04f*std::sin(2*voicebank::kPi*346*i/rate):.08f*(z-prev);prev=z;
+      }
+      auto renderControl=[&](auto& out,float strength,float metal,float clarity){
+        r.reset();for(int i=0;i<rate;++i)out[i]=r.tick(src[i],0,0,1,1,strength,metal,clarity);
+      };
+      renderControl(base,1,0,1);renderControl(less,0,0,1);
+      renderControl(metallic,1,1,1);renderControl(unclear,1,0,0);
+      double strengthDiff=0,metalDiff=0,clarityDiff=0,dryError=0;
+      for(int i=rate/5;i<rate;++i){
+        for(float y:{base[i],less[i],metallic[i],unclear[i]})if(!std::isfinite(y)||std::abs(y)>=1)return 40;
+        dryError=std::max(dryError,double(std::abs(less[i]-src[i-r.latency()])));
+        if(i<rate/2){strengthDiff+=std::pow(base[i]-less[i],2);metalDiff+=std::pow(base[i]-metallic[i],2);}
+        if(i>rate*3/4)clarityDiff+=std::pow(base[i]-unclear[i],2);
+      }
+      if(dryError>1e-6||strengthDiff/rate<1e-6||metalDiff/rate<1e-6||clarityDiff/rate<1e-6)return 41;
+      std::cout<<"ROBOT_CONTROLS rate="<<rate<<" dry_error="<<dryError<<" strength_mse="<<strengthDiff/rate<<" metal_mse="<<metalDiff/rate<<" clarity_mse="<<clarityDiff/rate<<'\n';
+    }
     // The former fixed-band tests do not apply to an LPC resynthesizer.
     // Verify different vowels remain distinct, output is finite and audible,
     // carrier pitch controls the resynthesis and Formant changes its envelope.

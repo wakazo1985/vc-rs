@@ -512,8 +512,8 @@ int main(int argc, char** argv)
     }
 
     // Exercise each parameter via the host, and verify edits affect only that ID.
-    const int ids[]={1,2,3,4,13,22,14,15,16,23,17,18,19,24,20,21,5,6,7,8,9,10,11,25,26,27};
-    constexpr int expectedParams=28;
+    const int ids[]={1,2,3,4,13,22,14,15,16,23,17,18,19,24,20,21,5,6,7,8,9,10,11,25,26,27,28,29,30};
+    constexpr int expectedParams=31;
     static_assert(sizeof(ids)/sizeof(ids[0])==expectedParams-2,"Every non-engine/non-selection parameter must be tested");
     bool independentOk=effect->numParams==expectedParams && effect->getParameter && effect->setParameter;
     if(independentOk){
@@ -527,7 +527,7 @@ int main(int argc, char** argv)
             effect->setParameter(effect,id,before[id]);
             if(std::abs(effect->getParameter(effect,id)-before[id])>1e-5f)independentOk=false;
         }
-        std::cout << "VOICE_PARAMETER_ISOLATION_" << (independentOk?"PASS":"FAIL") << " 16 individual + 7 shared + 3 echo host parameters" << std::endl;
+        std::cout << "VOICE_PARAMETER_ISOLATION_" << (independentOk?"PASS":"FAIL") << " 16 individual + 7 shared + 3 echo + 3 robot host parameters" << std::endl;
     }
     const bool selectionOk = independentOk && (!switchTest || testSelection(effect, launchBaseline,strictAudio,ownerTest?pluginMain:nullptr)) &&
         (!htmlTest || (testHtmlSettings(effect,argv[3],argv[4],std::string(argv[2])=="--html-restore") && workerLaunchCount()==launchBaseline));
@@ -538,7 +538,7 @@ int main(int argc, char** argv)
     effect->dispatcher(effect, effClose, 0, 0, nullptr, 0.0f);
     FreeLibrary(module);
 
-    if (!finite || !selectionOk || inputsCount != 2 || outputsCount != 2 || paramsCount != 28 || maxError > 1e-6f) {
+    if (!finite || !selectionOk || inputsCount != 2 || outputsCount != 2 || paramsCount != 31 || maxError > 1e-6f) {
         std::cerr << "Unexpected VST2 behavior: inputs=" << inputsCount
                   << " outputs=" << outputsCount << " params=" << paramsCount
                   << " max_error=" << maxError << '\n';
