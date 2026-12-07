@@ -119,7 +119,9 @@ private:
   std::atomic<uint64_t> mAuditRead{0};
   std::atomic<bool> mAuditConverted{false};
   std::atomic<uint64_t> mDiagBlocks{0},mDiagFrames{0},mDiagQuietFrames{0},mDiagMissingFrames{0},mDiagClipSamples{0},mDiagInvalidSamples{0};
-  std::atomic<float> mDiagInputPeak{0},mDiagOutputPeak{0};
+  std::atomic<float> mDiagInputPeak{0},mDiagOutputPeak{0},mDiagLeftPeak{0},mDiagRightPeak{0};
+  std::atomic<int> mDiagInputChannels{0};
+  std::atomic<uint64_t> mDiagNoInputFrames{0},mDiagCancelledFrames{0},mDiagHostResets{0},mDiagLatencyChanges{0};
   uint64_t mDiagLastTick=0,mDiagSwitchTick=0,mDiagLastSettingsTick=0;
   int mDiagLastConfigured=-1;
   int mDiagLastSelected=-1,mDiagLastAudible=-2,mDiagLastWorker=-999;

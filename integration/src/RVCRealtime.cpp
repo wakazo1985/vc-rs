@@ -409,6 +409,7 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
 #if IPLUG_DSP
 void RVCRealtime::OnReset()
 {
+  mDiagHostResets.fetch_add(1,std::memory_order_relaxed);
   const double sampleRate = GetSampleRate() > 0.0 ? GetSampleRate() : 48000.0;
   const int blockSize = std::max(1, GetBlockSize());
   mWorker.setSampleRate(sampleRate);
@@ -437,7 +438,7 @@ void RVCRealtime::OnReset()
   // The host may restart processing when notified; do not request repeatedly.
   const int selected=GetParam(kEngine)->Bool()?mRequestedSlot.load():0;
   const int reported=selected==3?mNativeLatency.load():selected==1||selected==2?latency:0;
-  if(mReportedLatency.exchange(reported)!=reported)SetLatency(reported);
+  if(mReportedLatency.exchange(reported)!=reported){mDiagLatencyChanges.fetch_add(1,std::memory_order_relaxed);SetLatency(reported);}
 }
 
 void RVCRealtime::OnParamChange(const int paramIdx)
@@ -496,10 +497,15 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
 {
   const bool diagnose=mControlOwner.load(std::memory_order_relaxed)&&nFrames>0&&NOutChansConnected()>0;
   float inputPeak=0;
-  if(diagnose&&NInChansConnected()>0){
+  float leftPeak=0,rightPeak=0;
+  const int inputChannels=NInChansConnected();
+  if(diagnose&&inputChannels>0){
     for(int i=0;i<nFrames;++i){
-      const float v=NInChansConnected()==1?static_cast<float>(inputs[0][i]):
-        static_cast<float>(0.5*(inputs[0][i]+inputs[1][i]));
+      const float l=static_cast<float>(inputs[0][i]);
+      const float r=inputChannels>1?static_cast<float>(inputs[1][i]):l;
+      if(std::isfinite(l))leftPeak=std::max(leftPeak,std::abs(l));
+      if(std::isfinite(r))rightPeak=std::max(rightPeak,std::abs(r));
+      const float v=inputChannels==1?l:static_cast<float>(0.5*(inputs[0][i]+inputs[1][i]));
       if(std::isfinite(v))inputPeak=std::max(inputPeak,std::abs(v));
     }
   }
@@ -516,6 +522,11 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
       while(value>old&&!target.compare_exchange_weak(old,value,std::memory_order_relaxed)){}
     };
     updatePeak(mDiagInputPeak,inputPeak);updatePeak(mDiagOutputPeak,peak);
+    updatePeak(mDiagLeftPeak,leftPeak);updatePeak(mDiagRightPeak,rightPeak);
+    mDiagInputChannels.store(inputChannels,std::memory_order_relaxed);
+    if(inputChannels<=0)mDiagNoInputFrames.fetch_add(nFrames,std::memory_order_relaxed);
+    if(inputChannels>1&&std::max(leftPeak,rightPeak)>=.01f&&inputPeak<.0001f)
+      mDiagCancelledFrames.fetch_add(nFrames,std::memory_order_relaxed);
     mDiagBlocks.fetch_add(1,std::memory_order_relaxed);
     mDiagFrames.fetch_add(nFrames,std::memory_order_relaxed);
     if(inputPeak>=0.01f&&peak<0.0001f)mDiagQuietFrames.fetch_add(nFrames,std::memory_order_relaxed);
@@ -868,7 +879,7 @@ void RVCRealtime::ServiceWorkerSelection()
   // iPlug2 SetLatency forwards kLatencyChanged to the host; idle thread only.
   // Use the selected mode, not temporary dry fallback, to avoid restart loops.
   const int reported=target==3?mNativeLatency.load():target==1||target==2?CalculateLatencyFrames(GetParam(kBlockMs)->Value()):0;
-  if(mReportedLatency.exchange(reported)!=reported)SetLatency(reported);
+  if(mReportedLatency.exchange(reported)!=reported){mDiagLatencyChanges.fetch_add(1,std::memory_order_relaxed);SetLatency(reported);}
 #endif
   if (!enabled) {
     if (mWorkerStarted) {
@@ -997,6 +1008,10 @@ void RVCRealtime::ServiceDiagnostics()
     " suspected_quiet_frames="+std::to_string(quiet)+" missing_wet_frames="+std::to_string(missing)+
     " fullscale_samples="+std::to_string(clip)+" nonfinite_samples="+std::to_string(invalid)+
     " selected="+std::to_string(selected)+" output="+std::to_string(audible)+" worker="+std::to_string(worker)+
+    " input_l_peak="+std::to_string(mDiagLeftPeak.exchange(0))+" input_r_peak="+std::to_string(mDiagRightPeak.exchange(0))+
+    " input_channels="+std::to_string(mDiagInputChannels.load())+" no_input_frames="+std::to_string(mDiagNoInputFrames.exchange(0))+
+    " downmix_cancelled_frames="+std::to_string(mDiagCancelledFrames.exchange(0))+" host_resets="+std::to_string(mDiagHostResets.load())+
+    " latency_changes="+std::to_string(mDiagLatencyChanges.load())+
     " "+mWorker.auditAudio(active?generation:0));
 }
 
