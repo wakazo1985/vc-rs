@@ -2,6 +2,7 @@ name: Verified full ZIP - small downloadable parts
 on:
   push:
     branches: [distribution/resumable-full-20261207]
+    paths: ['.github/workflows/resumable-full.yml','audit-only/split_verified_full.py']
   workflow_dispatch:
 permissions:
   contents: read

@@ -7,10 +7,12 @@ const parts=__PARTS_JSON__;
 const files=document.getElementById('files'),join=document.getElementById('join'),status=document.getElementById('status'),progress=document.getElementById('progress'),links=document.getElementById('links');
 for(const p of parts){const a=document.createElement('a');a.href=p.url;a.textContent=p.name.split('.').pop()+' ('+Math.round(p.size/1048576)+' MiB)';a.target='_blank';a.rel='noopener';links.append(a);}
 let chosen=[];
-function selected(){const all=[...files.files];chosen=parts.map(p=>all.find(f=>f.name===p.name&&f.size===p.size));const missing=parts.filter((p,i)=>!chosen[i]);join.disabled=missing.length!==0||typeof window.showSaveFilePicker!=='function'||!crypto.subtle;status.textContent=missing.length?'未取得・サイズ不一致: '+missing.map(p=>p.name.split('.').pop()).join(', '):join.disabled?'ChromeまたはEdgeでこのHTMLを開いてください。':'全18ファイル選択済み。';}
+const supported=()=>typeof window.showSaveFilePicker==='function'&&!!globalThis.crypto?.subtle;
+if(!supported())status.textContent='このブラウザでは保存機能を利用できません。Windows版ChromeまたはEdgeでこのHTMLを開いてください。';
+function selected(){const all=[...files.files];chosen=parts.map(p=>all.find(f=>f.name===p.name&&f.size===p.size));const missing=parts.filter((p,i)=>!chosen[i]);join.disabled=missing.length!==0||!supported();status.textContent=missing.length?'未取得・サイズ不一致: '+missing.map(p=>p.name.split('.').pop()).join(', '):join.disabled?'ChromeまたはEdgeでこのHTMLを開いてください。':'全18ファイル選択済み。';}
 files.onchange=selected;
-join.onclick=async()=>{let writer;join.disabled=true;files.disabled=true;progress.value=0;try{
+join.onclick=async()=>{if(!supported()||chosen.length!==parts.length||chosen.some(f=>!f))return;let writer;join.disabled=true;files.disabled=true;progress.value=0;try{
 const target=await window.showSaveFilePicker({suggestedName:'RVCRealtime-Portable-Windows-x64.zip',types:[{description:'ZIP',accept:{'application/zip':['.zip']}}]});
 writer=await target.createWritable();for(let i=0;i<parts.length;i++){status.textContent='検証・結合中 '+(i+1)+' / '+parts.length;const buffer=await chosen[i].arrayBuffer();const actual=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer))).map(x=>x.toString(16).padStart(2,'0')).join('');if(actual!==parts[i].sha256)throw Error('ファイル '+parts[i].name+' が破損しています。該当番号だけ再取得してください。');await writer.write(buffer);progress.value=i+1;}await writer.close();writer=null;status.textContent='全18ファイル検証・復元完了。保存した完全版ZIPを通常どおり1回解凍してください。';
-}catch(e){if(writer)try{await writer.abort();}catch(_){}status.textContent='復元中止: '+e.message;}finally{files.disabled=false;join.disabled=false;}};
+}catch(e){if(writer)try{await writer.abort();}catch(_){}status.textContent=e.name==='AbortError'?'保存をキャンセルしました。元の分割ファイルは保持されています。':'復元中止: '+e.message;}finally{files.disabled=false;join.disabled=!supported()||chosen.some(f=>!f);}};
 </script></html>
