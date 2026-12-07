@@ -37,6 +37,9 @@ req(len(old)==33928,"wrong baseline inventory")
 changed=["RVCRealtime.cpp","RVCRealtime.h","WorkerClient.cpp","WorkerClient.hpp","http/control_page.hpp","http/LocalControl.hpp","echo/Delay.cpp","echo/Delay.h"]
 overrides={"RVC/RVCRealtimeVST/src/"+p:root/"integration/src"/p for p in changed}
 overrides["README-JA.md"]=root/"integration/package/README-JA.md"
+# Keep the embedded build configuration in sync with the binary latency policy.
+config_entry="RVC/RVCRealtimeVST/config.h"
+if config_entry in old:overrides[config_entry]=root/"integration/config.h"
 overrides["RVC/RVCRealtimeVST/tools/vst2_smoke.cpp"]=root/"integration/tools/vst2_smoke.cpp"
 # Synchronize the source copy when present in the verified baseline inventory.
 worker_source=root/"integration/worker/rvc_worker.py"

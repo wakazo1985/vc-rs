@@ -415,7 +415,6 @@ void RVCRealtime::OnReset()
   ResizeBuffers(blockSize, sampleRate);
   mNativeVoice = std::make_unique<voicebank::NativeVoice>();
   mNativeVoice->prepare(static_cast<float>(sampleRate));
-  mNativeLatency.store(mNativeVoice->maleLatency());
   mHoldEcho = std::make_unique<voicebank::HoldReverb>();
   mHoldEcho->prepare(static_cast<float>(sampleRate));
   mSourceTransition.prepare(static_cast<float>(sampleRate));
