@@ -11,13 +11,15 @@ def rms(a):return math.sqrt(energy(a)/len(a))
 def relative(a,b):return math.sqrt(sum((u-v)**2 for u,v in zip(a,b))/max(energy(a),1e-20))
 # Ignore start-up, trailing silence, and 32ms transport latency for the
 # voice-activity coverage metric; no perceptual-quality claim.
+latency=int((p/"latency.txt").read_text())
+assert latency==2*int(.01633*48000)
 active=[]
 for i in range(4800,len(x)-4800,2400):
-    raw=x[i:i+2400];wet=y[i+1568:i+3968]
+    raw=x[i:i+2400];wet=y[i+latency:i+latency+2400]
     if rms(raw)>.012:active.append(rms(wet)/rms(raw))
 assert len(active)>=10
 coverage=sum(v>.08 for v in active)/len(active)
-report={"samples":len(x),"original_rms":rms(x),"robot_rms":rms(y),
+report={"samples":len(x),"robot_latency_samples":latency,"original_rms":rms(x),"robot_rms":rms(y),
         "echo_added_rms":rms([a-b for a,b in zip(z,x)]),"robot_diff_ratio":relative(x,y),
         "echo_diff_ratio":relative(x,z),"active_voice_coverage":coverage,
         "scope":"Actual production C++ DSP with eSpeak spoken input; no human listening or Wave Link verification."}

@@ -513,15 +513,17 @@ int main(int argc, char** argv)
 
     // Exercise each parameter via the host, and verify edits affect only that ID.
     const int ids[]={1,2,3,4,13,22,14,15,16,23,17,18,19,24,20,21,5,6,7,8,9,10,11,25,26,27};
-    bool independentOk=effect->numParams==28 && effect->getParameter && effect->setParameter;
+    constexpr int expectedParams=28;
+    static_assert(sizeof(ids)/sizeof(ids[0])==expectedParams-2,"Every non-engine/non-selection parameter must be tested");
+    bool independentOk=effect->numParams==expectedParams && effect->getParameter && effect->setParameter;
     if(independentOk){
-        float before[28]{};
-        for(int i=0;i<28;++i) before[i]=effect->getParameter(effect,i);
+        float before[expectedParams]{};
+        for(int i=0;i<expectedParams;++i) before[i]=effect->getParameter(effect,i);
         for(int id:ids){
             const float change=before[id]<0.5f?1.f:0.f;
             effect->setParameter(effect,id,change);
             if(std::abs(effect->getParameter(effect,id)-change)>1e-5f)independentOk=false;
-            for(int other=0;other<28;++other)if(other!=id&&std::abs(effect->getParameter(effect,other)-before[other])>1e-5f)independentOk=false;
+            for(int other=0;other<expectedParams;++other)if(other!=id&&std::abs(effect->getParameter(effect,other)-before[other])>1e-5f)independentOk=false;
             effect->setParameter(effect,id,before[id]);
             if(std::abs(effect->getParameter(effect,id)-before[id])>1e-5f)independentOk=false;
         }

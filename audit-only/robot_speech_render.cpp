@@ -22,5 +22,6 @@ int main(int argc,char** argv){
    out.write(reinterpret_cast<const char*>(a.data()),a.size()*sizeof(float));return bool(out);
  };
  if(!save("original.f32",speech)||!save("robot.f32",robot)||!save("echo.f32",echo))return 3;
+ std::ofstream info(std::string(argv[2])+"/latency.txt");info<<v.robotLatency();if(!info)return 4;
  std::cout<<"PRODUCTION_SPEECH_RENDER samples="<<speech.size()<<" latency="<<v.robotLatency()<<'\n';
 }

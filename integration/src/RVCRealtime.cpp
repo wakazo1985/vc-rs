@@ -1118,7 +1118,7 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   if(trailing!=0 && trailing!=4)return -1;
   const int remaining=stateBytes-trailing;
   const int count=remaining/static_cast<int>(sizeof(double));
-  if(count!=kLegacyParamCount&&count!=kPreviousIndependentParamCount&&count!=25&&count!=kNumParams)return -1;
+  if(count!=kLegacyParamCount&&count!=kPreviousIndependentParamCount&&count!=kEchoTime&&count!=kNumParams)return -1;
   std::vector<double> staged(static_cast<size_t>(count));
   for(auto& value:staged){startPos=chunk.Get(&value,startPos);if(startPos<0||!std::isfinite(value))return -1;}
   {
@@ -1128,7 +1128,7 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   }
   mWorkerGeneration.store(0,std::memory_order_release);
   mConfigurationDirty.store(true,std::memory_order_release);
-  if(count==kNumParams||count==25){
+  if(count==kNumParams||count==kEchoTime){
     for(int i=0;i<count;++i)GetParam(i)->Set(std::clamp(staged[i],GetParam(i)->GetMin(),GetParam(i)->GetMax()));
   }else{
     for(int i=0;i<kLegacyParamCount;++i)if(i!=kFormant)GetParam(i)->Set(std::clamp(staged[i],GetParam(i)->GetMin(),GetParam(i)->GetMax()));

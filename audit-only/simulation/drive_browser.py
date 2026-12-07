@@ -64,8 +64,9 @@ def close_host(state):
     if log.stem=="first":
         latencies=[int(n) for n in re.findall(r"^HOST_LATENCY (\d+)$",text,re.M)]
         # 48kHz, default 130ms RVC block x2. Signalsmith group delay
-        # must be nonzero and distinct from RVC; F7/F11 return to zero.
-        step("sdk_reported_latency",bool(latencies) and latencies[0]==0 and 12480 in latencies and any(0<n<12480 for n in latencies) and latencies[-1]==0,reported_samples=latencies)
+        # must be nonzero and distinct from RVC and the LPC robot.
+        robot_latency=2*int(.01633*48000)
+        step("sdk_reported_latency",bool(latencies) and latencies[0]==0 and 12480 in latencies and robot_latency in latencies and any(0<n<12480 and n!=robot_latency for n in latencies) and latencies[-1]==0,reported_samples=latencies,expected_robot=robot_latency)
 def key(number,release=False):
     # Test only these explicitly assigned function keys, on the isolated runner.
     ctypes.windll.user32.keybd_event(0x70+number-1,0,2 if release else 0,0)
@@ -83,7 +84,7 @@ try:
         page.goto(origin+"/control.html")
         page.wait_for_function("document.getElementById('settingsdetail').textContent.includes('同梱RVCを自動認識')")
         settings=urllib.parse.parse_qs(fetch("/settings"))
-        step("voice_tuning_baseline",all(abs(float(settings["p"+str(k)][0])-v)<1e-6 for k,v in {1:12,3:0,4:0.5,13:15,14:1,15:0.25,16:-8,17:0.50,18:0.25,19:0,20:0,21:1,2:3,22:1,23:0,24:0,5:-60,6:130,7:80,8:2000,9:0,10:100,11:0}.items()))
+        step("voice_tuning_baseline",all(abs(float(settings["p"+str(k)][0])-v)<1e-6 for k,v in {1:12,3:0,4:0.5,13:15,14:1,15:0.25,16:-8,17:0.50,18:0.25,19:0,20:0,21:1,2:3,22:1,23:0,24:0,5:-60,6:130,7:80,8:2000,9:0,10:100,11:0,25:120,26:55,27:50}.items()))
         step("automatic_bundle_paths",settings.get("bundled")==["1"] and pathlib.Path(settings["root"][0])==root and pathlib.Path(settings["python"][0])==root/"runtime/python.exe" and all(pathlib.Path(settings["model"+str(i)][0]).is_file() and pathlib.Path(settings["index"+str(i)][0]).is_file() for i in range(2)) and initial["engine_enabled"] and page.locator("input[name=root]").get_attribute("readonly") is not None and page.locator("#autofill").is_hidden())
         # Before any voice selection, verify that startup actually launches
         # the bundled Python worker while selected/output remain original.
@@ -237,6 +238,12 @@ try:
         echo_log=fetch("/diagnostics/recent")
         wet_peaks=[float(n) for n in re.findall(r"echo_wet_peak=([0-9.]+)",echo_log)]
         step("physical_F12_actual_wet_signal",bool(wet_peaks) and max(wet_peaks)>.001,peak=max(wet_peaks,default=0.0))
+        def released_dry():
+            lines=[s for s in fetch("/diagnostics/recent").splitlines() if "audio interval_ms=" in s]
+            if not lines:return False
+            m=re.search(r"echo_wet_peak=([0-9.]+)",lines[-1]);n=re.search(r"input_peak=([0-9.]+)",lines[-1])
+            return bool(m and n and float(m.group(1))==0 and float(n.group(1))>.01)
+        step("physical_F12_released_dry",bool(wait(released_dry,5)))
         step("native_legacy_fields_hidden",all(page.locator("[name=p"+str(i)+"]").is_hidden() for i in (17,18,20,21)) and all(page.locator("[name=p"+str(i)+"]").is_visible() for i in (16,23,19,24)))
         step("robot_controls_visible",page.locator("#voiceParams3 [name=p19]").is_visible() and page.locator("#voiceParams3 [name=p24]").is_visible() and "100Hz" in page.locator("#voiceParams3 label").first.inner_text())
         # Persist audio settings using the same UI, without manually editing paths.
@@ -327,8 +334,20 @@ try:
         wanted.update(legacy_formants)
         step(label+"_preserves_original_voice_and_shared_values",all(abs(float(migrated["p"+str(k)][0])-v)<1e-6 for k,v in wanted.items()))
         step(label+"_28_parameter_schema",set(k for k in migrated if re.fullmatch(r"p\d+",k))=={"p"+str(i) for i in range(28) if i!=12})
+        step(label+"_echo_defaults",all(float(migrated["p"+str(k)][0])==v for k,v in {25:120,26:55,27:50}.items()))
         step(label+"_original_output",status()["selected"]==0 and status()["output_slot"]==0)
         close_host(state);state=None
+    # Test the immediate predecessor schema: 25 parameters, old voice revision,
+    # no echo revision. Leftover IDs must not be interpreted as echo settings.
+    ini_set("VoiceParameterRevision","formant-only-v1")
+    ini_set("EchoParameterRevision",None)
+    for k,v in test_params.items():ini_set("Param"+str(k),v)
+    for k in (25,26,27):ini_set("Param"+str(k),0)
+    state=run_host("legacy25")
+    migrated=urllib.parse.parse_qs(fetch("/settings"))
+    step("legacy25_voice_values",all(abs(float(migrated["p"+str(k)][0])-v)<1e-6 for k,v in test_params.items() if k<25))
+    step("legacy25_echo_defaults",all(float(migrated["p"+str(k)][0])==v for k,v in {25:120,26:55,27:50}.items()))
+    close_host(state);state=None
     # Existing saved male values are migrated once, while all other values
     # remain unchanged. The current HTML schema is used in this fixture.
     ini_set("VoiceParameterRevision","formant-only-v1")
