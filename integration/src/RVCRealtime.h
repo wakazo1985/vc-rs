@@ -105,6 +105,7 @@ private:
   std::unique_ptr<voicebank::NativeVoice> mNativeVoice;
   std::unique_ptr<voicebank::HoldReverb> mHoldEcho;
   voicebank::SourceTransition mSourceTransition;
+  std::atomic<int> mNativeLatency{0},mReportedLatency{0};
   uint64_t mLastEchoState=0,mLastEchoGeneration=0,mOutputTransitionEpoch=0;
   int mLastEchoSource=-1;
   int mOutputSource = -1;

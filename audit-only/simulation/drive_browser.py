@@ -61,6 +61,11 @@ def close_host(state):
     text=log.read_text(errors="replace")
     summary=next((line for line in reversed(text.splitlines()) if line.startswith("AUDIO_FINAL")),None)
     step(log.stem+"_audio",code==0 and bool(summary),exit_code=code,summary=summary)
+    if log.stem=="first":
+        latencies=[int(n) for n in re.findall(r"^HOST_LATENCY (\d+)$",text,re.M)]
+        # 48kHz, default 130ms RVC block x2. Signalsmith group delay
+        # must be nonzero and distinct from RVC; F7/F11 return to zero.
+        step("sdk_reported_latency",bool(latencies) and latencies[0]==0 and 12480 in latencies and any(0<n<12480 for n in latencies) and latencies[-1]==0,reported_samples=latencies)
 def key(number,release=False):
     # Test only these explicitly assigned function keys, on the isolated runner.
     ctypes.windll.user32.keybd_event(0x70+number-1,0,2 if release else 0,0)

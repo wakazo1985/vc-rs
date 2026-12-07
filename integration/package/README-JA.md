@@ -40,6 +40,8 @@ DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平
 
 追加監査修正：原音・DSP間の出力切替には旧音声を再生せず短い不連続補正を適用。低音男性の定常Mixは同じ遅延の信号で混合。原音・ロボットの通知遅延は0。F12の新規押下・実出力切替時に残響履歴を消去。RVC設定エラーはDSPから分離。旧ホストIDは保持。ホストの動的遅延通知対応と実際の音質は未検証。旧Delayソースは過去の監査用として保持し、現行単体試験はHoldReverbを使用します。
 
-再監査：切替補正を有界な補間へ変更、残響消去を含む最終出力段で補正。RVC変換ブロックに非有限値があれば原音へ退避し、加工音は過大振幅を制限。ライブ用途でホスト通知遅延を固定0とし、切替によるホスト再初期化を回避する設計です。RVC/低音男性そのものの処理遅延は残り、録音・DAWの自動遅延補償には適しません。実機検査は別途必要です。
+再監査：切替補正を有界な補間へ変更、残響消去を含む最終出力段で補正。RVC変換ブロックに非有限値があれば原音へ退避し、加工音は過大振幅を制限。Steinberg公式仕様とiPlug2 SetLatencyに従い、選択モードの公称遅延を通知する検証候補へ変更。原音・ロボットは0、RVCは公式VSTの2ブロック値、低音男性はSignalsmithの入力＋出力遅延。RVC実測遅延、切替時の一時原音、およびWave Linkの再初期化時の動作は未検証です。
 
 完全版の分割配布は同一ビルドの全検査合格後に実行し、検査報告のSHA-256から元ZIPを確認します。過去の配布ブランチの固定artifact IDは使用しません。分割ファイルは最大300MiB、全18個。復元HTMLはChromiumで通常結合・欠損・破損・書込み失敗・キャンセル・非対応ブラウザを検査します（保存先選択と書込みはテスト代替であり、4.7GB実保存は未検証）。
+
+公式根拠: https://steinbergmedia.github.io/vst3_doc/vstinterfaces/classSteinberg_1_1Vst_1_1IAudioProcessor.html ; https://iplug2.github.io/docs/_i_plug_v_s_t3_8cpp_source.html ; https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da/README.md 。RVC推論ASTは固定公式VSTと比較し、公式GUIの10ms重複リサンプル代入だけ許容します。GPU実推論は別途必須です。

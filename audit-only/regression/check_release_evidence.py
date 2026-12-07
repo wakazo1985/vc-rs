@@ -12,7 +12,7 @@ require(required_known<={r["id"] for r in results} and all(r["passed"] is True f
 require(known["passed"]==known["total"]==len(results),"Inconsistent known-defect counts")
 steps=sim["steps"]
 names={s["name"] for s in steps}
-required={"startup_original","startup_prewarm_before_first_key","native_dsp_output_3","native_dsp_output_4","control_original","physical_F7","physical_F8","physical_F9","physical_F10","physical_F11","physical_F12_hold_release","independent_voice_values_saved","independent_voice_values_after_restart","automatic_log_persisted_after_exit","tanuesa_url_wrong_token_denied","tanuesa_wrong_token_denied","download_cross_origin_denied","first_audio","restart_audio","legacy22_audio","legacy46_audio","male_trial_upgrade_audio","male_trial_restart_audio"}
+required={"sdk_reported_latency","startup_original","startup_prewarm_before_first_key","native_dsp_output_3","native_dsp_output_4","control_original","physical_F7","physical_F8","physical_F9","physical_F10","physical_F11","physical_F12_hold_release","independent_voice_values_saved","independent_voice_values_after_restart","automatic_log_persisted_after_exit","tanuesa_url_wrong_token_denied","tanuesa_wrong_token_denied","download_cross_origin_denied","first_audio","restart_audio","legacy22_audio","legacy46_audio","male_trial_upgrade_audio","male_trial_restart_audio"}
 for name in ("original","child","girl","male","robot"):
     required.add("tanuesa_embedded_"+name)
     required.add("tanuesa_url_file_"+name)

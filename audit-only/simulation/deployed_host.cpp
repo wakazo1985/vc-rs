@@ -59,12 +59,16 @@ int wmain(int argc,wchar_t** argv){
     ProcessData data{};data.processMode=kRealtime;data.symbolicSampleSize=kSample32;data.numSamples=512;data.numInputs=1;data.numOutputs=1;data.inputs=&ib;data.outputs=&ob;
     uint64_t frames=0,blocks=0,invalid=0,nonmono=0,quiet=0,dryMismatch=0,overrun=0;
     double peak=0,maxProcessMs=0;uint64_t lastReport=0;
+    uint32_t lastLatency=proc->getLatencySamples();
+    std::cout<<"HOST_LATENCY "<<lastLatency<<std::endl;
     const auto start=Clock::now();
     auto next=start;
     std::cout<<"DEPLOYED_HOST_READY 48000Hz 512 frames"<<std::endl;
     const std::filesystem::path stop=argv[2];
     while(!std::filesystem::exists(stop)&&Clock::now()-start<12min){
       messages();
+      const auto latency=proc->getLatencySamples();
+      if(latency!=lastLatency){std::cout<<"HOST_LATENCY "<<latency<<std::endl;lastLatency=latency;}
       for(int i=0;i<512;++i){
         const double t=double(frames+i)/48000.0;
         const double e=.10+.03*std::sin(6.283185307*2.1*t);

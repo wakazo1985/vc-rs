@@ -415,6 +415,7 @@ void RVCRealtime::OnReset()
   ResizeBuffers(blockSize, sampleRate);
   mNativeVoice = std::make_unique<voicebank::NativeVoice>();
   mNativeVoice->prepare(static_cast<float>(sampleRate));
+  mNativeLatency.store(mNativeVoice->maleLatency(),std::memory_order_release);
   mHoldEcho = std::make_unique<voicebank::HoldReverb>();
   mHoldEcho->prepare(static_cast<float>(sampleRate));
   mSourceTransition.prepare(static_cast<float>(sampleRate));
@@ -432,9 +433,11 @@ void RVCRealtime::OnReset()
   SyncParametersToWorker();
   const int latency = CalculateLatencyFrames(GetParam(kBlockMs)->Value());
   mTargetDelayFrames.store(latency, std::memory_order_relaxed);
-  // Live monitoring uses intentional variable effect delay, not host PDC.
-  // Fixed zero notification avoids host deactivation during character switching.
-  SetLatency(0);
+  // Report selected-mode nominal group delay as in upstream RVC VST.
+  // The host may restart processing when notified; do not request repeatedly.
+  const int selected=GetParam(kEngine)->Bool()?mRequestedSlot.load():0;
+  const int reported=selected==3?mNativeLatency.load():selected==1||selected==2?latency:0;
+  if(mReportedLatency.exchange(reported)!=reported)SetLatency(reported);
 }
 
 void RVCRealtime::OnParamChange(const int paramIdx)
@@ -841,6 +844,12 @@ void RVCRealtime::ServiceWorkerSelection()
   const bool enabled = GetParam(kEngine)->Bool();
   const int target = enabled ?
     std::clamp(mRequestedSlot.load(std::memory_order_acquire), 0, kVoiceCount) : 0;
+#if IPLUG_DSP
+  // iPlug2 SetLatency forwards kLatencyChanged to the host; idle thread only.
+  // Use the selected mode, not temporary dry fallback, to avoid restart loops.
+  const int reported=target==3?mNativeLatency.load():target==1||target==2?CalculateLatencyFrames(GetParam(kBlockMs)->Value()):0;
+  if(mReportedLatency.exchange(reported)!=reported)SetLatency(reported);
+#endif
   if (!enabled) {
     if (mWorkerStarted) {
       mWorkerGeneration.store(0, std::memory_order_release);
