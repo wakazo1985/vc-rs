@@ -95,7 +95,7 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
             req(dest not in expected,"HTML destination collision")
             data=(root/"integration/package/html"/(name+".html")).read_bytes()
             w.writestr(dest,data);expected[dest]=metadata(data)
-        native_files=("NativeEffects.hpp","signalsmith-stretch.h","signalsmith-linear/stft.h","signalsmith-linear/fft.h","Signalsmith-Stretch-LICENSE.txt","Signalsmith-Linear-LICENSE.txt")
+        native_files=("NativeEffects.hpp","signalsmith-stretch.h","signalsmith-linear/stft.h","signalsmith-linear/fft.h","Signalsmith-Stretch-LICENSE.txt","Signalsmith-Linear-LICENSE.txt","mda-TalkBox-LICENSE.txt")
         for name in native_files:
             dest=resources+"RVC/RVCRealtimeVST/src/echo/"+name
             req(dest not in expected,"DSP source collision")
@@ -107,7 +107,7 @@ with zipfile.ZipFile(base) as z,zipfile.ZipFile(update) as u:
 with zipfile.ZipFile(out) as z:
     actual=inventory(z)
     req(set(actual)==set(expected),"final inventory mismatch")
-    req(len(actual)==len(old)-len(removed)+5+len(native_files)+1==33934 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
+    req(len(actual)==len(old)-len(removed)+5+len(native_files)+1==33935 and all(n.startswith(prefix) for n in actual),"wrong top-level layout")
     req(not any(resources+n in actual for n in retired_sources),"retired Delay implementation retained")
     req(not any(n.startswith(resources+"RVC/models/"+name+"/") for n in actual for name in ("Russell","Joyca","JamesEarlJones","WallE")),"retired model payload retained")
     required=[prefix+"Control.url",prefix+"README-JA.md",prefix+"Contents/x86_64-win/RVCRealtime.vst3",resources+"worker/rvc_worker.py",resources+"RVC/runtime/python.exe",resources+"RVC/infer/rtrvc.py",resources+"RVC/configs/config.py",marker]

@@ -59,26 +59,4 @@ DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平
 2026-12-07再構築: F11は旧18バンド処理を廃止。mda TalkBox (Paul Kellett/mda、MIT port Shane Dunne, 66d0536c142af567bb2fe4f547aa61379faaca00) のLPC/Durbin再合成、50%重複窓、半レート処理を利用。Pitchは搬送波0=100Hz、Formantは分析窓再サンプリング。新DSPはWALL-E学習モデルではなく、ロボット風再合成。既存のF10 Signalsmith処理は維持。F12は独立した調整可能なエコー（時間30–500ms、レベル0–100%、反復0–85%、候補初期値120ms/55%/50%）。リバーブなし。F12の実際のエコー加算ピークを診断に記録。25個の旧IDは維持し、3個追加。実機音質は未確認。
 参考: https://github.com/pluginguru/mda-effects/tree/66d0536c142af567bb2fe4f547aa61379faaca00 ; https://cdn.roland.com/assets/media/pdf/COSM_EffectsList_E_.pdf#page=15 ; https://manual.audacityteam.org/man/echo.html 。
 
-mda TalkBox MIT license (bundled notice):
-MIT License
-
-Copyright (c) 2019 Shane Dunne
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
+mda TalkBox MIT license: Contents/Resources/RVC/RVCRealtimeVST/src/echo/mda-TalkBox-LICENSE.txt

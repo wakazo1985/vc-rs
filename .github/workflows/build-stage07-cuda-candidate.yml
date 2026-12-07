@@ -171,7 +171,7 @@ jobs:
           Copy-Item integration/src/HotkeyState.hpp RVC-Official/RVCRealtimeVST/src/
           $echoDest = 'RVC-Official/RVCRealtimeVST/src/echo'
           New-Item -ItemType Directory -Force $echoDest | Out-Null
-          foreach ($name in @('NativeEffects.hpp','signalsmith-stretch.h','signalsmith-linear','Signalsmith-Stretch-LICENSE.txt','Signalsmith-Linear-LICENSE.txt')) {
+          foreach ($name in @('NativeEffects.hpp','signalsmith-stretch.h','signalsmith-linear','Signalsmith-Stretch-LICENSE.txt','Signalsmith-Linear-LICENSE.txt','mda-TalkBox-LICENSE.txt')) {
             Copy-Item "integration/src/echo/$name" $echoDest -Recurse
           }
           if (Test-Path "$echoDest/Delay.cpp") { throw 'Retired Delay implementation copied' }
@@ -189,7 +189,7 @@ jobs:
             $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
             if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $expected).Hash) { throw "Overlay differs from candidate: $file" }
           }
-          $added = @('src/HotkeyState.hpp','src/echo/NativeEffects.hpp','src/echo/signalsmith-stretch.h','src/echo/signalsmith-linear/stft.h','src/echo/signalsmith-linear/fft.h','src/echo/Signalsmith-Stretch-LICENSE.txt','src/echo/Signalsmith-Linear-LICENSE.txt','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
+          $added = @('src/HotkeyState.hpp','src/echo/NativeEffects.hpp','src/echo/signalsmith-stretch.h','src/echo/signalsmith-linear/stft.h','src/echo/signalsmith-linear/fft.h','src/echo/Signalsmith-Stretch-LICENSE.txt','src/echo/Signalsmith-Linear-LICENSE.txt','src/echo/mda-TalkBox-LICENSE.txt','src/http/LocalControl.hpp','src/http/control_page.hpp','src/http/SOURCE.md','src/http/httplib.h','src/http/httplib-LICENSE')
           foreach ($relative in $added) {
             $expected = Join-Path $env:GITHUB_WORKSPACE ("integration/" + $relative)
             $file = Join-Path 'RVCRealtimeVST' $relative
