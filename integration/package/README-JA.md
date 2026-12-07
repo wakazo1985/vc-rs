@@ -10,7 +10,6 @@
 6. F7原音 / F8幼児 / F9少女 / F10低音男性（匿名インタビュー風DSP） / F11ロボット（固定キャリア・ボコーダー） / F12長押しエコー。Control.urlは任意の設定変更とログ確認用です。プラグインのロード後に開きます。http://127.0.0.1:18765/control.html
 7. たぬえさ3のオペレーションのURLタブに、Control.urlの「たぬえさ3連携」に表示される各キャラクターのURLをコピーして登録します。認証情報もURLに含まれるため、追加の引数は不要です。表示時間は3秒以上を推奨します。URLは共有しないでください。HTMLタブで使用する場合は同じ欄のHTMLファイル方式を展開し、同梱HTMLと共通引数を登録できます。固定ポート18765。
 
-エコーは55msの短いフィードバックディレイ。ウェットゲイン20%、フィードバック22%、反復経路のHPF 150Hz・LPF 3000Hz。原音は通常時100%、F12長押し中だけ有効、押下・解除は10msで滑らかに切り替えます。実機での聴感は未確認です。モデルは原本SHA-256で照合。モデル再配布ライセンスは未確認のため個人検証用途に限定し、第三者に再配布しないでください。
 
 公式RVC: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/tree/81eed5e8f68b6bed1789f682fe78cdd324495afc
 公式CUDA要件: requirments_cu128_py312.txt / torch 2.7.1+cu128 / torchaudio 2.7.1+cu128。
@@ -48,14 +47,38 @@ DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平
 
 音質修正候補: F10はSignalsmith公式presetDefault (split computation有効)とPitch -8を使用。Formant=0は独立フォルマント補正なし、非ゼロはピッチ連動の声質からの相対補正。旧版の隠れた-4加算を廃止し、既存の個別設定値・キー・モデル構成は保持。F11は18帯域、最大8kHzの帯域制限付き100Hz搬送波、Schroeder位相、1/sqrt(k)倍音振幅、RMS .40、処理ゲイン3.5へ変更。これは比較検査で帯域音量差を縮小した候補であり、聴感・実機検査の合格を意味しない。資料: https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da/README.md ; https://www.dsprelated.com/freebooks/sasp/Dudley_s_Channel_Vocoder.html ; https://doi.org/10.1088/0967-3334/36/5/895 。
 
-追加音質修正: リバーブを廃止し、旧300msの反復を55msのフィルター付き短時間ディレイに変更。原音の22%減衰を廃止。F11のtanh常時非線形加工を除去し、過大入力時だけ既存ピーク保護を適用。F10は既存修正版を維持。インパルス反復、解除・再押下、ロボットの振幅比例性を検査。資料: https://www.audacityteam.org/manual/effects/delay-and-reverb/delay/ ; https://www.dsprelated.com/freebooks/pasp/Feedback_Comb_Filters.html 。実際の声での音質は未検証。
 
 ロボット設定修正：ControlでPitch（既存ID19、0=100Hz、±24半音）とFormant（既存ID24、共鳴シフト±12半音）を表示し、F11のDSPへ接続。Pitchに応じた帯域制限付き搬送波、Formantによるスペクトル包絡移動。共通Mix 100%は加工音のみ、0%は原音のみ。既存保存値、他キャラ、エコーは維持。旧RVC専用INDEX/RMSは使わないため非表示。公式参考 https://www.ableton.com/en/manual/live-audio-effect-reference/ ; https://tal-software.com/products/tal-vocoder 。実機の聴感は未検証。
 
-エコー再修正: 300msの長い反復と無加工の反復音を廃止。Sound On Soundの短時間ボーカルディレイ、Ableton Echoのフィルター・フィードバック構成を参考にした候補値（55ms、20%、22%、150Hz/3000Hz）。設定値は公式プリセットの再現ではない。F12の解除・再押下、周波数別ウェット実測、反復減衰を検査。ロボットMix 0の原音バイパスの丸め誤差も修正。資料 https://www.soundonsound.com/techniques/digital-delay-tactics ; https://www.ableton.com/en/manual/live-audio-effect-reference/ 。聴感未確認。
 
 幼児たぬえさ診断: control_select に要求・反映前後・実出力・準備状態・世代、worker_select にモデル選択・事前準備再利用・世代を追加。認証トークンは記録しない。GPUなしの統合検査では幼児・少女の操作受付と実変換を区別し、audio_verified=falseと記録。実機での幼児不反応の原因はログで特定する必要がある。
 
 入力経路診断: 音声データ自体は保存せず、モノラル化前の左右別ピーク、入力チャンネル数、入力バスなしのフレーム数、左右相殺疑いフレーム数、ホストOnReset累計、遅延通知累計を追加。提供ログの幼児切替は受付・変換出力成功だが、その前にモノラル入力ピークがゼロになった。原因の断定はせず、音声処理・マイクミュート・切替動作は変更しない。検査は左右別・逆相・無音・モノラル・入力なし。
 
-ロボット声質修正: Apple EVOC U/V BlendおよびAbleton Vocoderの有声/無声分離を参考に、18バンドの高域優勢・帯域広がりを使って子音を検出し、子音のみ2000Hz二段HPFの実入力を混合。母音の100Hz（Pitchで変更）搬送波、Formant、共通Mixは維持。人工ノイズやリバーブの追加なし。アタック6→3ms・リリース35→22ms。検出しきい値と係数は独自の暫定調整であり公式DSPの複製ではない。比較数式の検査は44.1/48/96kHzで実施。実際の音声の聴感は未確認。資料 https://support.apple.com/en-mide/guide/logicpro/lgcef217fd50/10.7/mac/11.0 ; https://www.ableton.com/en/manual/live-audio-effect-reference/ 。
+
+2026-12-07再構築: F11は旧18バンド処理を廃止。mda TalkBox (Paul Kellett/mda、MIT port Shane Dunne, 66d0536c142af567bb2fe4f547aa61379faaca00) のLPC/Durbin再合成、50%重複窓、半レート処理を利用。Pitchは搬送波0=100Hz、Formantは分析窓再サンプリング。新DSPはWALL-E学習モデルではなく、ロボット風再合成。既存のF10 Signalsmith処理は維持。F12は独立した調整可能なエコー（時間30–500ms、レベル0–100%、反復0–85%、候補初期値120ms/55%/50%）。リバーブなし。F12の実際のエコー加算ピークを診断に記録。25個の旧IDは維持し、3個追加。実機音質は未確認。
+参考: https://github.com/pluginguru/mda-effects/tree/66d0536c142af567bb2fe4f547aa61379faaca00 ; https://cdn.roland.com/assets/media/pdf/COSM_EffectsList_E_.pdf#page=15 ; https://manual.audacityteam.org/man/echo.html 。
+
+mda TalkBox MIT license (bundled notice):
+MIT License
+
+Copyright (c) 2019 Shane Dunne
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+

@@ -238,13 +238,13 @@ try:
         step("robot_controls_visible",page.locator("#voiceParams3 [name=p19]").is_visible() and page.locator("#voiceParams3 [name=p24]").is_visible() and "100Hz" in page.locator("#voiceParams3 label").first.inner_text())
         # Persist audio settings using the same UI, without manually editing paths.
         # Distinct Formants and existing voice values; a single shared set.
-        test_params={1:24,3:0.15,4:0.2,13:18,14:0.2,15:0.3,16:-7,17:0.65,18:0.75,19:1,20:0.4,21:0.6,2:1,22:2,23:-2,24:0.5,5:-55,6:140,7:70,8:2100,9:1,10:95,11:-1}
+        test_params={1:24,3:0.15,4:0.2,13:18,14:0.2,15:0.3,16:-7,17:0.65,18:0.75,19:1,20:0.4,21:0.6,2:1,22:2,23:-2,24:0.5,5:-55,6:140,7:70,8:2100,9:1,10:95,11:-1,25:140,26:65,27:40}
         for k,v in test_params.items():
             field=page.locator('[name=p'+str(k)+']')
             if k==9:field.select_option(str(v))
             elif field.is_visible():field.fill(str(v))
             else:field.evaluate("(el,v)=>el.value=String(v)",v) # legacy hidden host IDs, not user-visible controls
-        step("16_individual_7_shared_fields",page.locator("#parameters fieldset").count()==5 and all(page.locator("#voiceParams"+str(i)+" [name^=p]").count()==4 for i in range(4)) and page.locator("#sharedParams [name^=p]").count()==7 and page.locator("#parameters [name^=p]").count()==24 and all(page.locator("#parameters [name=p"+str(i)+"]").count()==1 for i in range(25) if i!=12))
+        step("16_individual_7_shared_fields",page.locator("#parameters fieldset").count()==6 and page.locator("#echoParams [name^=p]").count()==3 and all(page.locator("#voiceParams"+str(i)+" [name^=p]").count()==4 for i in range(4)) and page.locator("#sharedParams [name^=p]").count()==7 and page.locator("#parameters [name^=p]").count()==27 and all(page.locator("#parameters [name=p"+str(i)+"]").count()==1 for i in range(28) if i!=12))
         page.locator("#saveSettings").click()
         page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
         step("save_without_manual_paths",True)
@@ -314,20 +314,22 @@ try:
     for label,revision in (("legacy22",None),("legacy46","independent-v1")):
         ini_set("VoiceParameterRevision",revision)
         ini_set("VoiceModelRevision","jej-walle-v1")
+        ini_set("EchoParameterRevision",None)
         for i in range(22,46):
             ini_set("Param"+str(i),None if revision is None else 0)
         ini_set("Param2",-4)
         state=run_host(label)
         migrated=urllib.parse.parse_qs(fetch("/settings"))
-        wanted={k:v for k,v in test_params.items() if k not in legacy_formants}
+        wanted={k:v for k,v in test_params.items() if k not in legacy_formants and k<25}
         wanted.update(legacy_formants)
         step(label+"_preserves_original_voice_and_shared_values",all(abs(float(migrated["p"+str(k)][0])-v)<1e-6 for k,v in wanted.items()))
-        step(label+"_25_parameter_schema",set(k for k in migrated if re.fullmatch(r"p\d+",k))=={"p"+str(i) for i in range(25) if i!=12})
+        step(label+"_28_parameter_schema",set(k for k in migrated if re.fullmatch(r"p\d+",k))=={"p"+str(i) for i in range(28) if i!=12})
         step(label+"_original_output",status()["selected"]==0 and status()["output_slot"]==0)
         close_host(state);state=None
     # Existing saved male values are migrated once, while all other values
     # remain unchanged. The current HTML schema is used in this fixture.
     ini_set("VoiceParameterRevision","formant-only-v1")
+    ini_set("EchoParameterRevision","echo-v1")
     ini_set("MaleTuningRevision",None)
     for k,v in test_params.items():ini_set("Param"+str(k),v)
     state=run_host("male_trial_upgrade")

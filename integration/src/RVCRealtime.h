@@ -37,6 +37,7 @@ enum EParams {
   kPitchJamesEarlJones, kIndexJamesEarlJones, kRmsJamesEarlJones,
   kPitchWallE, kIndexWallE, kRmsWallE,
   kFormantD, kFormantJamesEarlJones, kFormantWallE,
+  kEchoTime, kEchoLevel, kEchoFeedback,
   kNumParams
 };
 
@@ -52,7 +53,7 @@ static constexpr int kVoiceParameterIds[4][kVoiceParameterCount]={
   {kPitchJamesEarlJones, kFormantJamesEarlJones, kIndexJamesEarlJones, kRmsJamesEarlJones, kThreshold, kBlockMs, kCrossfadeMs, kExtraMs, kF0Method, kDryWet, kOutputGain},
   {kPitchWallE, kFormantWallE, kIndexWallE, kRmsWallE, kThreshold, kBlockMs, kCrossfadeMs, kExtraMs, kF0Method, kDryWet, kOutputGain}
 };
-static_assert(kNumParams==25, "4 voices x 4 settings + 7 shared + engine and selection");
+static_assert(kNumParams==28, "25 previous IDs + 3 independent echo settings");
 static constexpr int kSharedParameterIds[kSharedParameterCount]={kThreshold,kBlockMs,kCrossfadeMs,kExtraMs,kF0Method,kDryWet,kOutputGain};
 static constexpr double kFormantTrialDefaults[4]={3.0,1.0,0.0,0.0};
 
@@ -105,7 +106,7 @@ private:
   std::unique_ptr<voicebank::NativeVoice> mNativeVoice;
   std::unique_ptr<voicebank::HoldEcho> mHoldEcho;
   voicebank::SourceTransition mSourceTransition;
-  std::atomic<int> mNativeLatency{0},mReportedLatency{0};
+  std::atomic<int> mNativeLatency{0},mRobotLatency{0},mReportedLatency{0};
   uint64_t mLastEchoState=0,mLastEchoGeneration=0,mOutputTransitionEpoch=0;
   int mLastEchoSource=-1;
   int mOutputSource = -1;
@@ -119,7 +120,7 @@ private:
   std::atomic<uint64_t> mAuditRead{0};
   std::atomic<bool> mAuditConverted{false};
   std::atomic<uint64_t> mDiagBlocks{0},mDiagFrames{0},mDiagQuietFrames{0},mDiagMissingFrames{0},mDiagClipSamples{0},mDiagInvalidSamples{0};
-  std::atomic<float> mDiagInputPeak{0},mDiagOutputPeak{0},mDiagLeftPeak{0},mDiagRightPeak{0};
+  std::atomic<float> mDiagInputPeak{0},mDiagOutputPeak{0},mDiagLeftPeak{0},mDiagRightPeak{0},mDiagEchoWetPeak{0};
   std::atomic<int> mDiagInputChannels{0};
   std::atomic<uint64_t> mDiagNoInputFrames{0},mDiagCancelledFrames{0},mDiagHostResets{0},mDiagLatencyChanges{0};
   uint64_t mDiagLastTick=0,mDiagSwitchTick=0,mDiagLastSettingsTick=0;

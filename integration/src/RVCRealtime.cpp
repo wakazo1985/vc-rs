@@ -297,6 +297,9 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kFormantD)->InitDouble("D Formant", 1.0, -12.0, 12.0, 0.01, "st");
   GetParam(kFormantJamesEarlJones)->InitDouble("James Earl Jones Formant", 0.0, -12.0, 12.0, 0.01, "st");
   GetParam(kFormantWallE)->InitDouble("WALL-E Formant", 0.0, -12.0, 12.0, 0.01, "st");
+  GetParam(kEchoTime)->InitDouble("Echo Time",120,30,500,1,"ms");
+  GetParam(kEchoLevel)->InitDouble("Echo Level",55,0,100,1,"%");
+  GetParam(kEchoFeedback)->InitDouble("Echo Feedback",50,0,85,1,"%");
 
   LoadHtmlSettings(true);
   LoadHotkeyMapping();
@@ -417,6 +420,7 @@ void RVCRealtime::OnReset()
   mNativeVoice = std::make_unique<voicebank::NativeVoice>();
   mNativeVoice->prepare(static_cast<float>(sampleRate));
   mNativeLatency.store(mNativeVoice->maleLatency(),std::memory_order_release);
+  mRobotLatency.store(mNativeVoice->robotLatency(),std::memory_order_release);
   mHoldEcho = std::make_unique<voicebank::HoldEcho>();
   mHoldEcho->prepare(static_cast<float>(sampleRate));
   mSourceTransition.prepare(static_cast<float>(sampleRate));
@@ -437,7 +441,7 @@ void RVCRealtime::OnReset()
   // Report selected-mode nominal group delay as in upstream RVC VST.
   // The host may restart processing when notified; do not request repeatedly.
   const int selected=GetParam(kEngine)->Bool()?mRequestedSlot.load():0;
-  const int reported=selected==3?mNativeLatency.load():selected==1||selected==2?latency:0;
+  const int reported=selected==3?mNativeLatency.load():selected==4?mRobotLatency.load():selected==1||selected==2?latency:0;
   if(mReportedLatency.exchange(reported)!=reported){mDiagLatencyChanges.fetch_add(1,std::memory_order_relaxed);SetLatency(reported);}
 }
 
@@ -558,12 +562,17 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
     mHoldEcho->reset();++mOutputTransitionEpoch;
   }
   mLastEchoState=echoState;mLastEchoSource=mOutputSource;mLastEchoGeneration=mOutputGeneration;
+  mHoldEcho->setParameters(float(GetParam(kEchoTime)->Value()),float(GetParam(kEchoLevel)->Value()/100.0),float(GetParam(kEchoFeedback)->Value()/100.0));
+  float echoWetPeak=0;
   for (int i = 0; i < nFrames; ++i) {
     const float dry=static_cast<float>(outputs[0][i]);
     const float effected=(held||mHoldEcho->active())?mHoldEcho->process(dry,held):dry;
+    echoWetPeak=std::max(echoWetPeak,std::abs(effected-dry));
     const sample mono=static_cast<sample>(mSourceTransition.process(effected,mOutputSource,mOutputTransitionEpoch));
     for (int ch = 0; ch < NOutChansConnected(); ++ch) outputs[ch][i] = mono;
   }
+  float previous=mDiagEchoWetPeak.load(std::memory_order_relaxed);
+  while(echoWetPeak>previous&&!mDiagEchoWetPeak.compare_exchange_weak(previous,echoWetPeak,std::memory_order_relaxed)){}
   finishDiagnostics();
 }
 
@@ -878,7 +887,7 @@ void RVCRealtime::ServiceWorkerSelection()
 #if IPLUG_DSP
   // iPlug2 SetLatency forwards kLatencyChanged to the host; idle thread only.
   // Use the selected mode, not temporary dry fallback, to avoid restart loops.
-  const int reported=target==3?mNativeLatency.load():target==1||target==2?CalculateLatencyFrames(GetParam(kBlockMs)->Value()):0;
+  const int reported=target==3?mNativeLatency.load():target==4?mRobotLatency.load():target==1||target==2?CalculateLatencyFrames(GetParam(kBlockMs)->Value()):0;
   if(mReportedLatency.exchange(reported)!=reported){mDiagLatencyChanges.fetch_add(1,std::memory_order_relaxed);SetLatency(reported);}
 #endif
   if (!enabled) {
@@ -992,7 +1001,7 @@ void RVCRealtime::ServiceDiagnostics()
   if(mDiagLastTick&&now-mDiagLastTick<250)return;
   const bool firstSnapshot=mDiagLastTick==0;
   const auto elapsed=mDiagLastTick?now-mDiagLastTick:0;mDiagLastTick=now;
-  if(firstSnapshot)record("session_start auto_diagnostics=1 raw_audio=0 parameter_schema=formant-only-v2 parameter_count="+std::to_string(kNumParams));
+  if(firstSnapshot)record("session_start auto_diagnostics=1 raw_audio=0 parameter_schema=formant-echo-v3 parameter_count="+std::to_string(kNumParams));
   if(firstSnapshot||selected!=mDiagLastConfigured||mDiagLastSettingsTick==0||now-mDiagLastSettingsTick>=10000){
     std::string line="settings selected="+std::to_string(selected);
     for(int i=0;i<kNumParams;++i)line+=" p"+std::to_string(i)+"="+std::to_string(GetParam(i)->Value());
@@ -1011,7 +1020,7 @@ void RVCRealtime::ServiceDiagnostics()
     " input_l_peak="+std::to_string(mDiagLeftPeak.exchange(0))+" input_r_peak="+std::to_string(mDiagRightPeak.exchange(0))+
     " input_channels="+std::to_string(mDiagInputChannels.load())+" no_input_frames="+std::to_string(mDiagNoInputFrames.exchange(0))+
     " downmix_cancelled_frames="+std::to_string(mDiagCancelledFrames.exchange(0))+" host_resets="+std::to_string(mDiagHostResets.load())+
-    " latency_changes="+std::to_string(mDiagLatencyChanges.load())+
+    " echo_wet_peak="+std::to_string(mDiagEchoWetPeak.exchange(0))+" latency_changes="+std::to_string(mDiagLatencyChanges.load())+
     " "+mWorker.auditAudio(active?generation:0));
 }
 
@@ -1109,7 +1118,7 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   if(trailing!=0 && trailing!=4)return -1;
   const int remaining=stateBytes-trailing;
   const int count=remaining/static_cast<int>(sizeof(double));
-  if(count!=kLegacyParamCount&&count!=kPreviousIndependentParamCount&&count!=kNumParams)return -1;
+  if(count!=kLegacyParamCount&&count!=kPreviousIndependentParamCount&&count!=25&&count!=kNumParams)return -1;
   std::vector<double> staged(static_cast<size_t>(count));
   for(auto& value:staged){startPos=chunk.Get(&value,startPos);if(startPos<0||!std::isfinite(value))return -1;}
   {
@@ -1119,7 +1128,7 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   }
   mWorkerGeneration.store(0,std::memory_order_release);
   mConfigurationDirty.store(true,std::memory_order_release);
-  if(count==kNumParams){
+  if(count==kNumParams||count==25){
     for(int i=0;i<count;++i)GetParam(i)->Set(std::clamp(staged[i],GetParam(i)->GetMin(),GetParam(i)->GetMax()));
   }else{
     for(int i=0;i<kLegacyParamCount;++i)if(i!=kFormant)GetParam(i)->Set(std::clamp(staged[i],GetParam(i)->GetMin(),GetParam(i)->GetMax()));
@@ -1376,6 +1385,7 @@ void RVCRealtime::LoadHtmlSettings(bool loadLegacyPaths)
   for (int i = 0; i < kNumParams; ++i) {
     // Old INI IDs 0..21 remain stable. Former duplicate IDs are ignored.
     // Never overwrite existing Pitch, INDEX or RMS Mix as part of this migration.
+    if(i>=kEchoTime&&ReadSetting(L"EchoParameterRevision")!="echo-v1")continue;
     if(!current && (i>=kLegacyParamCount || i==kFormant))continue;
     if (i == kCharacter || i == kEngine) continue;
     if (!mBundledRoot.empty() && ReadSetting(L"VoiceModelRevision") != "jej-walle-v1") {
@@ -1449,6 +1459,7 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
     if (i != kCharacter && i != kEngine) add(L"Param"+std::to_wstring(i),std::to_string(values[i]));
   add(L"HtmlSaved","1");
   add(L"VoiceParameterRevision","formant-only-v1");
+  add(L"EchoParameterRevision","echo-v1");
   add(L"MaleTuningRevision","jej-trial-v1");
   if (!mBundledRoot.empty()) add(L"VoiceModelRevision","jej-walle-v1");
   if (!SaveIniEntries(settingsPath,L"Paths",entries))

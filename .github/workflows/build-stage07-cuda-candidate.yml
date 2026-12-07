@@ -45,7 +45,7 @@ jobs:
           assert "jej-walle-v1" in cpp
           assert "Russell" not in cpp+hdr and "Joyca" not in cpp+hdr
           assert "kVoiceParameterIds[4][kVoiceParameterCount]" in hdr
-          assert "kNumParams==25" in hdr
+          assert "kNumParams==28" in hdr
           assert "kPreviousIndependentParamCount=46" in hdr
           assert "stateBytes%static_cast<int>(sizeof(double))" in cpp
           assert "remaining=stateBytes-trailing" in cpp
@@ -66,9 +66,9 @@ jobs:
           assert 'InitDouble("James Earl Jones RMS Mix", 0.25,' in cpp
           assert 'InitDouble("WALL-E RMS Mix", 1.0,' in cpp
           smoke=Path("integration/tools/vst2_smoke.cpp").read_text()
-          assert "paramsCount != 25" in smoke and "paramsCount != 22" not in smoke
+          assert "paramsCount != 28" in smoke and "paramsCount != 22" not in smoke
           assert "VOICE_PARAMETER_ISOLATION_" in smoke
-          assert "parameter_schema=formant-only-v2" in cpp
+          assert "parameter_schema=formant-echo-v3" in cpp
           # Compare every preexisting voice default with the last pre-individualization revision.
           import subprocess
           subprocess.run(["git","fetch","--no-tags","--depth=1","origin","40ffb8729be9b65157c574cddb969bd79c7dfab8"],check=True)
