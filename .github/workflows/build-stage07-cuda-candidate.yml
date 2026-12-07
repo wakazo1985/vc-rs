@@ -8,6 +8,10 @@ on:
       - build/portable-independent-voice-params-20261205
       - build/portable-voice-tuning-20261206
       - build/portable-formant-only-20261206
+# New commits supersede older builds of the same branch. Never combine outputs.
+concurrency:
+  group: portable-quality-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
@@ -306,6 +310,17 @@ jobs:
           name: Candidate-SDK-Browser-Report
           path: simulation-report/
           if-no-files-found: warn
+      - uses: actions/download-artifact@v4
+        with:
+          name: Candidate-Known-Defects-Report
+          path: regression-evidence
+      - name: Enforce release evidence before publishing the candidate
+        run: python audit-only/regression/check_release_evidence.py regression-evidence/known-defects.json simulation-report/simulation.json final/portable-audit.json final/RVCRealtime-Portable-Windows-x64.zip quality-report/qualification.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Candidate-Qualification-Report
+          path: quality-report/
+          if-no-files-found: error
       - name: Publish single ZIP without an outer archive
         id: direct
         uses: actions/upload-artifact@v7
@@ -355,6 +370,15 @@ jobs:
         with:
           name: Portable-Integrity-Report
           path: audit
+      - uses: actions/download-artifact@v4
+        with:
+          name: Candidate-Qualification-Report
+          path: quality-report
+      - name: Ensure split delivery is qualified for this exact commit and digest
+        shell: powershell
+        run: |
+          python -c "import json,os; q=json.load(open('quality-report/qualification.json',encoding='utf-8')); a=json.load(open('audit/portable-audit.json',encoding='utf-8')); assert q['commit']==os.environ['GITHUB_SHA'] and q['run_id']==os.environ['GITHUB_RUN_ID'] and q['zip_sha256']==a['sha256'] and q['automated_gate']=='pass' and q['classification']=='candidate-only'"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify this run's full ZIP and split
         run: python audit-only/split_verified_full.py
       - name: Publish part 01
