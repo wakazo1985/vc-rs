@@ -1,6 +1,6 @@
 #pragma once
 // Native voice effects: Signalsmith Stretch (MIT, see bundled licenses);
-// fixed-carrier channel vocoder; Schroeder/Moorer-style damped reverb.
+// fixed-carrier channel vocoder; single feedback delay for held echo.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -142,43 +142,42 @@ public:
       // A deterministic carrier is shaped by speech envelopes, never mixed
       // with artificial noise or the untreated original at 100% wet.
       fade=std::min(1.f,fade+1/(rate*.008f));
-      const float processed=(1-smoothedMix)*x+smoothedMix*smoothedGain*std::tanh(y*3.5f);
+      const float processed=(1-smoothedMix)*x+smoothedMix*smoothedGain*(y*3.5f);
       output[i]=protect((1-fade)*x+fade*processed);
     }
   }
 };
-class HoldReverb {
-  struct Line {
-    std::vector<float> data;size_t pos=0;float low=0;
-    void prepare(int n){data.assign(size_t(std::max(1,n)),0.f);pos=0;low=0;}
-    void clear(){std::fill(data.begin(),data.end(),0.f);pos=0;low=0;}
-    float comb(float x) noexcept {const float y=data[pos];low=zeroTiny(.35f*y+.65f*low);data[pos]=zeroTiny(x+.76f*low);if(++pos==data.size())pos=0;return y;}
-    float allpass(float x) noexcept {const float y=data[pos]-.5f*x;data[pos]=zeroTiny(x+.5f*y);if(++pos==data.size())pos=0;return y;}
-  };
-  std::array<Line,8> combs;std::array<Line,4> diffusers;
-  float rate=48000,wet=0;
+// Fixed delay: d[n]=x[n]+g*d[n-D], y[n]=x[n]+w*d[n-D].
+// Audacity Delay default interval 0.3 s; feedback 0.5 (-6.02 dB).
+// First repeat is deliberately quieter (0.30) than the original.
+class HoldEcho {
+  std::vector<float> delay;
+  size_t pos=0;
+  int ramp=0,rampLength=1;
   bool wasHeld=false;
+  static constexpr float feedback=.5f,repeatGain=.30f;
 public:
   void prepare(float sr){
-    rate=std::max(8000.f,sr);
-    const int comb[]={1116,1188,1277,1356,1422,1491,1557,1617};
-    const int ap[]={556,441,341,225};
-    for(size_t i=0;i<combs.size();++i)combs[i].prepare(int(comb[i]*rate/44100));
-    for(size_t i=0;i<diffusers.size();++i)diffusers[i].prepare(int(ap[i]*rate/44100));
-    wet=0;wasHeld=false;
+    const float rate=std::max(8000.f,sr);
+    delay.assign(size_t(std::max(1,int(std::lround(rate*.300f)))),0.f);
+    rampLength=std::max(1,int(std::lround(rate*.010f)));
+    reset();
   }
-  void reset() noexcept {for(auto& c:combs)c.clear();for(auto& a:diffusers)a.clear();wet=0;wasHeld=false;}
-  bool active() const noexcept {return wet>0;}
+  void reset() noexcept {std::fill(delay.begin(),delay.end(),0.f);pos=0;ramp=0;wasHeld=false;}
+  bool active() const noexcept {return ramp>0;}
   float process(float input,bool held) noexcept {
-    if(held&&!wasHeld&&wet==0){for(auto& c:combs)c.clear();for(auto& a:diffusers)a.clear();}
+    if(delay.empty())return input;
+    if(held&&!wasHeld){std::fill(delay.begin(),delay.end(),0.f);pos=0;}
     wasHeld=held;
-    if(!held&&wet==0)return input;
-    const float increment=1/(rate*.010f);
-    wet=std::clamp(wet+(held?increment:-increment),0.f,1.f);
-    float y=0;
-    for(auto& c:combs)y+=c.comb(held?clean(input)*.30f:0.f);
-    y*=.25f;for(auto& a:diffusers)y=a.allpass(y);
-    return wet==0?input:protect(input*(1-.22f*wet)+y*.95f*wet);
+    if(!held&&ramp==0)return input;
+    ramp=std::clamp(ramp+(held?1:-1),0,rampLength);
+    const float delayed=delay[pos];
+    delay[pos]=held?zeroTiny(clean(input)+feedback*delayed):0.f;
+    if(++pos==delay.size())pos=0;
+    const float wet=repeatGain*float(ramp)/float(rampLength)*delayed;
+    // Exact unity dry path when no echo is present; overload protection only
+    // when mixing an actual repeat. No added dry attenuation or diffuse tail.
+    return wet==0.f?input:protect(input+wet);
   }
 };
 }

@@ -10,7 +10,7 @@
 6. F7原音 / F8幼児 / F9少女 / F10低音男性（匿名インタビュー風DSP） / F11ロボット（固定キャリア・ボコーダー） / F12長押しエコー。Control.urlは任意の設定変更とログ確認用です。プラグインのロード後に開きます。http://127.0.0.1:18765/control.html
 7. たぬえさ3のオペレーションのURLタブに、Control.urlの「たぬえさ3連携」に表示される各キャラクターのURLをコピーして登録します。認証情報もURLに含まれるため、追加の引数は不要です。表示時間は3秒以上を推奨します。URLは共有しないでください。HTMLタブで使用する場合は同じ欄のHTMLファイル方式を展開し、同梱HTMLと共通引数を登録できます。固定ポート18765。
 
-エコーは8並列ダンプ付きコムフィルターと4段拡散フィルターによる残響。F12長押し中だけ有効、押下・解除は10msで滑らかに切り替えます。実機での聴感は未確認です。モデルは原本SHA-256で照合。モデル再配布ライセンスは未確認のため個人検証用途に限定し、第三者に再配布しないでください。
+エコーは300ms間隔のフィードバックディレイ。初回反復30%、以後は各反復50%（約-6dB）に減衰。原音は通常時100%、F12長押し中だけ有効、押下・解除は10msで滑らかに切り替えます。実機での聴感は未確認です。モデルは原本SHA-256で照合。モデル再配布ライセンスは未確認のため個人検証用途に限定し、第三者に再配布しないでください。
 
 公式RVC: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/tree/81eed5e8f68b6bed1789f682fe78cdd324495afc
 公式CUDA要件: requirments_cu128_py312.txt / torch 2.7.1+cu128 / torchaudio 2.7.1+cu128。
@@ -35,15 +35,17 @@ Signalsmith Stretch: https://github.com/Signalsmith-Audio/signalsmith-stretch/tr
 
 F10切替中は変換器の準備が終わるまで原音を出力し、準備後は8msのフェードで変換音に移行します。Controlの出力表示は準備中も原音となります。全ホストブロックの無音検査を追加。
 
-DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平滑化、フィルターの微小状態抑制を追加。ロボットの開始時も8msで原音から加工音へ移行します。数値検査は過大入力、無音入力、残響再起動、定常RMSと全ブロックを対象とします。実際の声での聴感確認は別途必要です。
+DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平滑化、フィルターの微小状態抑制を追加。ロボットの開始時も8msで原音から加工音へ移行します。数値検査は過大入力、無音入力、エコー再起動、定常RMSと全ブロックを対象とします。実際の声での聴感確認は別途必要です。
 参考: https://signalsmith-audio.com/code/stretch/ ; https://docs.juce.com/master/classjuce_1_1dsp_1_1DryWetMixer.html ; https://www.dsprelated.com/freebooks/pasp/Artificial_Reverberation.html
 
-追加監査修正：原音・DSP間の出力切替には旧音声を再生せず短い不連続補正を適用。低音男性の定常Mixは同じ遅延の信号で混合。原音・ロボットの通知遅延は0。F12の新規押下・実出力切替時に残響履歴を消去。RVC設定エラーはDSPから分離。旧ホストIDは保持。ホストの動的遅延通知対応と実際の音質は未検証。旧DelayソースはGit履歴・過去の監査にのみ保持し、現行ビルドへのコピーおよび完全版ZIPへの収録から除外します。ライセンスの記録は保持します。現行単体試験はHoldReverbを使用します。
+追加監査修正：原音・DSP間の出力切替には旧音声を再生せず短い不連続補正を適用。低音男性の定常Mixは同じ遅延の信号で混合。原音・ロボットの通知遅延は0。F12の新規押下・実出力切替時にエコー履歴を消去。RVC設定エラーはDSPから分離。旧ホストIDは保持。ホストの動的遅延通知対応と実際の音質は未検証。旧DelayソースはGit履歴・過去の監査にのみ保持し、現行ビルドへのコピーおよび完全版ZIPへの収録から除外します。ライセンスの記録は保持します。現行単体試験はHoldEchoを使用します。
 
-再監査：切替補正を有界な補間へ変更、残響消去を含む最終出力段で補正。RVC変換ブロックに非有限値があれば原音へ退避し、加工音は過大振幅を制限。Steinberg公式仕様とiPlug2 SetLatencyに従い、選択モードの公称遅延を通知する検証候補へ変更。原音・ロボットは0、RVCは公式VSTの2ブロック値、低音男性はSignalsmithの入力＋出力遅延。RVC実測遅延、切替時の一時原音、およびWave Linkの再初期化時の動作は未検証です。
+再監査：切替補正を有界な補間へ変更、エコー消去を含む最終出力段で補正。RVC変換ブロックに非有限値があれば原音へ退避し、加工音は過大振幅を制限。Steinberg公式仕様とiPlug2 SetLatencyに従い、選択モードの公称遅延を通知する検証候補へ変更。原音・ロボットは0、RVCは公式VSTの2ブロック値、低音男性はSignalsmithの入力＋出力遅延。RVC実測遅延、切替時の一時原音、およびWave Linkの再初期化時の動作は未検証です。
 
 完全版の分割配布は同一ビルドの全検査合格後に実行し、検査報告のSHA-256から元ZIPを確認します。過去の配布ブランチの固定artifact IDは使用しません。分割ファイルは最大300MiB、全18個。復元HTMLはChromiumで通常結合・欠損・破損・書込み失敗・キャンセル・非対応ブラウザを検査します（保存先選択と書込みはテスト代替であり、4.7GB実保存は未検証）。
 
 公式根拠: https://steinbergmedia.github.io/vst3_doc/vstinterfaces/classSteinberg_1_1Vst_1_1IAudioProcessor.html ; https://iplug2.github.io/docs/_i_plug_v_s_t3_8cpp_source.html ; https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da/README.md 。RVC推論ASTは固定公式VSTと比較し、公式GUIの10ms重複リサンプル代入だけ許容します。GPU実推論は別途必須です。
 
 音質修正候補: F10はSignalsmith公式presetDefault (split computation有効)とPitch -8を使用。Formant=0は独立フォルマント補正なし、非ゼロはピッチ連動の声質からの相対補正。旧版の隠れた-4加算を廃止し、既存の個別設定値・キー・モデル構成は保持。F11は18帯域、最大8kHzの帯域制限付き100Hz搬送波、Schroeder位相、1/sqrt(k)倍音振幅、RMS .40、処理ゲイン3.5へ変更。これは比較検査で帯域音量差を縮小した候補であり、聴感・実機検査の合格を意味しない。資料: https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da/README.md ; https://www.dsprelated.com/freebooks/sasp/Dudley_s_Channel_Vocoder.html ; https://doi.org/10.1088/0967-3334/36/5/895 。
+
+追加音質修正: リバーブを廃止して固定間隔エコーへ変更。AudacityのDelay既定値300ms・約-6dB/反復を参考にし、初回反復30%は二重音を弱くする調整値。原音の22%減衰を廃止。F11のtanh常時非線形加工を除去し、過大入力時だけ既存ピーク保護を適用。F10は既存修正版を維持。インパルス反復、解除・再押下、ロボットの振幅比例性を検査。資料: https://www.audacityteam.org/manual/effects/delay-and-reverb/delay/ ; https://www.dsprelated.com/freebooks/pasp/Feedback_Comb_Filters.html 。実際の声での音質は未検証。

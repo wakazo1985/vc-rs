@@ -416,7 +416,7 @@ void RVCRealtime::OnReset()
   mNativeVoice = std::make_unique<voicebank::NativeVoice>();
   mNativeVoice->prepare(static_cast<float>(sampleRate));
   mNativeLatency.store(mNativeVoice->maleLatency(),std::memory_order_release);
-  mHoldEcho = std::make_unique<voicebank::HoldReverb>();
+  mHoldEcho = std::make_unique<voicebank::HoldEcho>();
   mHoldEcho->prepare(static_cast<float>(sampleRate));
   mSourceTransition.prepare(static_cast<float>(sampleRate));
   mLastEchoState=0;mLastEchoGeneration=0;mLastEchoSource=-1;mOutputTransitionEpoch=0;
@@ -530,7 +530,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   if(nFrames>0&&NOutChansConnected()>0)mAudioCallbackId.fetch_add(1,std::memory_order_relaxed);
   if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) { finishDiagnostics(); return; }
   // No input bus means silence. Do not let a transition anchor or a stale
-  // reverb history reintroduce samples after ProcessVoiceBlock cleared output.
+  // echo history reintroduce samples after ProcessVoiceBlock cleared output.
   if(NInChansConnected()<=0){
     if(mLastEchoSource!=-1||mHoldEcho->active()){
       mHoldEcho->reset();mSourceTransition.reset();
@@ -541,7 +541,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   }
   const uint64_t echoState=mHotkeyCapture.EchoState();
   const bool held=(echoState&1u)!=0 && NInChansConnected()>0;
-  // A new hold or a different actual voice must not carry over old reverb history.
+  // A new hold or a different actual voice must not carry over old echo history.
   if(mOutputSource!=mLastEchoSource||mOutputGeneration!=mLastEchoGeneration||
      (held&&echoState!=mLastEchoState)){
     mHoldEcho->reset();++mOutputTransitionEpoch;

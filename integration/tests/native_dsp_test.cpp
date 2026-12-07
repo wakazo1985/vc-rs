@@ -62,12 +62,12 @@ int main(){
       }
     }
     std::cout<<"F10 transition: "<<rate<<" Hz five host sizes, original and robot prior, no silent blocks\n";
-    voicebank::HoldReverb r;r.prepare(float(rate));int nonzero=0;
+    voicebank::HoldEcho r;r.prepare(float(rate));int nonzero=0;
     for(int i=0;i<rate;++i){auto z=r.process(i==0?.5f:0.f,true);if(!std::isfinite(z)||std::abs(z)>1)return 6;if(i>0&&std::abs(z)>1e-6)++nonzero;}
-    if(nonzero<rate/100)return 7;
+    if(nonzero!=3)return 7;
     for(int i=0;i<rate/50;++i)r.process(0,false);
     if(r.process(.25f,false)!=.25f)return 8;
-    std::cout<<"ROBOT and REVERB "<<rate<<" impulse active samples "<<nonzero<<'\n';
+    std::cout<<"ROBOT and ECHO "<<rate<<" impulse active samples "<<nonzero<<'\n';
     // Full-scale stress, true silence and the absence of hard clipping.
     // This is a numerical regression, not a subjective listening test.
     for(int slot:{3,4}){
@@ -121,6 +121,26 @@ int main(){
     const double spread=20*std::log10(highest/lowest);
     std::cout<<"ROBOT_SPREAD rate="<<rate<<" db="<<spread<<'\n';
     if(spread>7.0)return 28;
+    // At 48 kHz, a tenfold input amplitude change must not create
+    // nonlinear shape changes below the overload knee. This reproduces the
+    // previously isolated tanh stage; envelopes are otherwise unchanged.
+    if(rate==48000){
+      std::vector<float> quiet(x.size()),loud(x.size());
+      for(int pass=0;pass<2;++pass){
+        v.select(0);
+        for(int i=0;i<rate*2;++i)x[i]=(pass?.5f:.05f)*std::sin(2*3.141592653589793*180*i/rate);
+        auto& out=pass?loud:quiet;
+        for(int p=0;p<rate*2;p+=512)v.process(4,x.data()+p,out.data()+p,std::min(512,rate*2-p),0,0,1,1);
+      }
+      double error=0,power=0;float peak=0;
+      for(int i=rate;i<rate*2;++i){
+        const double d=loud[i]-10*quiet[i];error+=d*d;power+=double(loud[i])*loud[i];
+        peak=std::max(peak,std::abs(loud[i]));
+      }
+      const double ratio=std::sqrt(error/power);
+      std::cout<<"ROBOT_LINEARITY residual="<<ratio<<" peak="<<peak<<'\n';
+      if(power<1e-6||peak>.85f||ratio>1e-3)return 32;
+    }
     // Reproduce the harmonic vowel case from the audit with production F10.
     // The control input's natural cycle fluctuations are not treated as bugs.
     for(int f0:{100,137,180,220})for(int vowel:{0,1,2}){
@@ -146,7 +166,7 @@ int main(){
       std::cout<<"MALE_VOWEL rate="<<rate<<" f0="<<f0<<" vowel="<<vowel<<" ripple_db="<<ripple<<'\n';
       if(ripple>1.0)return 31;
     }
-    // Reverb must decay to exact bypass and must not inject a random signal.
+    // Echo must decay to exact bypass and must not inject a random signal.
     r.prepare(float(rate));double peak=0;
     for(int i=0;i<rate*2;++i){
       const float in=.95f*std::sin(2*voicebank::kPi*180.f*i/rate);
@@ -158,6 +178,6 @@ int main(){
     for(int i=0;i<rate;++i)if(r.process(0,true)!=0)return 21;
     for(int i=0;i<rate/20;++i)r.process(0,false);
     for(int i=0;i<rate;++i)if(r.process(0,true)!=0)return 17;
-    std::cout<<"REVERB_STRESS "<<rate<<" peak "<<peak<<" silence=0\n";
+    std::cout<<"ECHO_STRESS "<<rate<<" peak "<<peak<<" silence=0\n";
   }
 }

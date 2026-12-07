@@ -103,7 +103,7 @@ private:
 #if IPLUG_DSP
   void ProcessVoiceBlock(sample** inputs, sample** outputs, int nFrames);
   std::unique_ptr<voicebank::NativeVoice> mNativeVoice;
-  std::unique_ptr<voicebank::HoldReverb> mHoldEcho;
+  std::unique_ptr<voicebank::HoldEcho> mHoldEcho;
   voicebank::SourceTransition mSourceTransition;
   std::atomic<int> mNativeLatency{0},mReportedLatency{0};
   uint64_t mLastEchoState=0,mLastEchoGeneration=0,mOutputTransitionEpoch=0;
