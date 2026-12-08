@@ -38,6 +38,26 @@ def wait(fn,seconds=15):
         except (OSError,ValueError):pass
         time.sleep(.15)
     return None
+def save_settings(page):
+    # A previous success message is not evidence of the current save.
+    before=urllib.parse.parse_qs(fetch("/settings"))["save_id"][0]
+    with page.expect_response(lambda r:r.url==origin+"/settings" and r.request.method=="POST",timeout=30000) as response:
+        page.locator("#saveSettings").click(timeout=30000)
+    res=response.value
+    if res.status!=202:raise RuntimeError("Save not accepted: HTTP "+str(res.status))
+    requested=res.text().strip()
+    if not requested.isdigit() or int(requested)<=int(before):
+        raise RuntimeError("Save ID did not advance: "+requested+" after "+before)
+    def completed():
+        values=urllib.parse.parse_qs(fetch("/settings"),keep_blank_values=True)
+        if values.get("save_id")!=[requested]:return None
+        outcome=values.get("save_state",[""])[0]
+        if outcome=="settings_failed":raise RuntimeError("Save failed: "+str(values.get("detail")))
+        return values if outcome=="settings_saved" else None
+    saved=wait(completed,30)
+    if not saved:raise RuntimeError("Save completion missing: "+requested)
+    page.wait_for_function("(id)=>document.getElementById('settingsmsg').dataset.completedSaveId===id && !document.getElementById('saveSettings').disabled",arg=requested,timeout=30000)
+    return saved
 def run_host(name):
     stop=report_dir/(name+".stop")
     stop.unlink(missing_ok=True)
@@ -250,8 +270,8 @@ try:
         page.locator("#voices button").nth(4).click(timeout=20000)
         assert wait(lambda:status()["output_slot"]==4,15)
         page.locator("[name=p10]").fill("0")
-        page.locator("#saveSettings").click()
-        page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
+        zero_saved=save_settings(page)
+        step("robot_zero_mix_saved",float(zero_saved["p10"][0])==0,save_id=zero_saved["save_id"][0])
         step("robot_zero_mix_not_switching",bool(wait(lambda:status()["selected"]==4 and status()["output_slot"]==0 and not status()["switching"],15)))
         # An unavailable RVC model must not prevent independent DSP tuning.
         missing=pathlib.Path(settings["index0"][0])
@@ -259,10 +279,8 @@ try:
         missing.rename(backup)
         try:
             page.locator("[name=p28]").fill("75")
-            page.locator("#saveSettings").click()
-            page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
-            saved=urllib.parse.parse_qs(fetch("/settings"))
-            step("native_settings_without_rvc_model",float(saved["p28"][0])==75 and bool(saved.get("detail",[""])[0]))
+            saved=save_settings(page)
+            step("native_settings_without_rvc_model",float(saved["p28"][0])==75 and bool(saved.get("detail",[""])[0]) and not missing.exists(),save_id=saved["save_id"][0],robot_strength=saved["p28"][0],detail=saved.get("detail",[""])[0])
         finally:
             backup.rename(missing)
         # Persist audio settings using the same UI, without manually editing paths.
@@ -274,11 +292,11 @@ try:
             elif field.is_visible():field.fill(str(v))
             else:field.evaluate("(el,v)=>el.value=String(v)",v) # legacy hidden host IDs, not user-visible controls
         step("16_individual_7_shared_fields",page.locator("#parameters fieldset").count()==6 and page.locator("#echoParams [name^=p]").count()==3 and all(page.locator("#voiceParams"+str(i)+" [name^=p]").count()==(7 if i==3 else 4) for i in range(4)) and page.locator("#sharedParams [name^=p]").count()==7 and page.locator("#parameters [name^=p]").count()==30 and all(page.locator("#parameters [name=p"+str(i)+"]").count()==1 for i in range(31) if i!=12))
-        page.locator("#saveSettings").click()
-        page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
-        step("save_without_manual_paths",True)
-        actual=urllib.parse.parse_qs(fetch("/settings"))
-        step("independent_voice_values_saved",all(float(actual["p"+str(k)][0])==v for k,v in test_params.items()))
+        actual=save_settings(page)
+        step("save_without_manual_paths",True,save_id=actual["save_id"][0])
+        mismatches={str(k):{"expected":v,"actual":actual.get("p"+str(k))} for k,v in test_params.items() if abs(float(actual["p"+str(k)][0])-v)>1e-6}
+        step("independent_voice_values_saved",not mismatches,mismatches=mismatches,save_id=actual["save_id"][0])
+        step("distinct_save_ids",int(zero_saved["save_id"][0])<int(saved["save_id"][0])<int(actual["save_id"][0]))
         diag=fetch("/diagnostics/recent")
         (report_dir/"browser-diagnostics.log").write_text(diag,encoding="utf-8")
         step("automatic_diagnostic_history","session_start" in diag and "audio interval_ms=" in diag and "selection slot=" in diag and "worker status=" in diag,rows=len(diag.splitlines()))
@@ -311,6 +329,13 @@ try:
         finally:
             fixture.unlink(missing_ok=True)
             excluded.unlink(missing_ok=True)
+        # Preserve the original latency requirement: explicitly return to original.
+        page.locator("#voices button").nth(0).click(timeout=30000)
+        def final_original():
+            s=status()
+            latencies=re.findall(r"^HOST_LATENCY (\d+)$",state[2].read_text(errors="replace"),re.M)
+            return s["selected"]==0 and s["output_slot"]==0 and not s["switching"] and bool(latencies) and latencies[-1]=="0"
+        step("final_original_latency_zero",bool(wait(final_original,15)),status=status())
         browser.close()
     close_host(state);state=None
     # Relocate the same bundle. The persisted absolute paths still point to the
