@@ -135,8 +135,8 @@ try:
             selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
             # GPU-free runner can only check command delivery for RVC slots;
             # explicitly distinguish it from real converted output.
-            observed=status()
             actual=slot in (1,2) or bool(wait(lambda:status()["output_slot"]==slot and not status()["worker_error"],15))
+            observed=status()
             step("tanuesa_embedded_"+names[slot],result=="accepted" and bool(selected) and actual,result=result,selected=observed["selected"],output_slot=observed["output_slot"],audio_verified=slot not in (1,2) and actual)
             frame_page.close()
         # User-supplied Tanuesa ZIP: forOBS3.html lines 1232-1276.
@@ -197,8 +197,8 @@ try:
                             result="timeout"
                             events.append({"error":type(exc).__name__})
                         selected=wait(lambda:status()["selected"]==slot and not status()["pending"],15)
-                        observed=status()
                         actual=slot in (1,2) or bool(wait(lambda:status()["output_slot"]==slot and not status()["worker_error"],15))
+                        observed=status()
                         step("tanuesa_url_"+parent+"_"+names[slot],result=="accepted" and bool(selected) and actual,
                              result=result,selected=observed["selected"],output_slot=observed["output_slot"],audio_verified=slot not in (1,2) and actual,events=list(events))
                 finally:
@@ -246,6 +246,13 @@ try:
         step("physical_F12_released_dry",bool(wait(released_dry,5)))
         step("native_legacy_fields_hidden",all(page.locator("[name=p"+str(i)+"]").is_hidden() for i in (17,18,20,21)) and all(page.locator("[name=p"+str(i)+"]").is_visible() for i in (16,23,19,24)))
         step("robot_controls_visible",all(page.locator("#voiceParams3 [name=p"+str(i)+"]").is_visible() for i in (19,24,28,29,30)) and page.locator("#voiceParams3 input:visible").count()==5 and "100Hz" in page.locator("#voiceParams3 label").first.inner_text())
+        # Actual native bypass must stop reporting a pending switch.
+        page.locator("#voices button").nth(4).click(timeout=20000)
+        assert wait(lambda:status()["output_slot"]==4,15)
+        page.locator("[name=p10]").fill("0")
+        page.locator("#saveSettings").click()
+        page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
+        step("robot_zero_mix_not_switching",bool(wait(lambda:status()["selected"]==4 and status()["output_slot"]==0 and not status()["switching"],15)))
         # Persist audio settings using the same UI, without manually editing paths.
         # Distinct Formants and existing voice values; a single shared set.
         test_params={1:24,3:0.15,4:0.2,13:18,14:0.2,15:0.3,16:-7,17:0.65,18:0.75,19:1,20:0.4,21:0.6,2:1,22:2,23:-2,24:0.5,5:-55,6:140,7:70,8:2100,9:1,10:95,11:-1,25:140,26:65,27:40,28:70,29:35,30:85}

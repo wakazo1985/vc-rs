@@ -12,13 +12,18 @@ require(required_known<={r["id"] for r in results} and all(r["passed"] is True f
 require(known["passed"]==known["total"]==len(results),"Inconsistent known-defect counts")
 speech=json.loads((known_path.parent/"speech/speech-metrics.json").read_text(encoding="utf-8"))
 require(speech["active_voice_coverage"]>=.8 and speech["robot_diff_ratio"]>.35 and speech["echo_diff_ratio"]>.25,"Missing or failed actual speech DSP render")
+require(speech["delayed_dry_negative_control"]<1e-8 and speech["strength_zero_dry_error"]<1e-6 and set(speech["robot_control_diff_ratios"])=={"pitch","formant","strength","metal","clarity"} and all(v>.01 for v in speech["robot_control_diff_ratios"].values()),"Missing latency-aligned negative control or robot DSP control evidence")
 steps=sim["steps"]
 names={s["name"] for s in steps}
-required={"robot_controls_visible","sdk_reported_latency","startup_original","startup_prewarm_before_first_key","native_dsp_output_3","native_dsp_output_4","control_original","physical_F7","physical_F8","physical_F9","physical_F10","physical_F11","physical_F12_hold_release","physical_F12_actual_wet_signal","physical_F12_released_dry","legacy22_echo_defaults","legacy46_echo_defaults","legacy25_voice_values","legacy25_echo_defaults","legacy25_audio","legacy22_robot_defaults","legacy46_robot_defaults","legacy28_previous_values","legacy28_robot_defaults","legacy28_audio","independent_voice_values_saved","independent_voice_values_after_restart","automatic_log_persisted_after_exit","tanuesa_url_wrong_token_denied","tanuesa_wrong_token_denied","download_cross_origin_denied","first_audio","restart_audio","legacy22_audio","legacy46_audio","male_trial_upgrade_audio","male_trial_restart_audio"}
+required={"robot_zero_mix_not_switching","robot_controls_visible","sdk_reported_latency","startup_original","startup_prewarm_before_first_key","native_dsp_output_3","native_dsp_output_4","control_original","physical_F7","physical_F8","physical_F9","physical_F10","physical_F11","physical_F12_hold_release","physical_F12_actual_wet_signal","physical_F12_released_dry","legacy22_echo_defaults","legacy46_echo_defaults","legacy25_voice_values","legacy25_echo_defaults","legacy25_audio","legacy22_robot_defaults","legacy46_robot_defaults","legacy28_previous_values","legacy28_robot_defaults","legacy28_audio","independent_voice_values_saved","independent_voice_values_after_restart","automatic_log_persisted_after_exit","tanuesa_url_wrong_token_denied","tanuesa_wrong_token_denied","download_cross_origin_denied","first_audio","restart_audio","legacy22_audio","legacy46_audio","male_trial_upgrade_audio","male_trial_restart_audio"}
 for name in ("original","child","girl","male","robot"):
     required.add("tanuesa_embedded_"+name)
     required.add("tanuesa_url_file_"+name)
 require(required<=names and all(s["pass"] is True for s in steps),"Missing or failed SDK/browser scenario")
+for s in steps:
+    if s["name"].startswith(("tanuesa_embedded_","tanuesa_url_file_","tanuesa_url_cross-origin_")):
+        slot=("original","child","girl","male","robot").index(s["name"].split("_")[-1])
+        require(s["selected"]==slot and (s["audio_verified"] is False if slot in (1,2) else s["audio_verified"] is True and s["output_slot"]==slot),"Misleading Tanuesa evidence "+s["name"])
 audio=[s for s in steps if s["name"].endswith("_audio")]
 require(len(audio)>=6,"Missing audio reports")
 for s in audio:

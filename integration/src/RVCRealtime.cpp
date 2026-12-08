@@ -385,13 +385,21 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
       const float x=18.f+voice*188.f;
       graphics->AttachControl(new ITextControl(IRECT(x,295.f,x+180.f,319.f),titles[voice],IText(12.f,kMuted,"Roboto-Regular",EAlign::Center)));
       for(int item=0;item<kIndividualParameterCount;++item){
-        if(voice==3||(voice==2&&item>=2))continue; // compatibility IDs are not active DSP controls
+        if(voice==3||(voice==2&&item>=2))continue; // native robot has its own five rows below
         const int id=kVoiceParameterIds[voice][item];
         const float y=320.f+item*42.f;
         const IRECT cell(x,y,x+180.f,y+40.f);
         graphics->AttachControl(new IPanelControl(cell,kPanel));
         graphics->AttachControl(new RVCSliderControl(cell.GetPadded(-3.f),id,labels[item],style,true,EDirection::Horizontal));
       }
+    }
+    const int robotIds[]={kPitchWallE,kFormantWallE,kRobotStrength,kRobotMetal,kRobotClarity};
+    const char* robotLabels[]={"PITCH","FORMANT","ROBOT","METAL","CLARITY"};
+    for(int i=0;i<5;++i){
+      const float x=18.f+3*188.f,y=320.f+i*34.f;
+      const IRECT cell(x,y,x+180.f,y+32.f);
+      graphics->AttachControl(new IPanelControl(cell,kPanel));
+      graphics->AttachControl(new RVCSliderControl(cell.GetPadded(-3.f),robotIds[i],robotLabels[i],style,true,EDirection::Horizontal));
     }
     graphics->AttachControl(new ITextControl(IRECT(18,496,762,522),"SHARED SETTINGS",IText(12.f,kMuted,"Roboto-Regular",EAlign::Near)));
     for(int i=0;i<kSharedParameterCount;++i){
@@ -739,8 +747,9 @@ bool RVCRealtime::SetHotkeyMapping(const voicebank::HotkeyMapping& keys)
 bool RVCRealtime::AcquireControl()
 {
   if (mControlOwner.load(std::memory_order_acquire)) return true;
-  if (mOwnerAttempted) return false;
-  mOwnerAttempted=true;
+  const auto now=GetTickCount64();
+  if (mOwnerAttempted && now<mNextOwnerAttempt) return false;
+  mOwnerAttempted=true;mNextOwnerAttempt=now+1000;
   if (!mInstanceLease.Acquire()) {
     mWasStandby=true;
     mSavePathsPending.store(false,std::memory_order_release);
@@ -763,6 +772,19 @@ bool RVCRealtime::AcquireControl()
   return true;
 }
 
+void RVCRealtime::RequestVoice(int slot)
+{
+  if(slot!=mRequestedSlot.load(std::memory_order_acquire)){
+    SetParameterValue(kCharacter,static_cast<double>(slot)/kVoiceCount);
+    return;
+  }
+  // Same key on a healthy voice never reloads. A terminal RVC error is an explicit retry.
+  if(slot>=1&&slot<=2&&GetParam(kEngine)->Bool()&&mWorker.terminalErrorForGeneration(mWorkerGeneration.load())){
+    mConfigurationDirty.store(true,std::memory_order_release);
+    if(mLocalControl)mLocalControl->RecordDiagnostic("worker_retry_explicit slot="+std::to_string(slot));
+  }
+}
+
 void RVCRealtime::PollHotkeys()
 {
   if (!mControlOwner.load(std::memory_order_acquire)) return;
@@ -772,8 +794,7 @@ void RVCRealtime::PollHotkeys()
     mHotkeyStartFailed = !mHotkeyCapture.Start(mHotkeys);
   if (!mHotkeyCapture.Active()) return;
   const int selected = mHotkeyCapture.TakeSelection();
-  if (selected >= 0 && selected != mRequestedSlot.load(std::memory_order_relaxed))
-    SetParameterValue(kCharacter, static_cast<double>(selected) / kVoiceCount);
+  if (selected >= 0) RequestVoice(selected);
 }
 
 RVCRealtime::~RVCRealtime()
@@ -806,8 +827,7 @@ void RVCRealtime::ServiceLocalControl()
   const char* result = nullptr;
   if (command.kind == voicebank::ControlCommand::Select) {
     const int before=mRequestedSlot.load(std::memory_order_acquire);
-    if (command.slot != before)
-      SetParameterValue(kCharacter, static_cast<double>(command.slot) / kVoiceCount);
+    RequestVoice(command.slot);
     const int after=mRequestedSlot.load(std::memory_order_acquire);
     // Record receipt separately from actual DSP/worker output. Do not log
     // capabilities or reload an already selected, healthy voice.
@@ -852,8 +872,9 @@ void RVCRealtime::ServiceLocalControl()
   const bool failed=(active&&selected<=2&&!mRvcConfigValid.load())||(configured && mWorker.errorForGeneration(generation));
   const int output=audible==selected && selected>0 && selected<=2 &&
       (!configured || audibleGeneration!=generation || !mWorker.isCurrentGeneration(generation)) ? -1 : audible;
+  const bool nativeBypass=selected==4&&GetParam(kDryWet)->Value()==0.0&&output==0;
   mLocalControl->Publish(selected, mHotkeyCapture.EchoHeld(), mHotkeys, result,
-                         output, active && output != selected,
+                         output, active && output != selected && !nativeBypass,
                          failed,
                          mHotkeyCapture.Active(), mHotkeyCapture.Error(),
                          (configured?mWorker.auditAudio(generation):mWorker.auditAudio(0))+" actual_read="+std::to_string(configured?mAuditRead.load():0)+
@@ -1067,7 +1088,7 @@ void RVCRealtime::OnIdle()
       !GetParam(kEngine)->Bool() ? "Engine off" : mRequestedSlot.load()>=3 ? "Native DSP (no RVC inference)" : validationMessage.empty() ? mWorker.statusText() : validationMessage;
     if(!validationMessage.empty()&&(mRequestedSlot.load()==0||!GetParam(kEngine)->Bool()))message += " / "+validationMessage;
     if (!owner) message = "Standby / lease error " + std::to_string(mInstanceLease.Error()) +
-      " / close owner and reopen this editor to retry";
+      " / waiting for control owner to release";
     else if (!mHotkeyCapture.Active()) message += " / Hotkey error " + std::to_string(mHotkeyCapture.Error());
     detail->As<ITextControl>()->SetStr(message.c_str());
   }
@@ -1082,7 +1103,7 @@ void RVCRealtime::OnUIOpen()
 {
   Plugin::OnUIOpen(); // pushes current param values to the UI controls
   // Retry only on explicit editor reopen; preserve the fixed port.
-  if (!mControlOwner.load(std::memory_order_acquire)) mOwnerAttempted=false;
+  if (!mControlOwner.load(std::memory_order_acquire)) {mOwnerAttempted=false;mNextOwnerAttempt=0;}
   if (mLocalControl && mLocalControl->Port() <= 0) {
     mLocalControl.reset();
   }
@@ -1421,15 +1442,9 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
   };
   const std::string root = mBundledRoot.empty()?TrimTrailingSeparators(get("root")):mBundledRoot;
   std::string python = mBundledRoot.empty()?get("python"):JoinPath(root,"runtime\\python.exe");
-  if (python.empty()) python = JoinPath(root, "runtime\\python.exe");
+  if (python.empty()&&!root.empty()) python = JoinPath(root, "runtime\\python.exe");
   std::array<std::string,kVoiceCount> models, indices;
   std::array<double,kNumParams> values{};
-  if (!HtmlPath(root) || !PathIsDirectory(root) ||
-      !PathIsFile(JoinPath(root,"infer\\rtrvc.py")) ||
-      !PathIsFile(JoinPath(root,"configs\\config.py")))
-    return fail("Invalid RVC package folder.");
-  if (!HtmlPath(python) || !PathIsFile(python) || !Is64BitExecutable(python))
-    return fail("Invalid 64-bit Python executable.");
   for (int i = 0; i < kVoiceCount; ++i) {
     if(mBundledRoot.empty()){
       models[i] = get("model"+std::to_string(i));
@@ -1439,10 +1454,23 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
       const auto folder=JoinPath(root,("models\\"+std::string(names[i])).c_str());
       models[i]=JoinPath(folder,"model.pth"); indices[i]=JoinPath(folder,"model.index");
     }
-    if (i<2 && (!HtmlPath(models[i]) || !HtmlPath(indices[i]) ||
-        !PathIsFile(models[i]) || !PathIsFile(indices[i])))
-      return fail("PTH or INDEX file missing for child/girl.");
   }
+  bool pathsChanged=false;
+  {
+    std::lock_guard<std::mutex> lock(mStateMutex);
+    pathsChanged=root!=mRvcRoot.Get()||python!=mPythonPath.Get();
+    for(int i=0;i<kVoiceCount;++i)pathsChanged=pathsChanged||models[i]!=mModelPaths[i].Get()||indices[i]!=mIndexPaths[i].Get();
+  }
+  // Never allow a new invalid executable/model path. When existing RVC files
+  // are missing, native DSP settings remain editable without changing paths.
+  std::string pathError;
+  if (!HtmlPath(root) || !PathIsDirectory(root) ||
+      !PathIsFile(JoinPath(root,"infer\\rtrvc.py")) ||
+      !PathIsFile(JoinPath(root,"configs\\config.py"))) pathError="Invalid RVC package folder.";
+  else if (!HtmlPath(python) || !PathIsFile(python) || !Is64BitExecutable(python)) pathError="Invalid 64-bit Python executable.";
+  else for(int i=0;i<2;++i)if(!HtmlPath(models[i])||!HtmlPath(indices[i])||
+      !PathIsFile(models[i])||!PathIsFile(indices[i])){pathError="PTH or INDEX file missing for child/girl.";break;}
+  if(pathsChanged&&!pathError.empty())return fail(pathError.c_str());
   for (int i = 0; i < kNumParams; ++i) {
     if (i == kCharacter) continue;
     if (!ReadHtmlNumber(get("p"+std::to_string(i)),values[i]) ||
@@ -1470,19 +1498,16 @@ bool RVCRealtime::ApplyHtmlSettings(const voicebank::ControlCommand& command)
   if (!mBundledRoot.empty()) add(L"VoiceModelRevision","jej-walle-v1");
   if (!SaveIniEntries(settingsPath,L"Paths",entries))
     return fail("Cannot save settings.ini; previous settings retained.");
-  bool pathsChanged = false;
   {
     std::lock_guard<std::mutex> lock(mStateMutex);
-    pathsChanged = root != mRvcRoot.Get() || python != mPythonPath.Get();
-    for (int i = 0; i < kVoiceCount; ++i)
-      pathsChanged = pathsChanged || models[i] != mModelPaths[i].Get() || indices[i] != mIndexPaths[i].Get();
     mRvcRoot.Set(root.c_str()); mPythonPath.Set(python.c_str());
     for (int i = 0; i < kVoiceCount; ++i) {
       mModelPaths[i].Set(models[i].c_str()); mIndexPaths[i].Set(indices[i].c_str());
     }
     mModelBrowseDirectory.Set(root.c_str()); mIndexBrowseDirectory.Set(root.c_str());
-    mValidationMessage.Set("");
+    mValidationMessage.Set(pathError.c_str());
   }
+  mRvcConfigValid.store(pathError.empty(),std::memory_order_release);
   if (pathsChanged) {
     // Reuse the existing path-change lifecycle, starting again in original mode.
     SetParameterValue(kCharacter,0.0);

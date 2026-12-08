@@ -3,6 +3,11 @@
 #include <vector>
 #include <cmath>
 int main(){
+  {
+    voicebank::RobotTalkBox r;r.prepare(192000.f);
+    if(r.latency()!=2*int(.01633f*192000.f))return 42;
+    for(int i=0;i<192000;++i){const float x=.1f*std::sin(2*voicebank::kPi*173*i/192000.f);const float y=r.tick(x,0,0,1,1);if(!std::isfinite(y)||std::abs(y)>1)return 43;}
+  }
   for(int rate:{44100,48000,96000}){
     voicebank::SourceTransition transition;transition.prepare(float(rate));
     if(transition.process(.25f,3,0)!=.25f)return 18;

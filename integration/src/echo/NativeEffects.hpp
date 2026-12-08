@@ -45,7 +45,7 @@ public:
 // Adapter: sample-wise mono processing, bounded state, carrier, formant
 // analysis resampling and level alignment. No previous 18-band vocoder.
 class RobotTalkBox {
-  std::array<float,1600> car0{},car1{},window{},buf0{},buf1{},warped{};
+  std::array<float,3200> car0{},car1{},window{},buf0{},buf1{},warped{};
   int N=1,O=1,pos=0,K=0;
   float emphasis=0,FX=0,formantRatio=1;
   float unvoiced0=0,unvoiced1=0,unvoicedOut=0;
@@ -158,8 +158,8 @@ void lpc_durbin(float* r, int p, float* k, float* g)
 
 public:
   void prepare(float sr){
-    rate=std::clamp(sr,8000.f,96000.f);
-    N=std::clamp(int(.01633f*rate),1,1600);
+    rate=std::max(8000.f,sr);
+    N=std::clamp(int(.01633f*rate),2,int(window.size()));
     O=std::clamp(int(.0005f*rate),1,std::min(49,N-1));
     for(int i=0;i<N;++i)window[i]=.5f-.5f*std::cos(2*kPi*i/N);
     dry.assign(size_t(2*N),0.f);

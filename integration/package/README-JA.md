@@ -7,7 +7,7 @@
 3. RVCRealtime.vst3 フォルダ全体を C:\Program Files\Common Files\VST3 にコピーします。旧版はWave Link終了中に取り除いてください。フォルダを分解しないでください。コピー時にWindowsの権限確認が発生する場合があります。
 4. Wave Linkを起動してRVC Realtimeを追加します。必要に応じてプラグインを再スキャンします。
 5. RVC・Python・2モデルの場所は自動認識します。セットアップEXE・BAT・ターミナル・初回パス入力は不要です。起動時は原音のまま1つのWorkerを起動し、Python・CUDA・幼児モデルを事前準備します。準備中も原音を維持し、実マイク音声は推論に送信しません。最初の幼児選択では準備済みモデルを再利用し、少女は公式last_rvc方式で切り替えます。低音男性とロボットはVST3内DSPです。設定画面で事前準備状態を確認できます。
-6. F7原音 / F8幼児 / F9少女 / F10低音男性（匿名インタビュー風DSP） / F11ロボット（固定キャリア・ボコーダー） / F12長押しエコー。Control.urlは任意の設定変更とログ確認用です。プラグインのロード後に開きます。http://127.0.0.1:18765/control.html
+6. F7原音 / F8幼児 / F9少女 / F10低音男性（匿名インタビュー風DSP） / F11ロボット（LPCロボット加工） / F12長押しエコー。Control.urlは任意の設定変更とログ確認用です。プラグインのロード後に開きます。http://127.0.0.1:18765/control.html
 7. たぬえさ3のオペレーションのURLタブに、Control.urlの「たぬえさ3連携」に表示される各キャラクターのURLをコピーして登録します。認証情報もURLに含まれるため、追加の引数は不要です。表示時間は3秒以上を推奨します。URLは共有しないでください。HTMLタブで使用する場合は同じ欄のHTMLファイル方式を展開し、同梱HTMLと共通引数を登録できます。固定ポート18765。
 
 
@@ -27,28 +27,21 @@
 
 
 
-F10はSignalsmith Stretch MIT版をVST3へ静的組込み。Pitch -8、Formant基準 -4半音（旧Formant欄は補正値）。F11は固定100Hzキャリアの12帯域ボコーダーで人工雑音を加えません。RVCモデルは幼児・少女のみ、旧モデルの4ファイルは配布対象外。旧パラメータIDと保存値を互換性のため保持し、不要なDSP側項目はControlで非表示。音質・Wave Link実機は未検証です。
 Signalsmith Stretch: https://github.com/Signalsmith-Audio/signalsmith-stretch/tree/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da ; Linear: https://github.com/Signalsmith-Audio/linear/tree/7bb1c8f36794d6980080ce817c91f8da8fe56a66 。両MITライセンスは同梱ソース内。
 
 幼児・少女の個別設定はPitch・Formant・INDEX・RMS Mix。Gate・Block・Crossfade・Context・F0 MethodはRVC用、Mix・Outputは共通。F10のPitch・Formant補正だけがDSP個別設定として有効です。旧ホストIDは互換性のため維持し、不要な項目はControl上に表示しません。既存の保存済み設定は維持します（旧版からの既存移行処理を除く）。
 
-F10切替中は変換器の準備が終わるまで原音を出力し、準備後は8msのフェードで変換音に移行します。Controlの出力表示は準備中も原音となります。全ホストブロックの無音検査を追加。
 
-DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平滑化、フィルターの微小状態抑制を追加。ロボットの開始時も8msで原音から加工音へ移行します。数値検査は過大入力、無音入力、エコー再起動、定常RMSと全ブロックを対象とします。実際の声での聴感確認は別途必要です。
 参考: https://signalsmith-audio.com/code/stretch/ ; https://docs.juce.com/master/classjuce_1_1dsp_1_1DryWetMixer.html ; https://www.dsprelated.com/freebooks/pasp/Artificial_Reverberation.html
 
-追加監査修正：原音・DSP間の出力切替には旧音声を再生せず短い不連続補正を適用。低音男性の定常Mixは同じ遅延の信号で混合。原音・ロボットの通知遅延は0。F12の新規押下・実出力切替時にエコー履歴を消去。RVC設定エラーはDSPから分離。旧ホストIDは保持。ホストの動的遅延通知対応と実際の音質は未検証。旧DelayソースはGit履歴・過去の監査にのみ保持し、現行ビルドへのコピーおよび完全版ZIPへの収録から除外します。ライセンスの記録は保持します。現行単体試験はHoldEchoを使用します。
 
-再監査：切替補正を有界な補間へ変更、エコー消去を含む最終出力段で補正。RVC変換ブロックに非有限値があれば原音へ退避し、加工音は過大振幅を制限。Steinberg公式仕様とiPlug2 SetLatencyに従い、選択モードの公称遅延を通知する検証候補へ変更。原音・ロボットは0、RVCは公式VSTの2ブロック値、低音男性はSignalsmithの入力＋出力遅延。RVC実測遅延、切替時の一時原音、およびWave Linkの再初期化時の動作は未検証です。
 
 完全版の分割配布は同一ビルドの全検査合格後に実行し、検査報告のSHA-256から元ZIPを確認します。過去の配布ブランチの固定artifact IDは使用しません。分割ファイルは最大300MiB、全18個。復元HTMLはChromiumで通常結合・欠損・破損・書込み失敗・キャンセル・非対応ブラウザを検査します（保存先選択と書込みはテスト代替であり、4.7GB実保存は未検証）。
 
 公式根拠: https://steinbergmedia.github.io/vst3_doc/vstinterfaces/classSteinberg_1_1Vst_1_1IAudioProcessor.html ; https://iplug2.github.io/docs/_i_plug_v_s_t3_8cpp_source.html ; https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da/README.md 。RVC推論ASTは固定公式VSTと比較し、公式GUIの10ms重複リサンプル代入だけ許容します。GPU実推論は別途必須です。
 
-音質修正候補: F10はSignalsmith公式presetDefault (split computation有効)とPitch -8を使用。Formant=0は独立フォルマント補正なし、非ゼロはピッチ連動の声質からの相対補正。旧版の隠れた-4加算を廃止し、既存の個別設定値・キー・モデル構成は保持。F11は18帯域、最大8kHzの帯域制限付き100Hz搬送波、Schroeder位相、1/sqrt(k)倍音振幅、RMS .40、処理ゲイン3.5へ変更。これは比較検査で帯域音量差を縮小した候補であり、聴感・実機検査の合格を意味しない。資料: https://github.com/Signalsmith-Audio/signalsmith-stretch/blob/88061fd4eda56a2353c5d65c74aa3f4ccf76f9da/README.md ; https://www.dsprelated.com/freebooks/sasp/Dudley_s_Channel_Vocoder.html ; https://doi.org/10.1088/0967-3334/36/5/895 。
 
 
-ロボット設定修正：ControlでPitch（既存ID19、0=100Hz、±24半音）とFormant（既存ID24、共鳴シフト±12半音）を表示し、F11のDSPへ接続。Pitchに応じた帯域制限付き搬送波、Formantによるスペクトル包絡移動。共通Mix 100%は加工音のみ、0%は原音のみ。既存保存値、他キャラ、エコーは維持。旧RVC専用INDEX/RMSは使わないため非表示。公式参考 https://www.ableton.com/en/manual/live-audio-effect-reference/ ; https://tal-software.com/products/tal-vocoder 。実機の聴感は未検証。
 
 
 幼児たぬえさ診断: control_select に要求・反映前後・実出力・準備状態・世代、worker_select にモデル選択・事前準備再利用・世代を追加。認証トークンは記録しない。GPUなしの統合検査では幼児・少女の操作受付と実変換を区別し、audio_verified=falseと記録。実機での幼児不反応の原因はログで特定する必要がある。
@@ -61,6 +54,7 @@ DSPの過大入力に対する滑らかなピーク保護、Mix/Outputの10ms平
 
 mda TalkBox MIT license: Contents/Resources/RVC/RVCRealtimeVST/src/echo/mda-TalkBox-LICENSE.txt
 
-ロボット追加修正: 固定搬送波による無声音の再合成を抑え、実入力の無声音成分をLPC出力と同じ遅延で保持。窓ごとの正規化自己相関を使用（0.25はUIUCのLPC資料を参考、上限0.60と補間方式は実装上の候補）。人工雑音は生成しない。音量正規化は有声音成分と比較。既存のPitch/Formant、F10、F12は維持。合成無声音の波形相関・周期性・出力エネルギーを検査するが、実際の日本語の聴感やWALL-Eとの一致を保証するものではない。参考 https://courses.physics.illinois.edu/ece401/fa2020/mp5overview.html ; https://support.apple.com/en-ie/guide/logicpro/lgsifc368933/mac
 
 ロボット専用設定は5項目。Pitch・Formantは維持。ロボット感(0–100%, 既定100)は遅延整合した原音とLPC加工音の比率、金属感(0–100%, 既定0)は有声音のリングモジュレーション量（137Hzは初期設計値）、明瞭度(0–100%, 既定100)は子音保持量。旧28個のID・値は維持し、28–30を追加。既定値で直前のLPC処理を維持。参照: https://www.ableton.com/en/live-manual/12/live-audio-effect-reference/ 。Wave Link実機の聴感は未確認。
+
+現行仕様の補足：F10はSignalsmith Stretch（Pitch -8、Formant 0）、F11はLPC再合成（5項目）、F12は独立エコーです。F12はボイス変換Engine OFFでも独立して動作し、実出力切替時は前の声の残響混入を防ぐため履歴を消去します。原音0、RVC 2ブロック、F10ストレッチ入出力遅延、F11 LPC窓2個分をホストへ通知します。切替中は原音、短い不連続補正は5msです。正常な選択の同じキーは再ロードせず、RVC再試行上限到達後に同じキーを押すと明示的に復旧を試みます。制御所有者終了後は待機インスタンスが1秒間隔で取得を再試行します。たぬえさHTTP 202は受付のみであり実変換完了ではありません。配布前の発話検査は遅延を補正し、加工なしの遅延原音を不合格とする対照検査と、5項目を個別に変化させる実DSP発話検査を必須にします。実機聴感は別途未確認です。

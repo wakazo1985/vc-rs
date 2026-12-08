@@ -161,6 +161,8 @@ private:
   voicebank::InstanceLease mInstanceLease;
   std::atomic<bool> mControlOwner{false};
   bool mOwnerAttempted=false; // idle/editor thread
+  uint64_t mNextOwnerAttempt=0;
+  void RequestVoice(int slot);
   bool mWasStandby=false;
   rvc::WorkerClient mWorker; // official WorkerClient with model reload transport
   std::atomic<int> mConfiguredSlot {0};
