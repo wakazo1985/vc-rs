@@ -874,29 +874,39 @@ void RVCRealtime::ServiceLocalControl()
       if (i != kCharacter) settings.emplace("p"+std::to_string(i), std::to_string(GetParam(i)->Value()));
     mLocalControl->PublishSettings(std::move(settings));
   }
-  // The browser polls at 1 s; bounded status snapshots avoid idle string churn.
-  // Always complete commands immediately, independently of the snapshot interval.
-  if(!result&&settingsNow<mNextStatusPublish)return;
-  mNextStatusPublish=settingsNow+25;
   const int selected = mRequestedSlot.load(std::memory_order_acquire);
   const auto audibleState=mAudibleState.load(std::memory_order_acquire);
   const int audible=AudibleSlot(audibleState);
   const auto audibleGeneration=AudibleGeneration(audibleState);
   const auto generation=mWorkerGeneration.load(std::memory_order_acquire);
-  const bool active=GetParam(kEngine)->Bool() && selected>0;
+  const bool engine=GetParam(kEngine)->Bool();
+  const bool active=engine && selected>0;
   const bool configured=active && selected<=2 && mConfiguredSlot.load(std::memory_order_acquire)==selected;
   const bool failed=(active&&selected<=2&&!mRvcConfigValid.load())||(configured && mWorker.errorForGeneration(generation));
   const int output=audible==selected && selected>0 && selected<=2 &&
       (!configured || audibleGeneration!=generation || !mWorker.isCurrentGeneration(generation)) ? -1 : audible;
   const bool nativeBypass=selected==4&&GetParam(kDryWet)->Value()==0.0&&output==0;
-  mLocalControl->Publish(selected, mHotkeyCapture.EchoHeld(), mHotkeys, result,
-                         output, active && output != selected && !nativeBypass,
-                         failed,
-                         mHotkeyCapture.Active(), mHotkeyCapture.Error(),
+  const bool held=mHotkeyCapture.EchoHeld();
+  const bool keyActive=mHotkeyCapture.Active();
+  const auto keyError=mHotkeyCapture.Error();
+  const bool terminal=configured&&mWorker.terminalErrorForGeneration(generation);
+  const auto callbacks=mAudioCallbackId.load(std::memory_order_relaxed);
+  const bool switching=active&&output!=selected&&!nativeBypass;
+  // Never delay a meaningful state change or the first actual callback.
+  // Limit only unchanged status snapshots and their diagnostic string allocations.
+  const std::array<uint64_t,8> snapshot{audibleState,generation,
+    static_cast<uint64_t>(selected),static_cast<uint64_t>(output+1),
+    static_cast<uint64_t>(held)|(static_cast<uint64_t>(engine)<<1)|
+      (static_cast<uint64_t>(switching)<<2)|(static_cast<uint64_t>(failed)<<3)|
+      (static_cast<uint64_t>(terminal)<<4)|(static_cast<uint64_t>(keyActive)<<5),
+    static_cast<uint64_t>(keyError),static_cast<uint64_t>(callbacks!=0),
+    static_cast<uint64_t>(configured)};
+  if(!result&&snapshot==mLastPublishedStatus&&settingsNow<mNextStatusPublish)return;
+  mLastPublishedStatus=snapshot;mNextStatusPublish=settingsNow+25;
+  mLocalControl->Publish(selected,held,mHotkeys,result,output,switching,failed,keyActive,keyError,
                          (configured?mWorker.auditAudio(generation):mWorker.auditAudio(0))+" actual_read="+std::to_string(configured?mAuditRead.load():0)+
                          " converted="+std::to_string(configured&&mAuditConverted.load()),
-                         GetParam(kEngine)->Bool(), configured&&mWorker.terminalErrorForGeneration(generation),
-                         mAudioCallbackId.load(std::memory_order_relaxed));
+                         engine,terminal,callbacks);
 }
 
 // One persistent Python process; reuse the official last_rvc constructor

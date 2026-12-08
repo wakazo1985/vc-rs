@@ -65,12 +65,19 @@ def run_host(name):
     f=log.open("wb")
     proc=subprocess.Popen([str(host),str(binary),str(stop)],stdout=f,stderr=subprocess.STDOUT)
     f.close()
-    ready=wait(lambda: proc.poll() is None and status(),30)
+    def audio_started():
+        if proc.poll() is not None:raise RuntimeError("VST3 host exited before first audio callback: "+log.read_text(errors="replace")[-2000:])
+        s=status()
+        # HTTP listening alone does not mean the host has processed any audio.
+        return s if int(s["audio_callback_id"])>0 else None
+    ready=wait(audio_started,30)
     if not ready:
         stop.touch()
         try:proc.wait(timeout=10)
         except subprocess.TimeoutExpired:proc.kill()
         raise RuntimeError("VST3 host not ready: "+log.read_text(errors="replace")[-2000:])
+    # Every clean host startup must actually output original, not merely accept HTTP.
+    step(name+"_startup_audio_ready",ready["selected"]==0 and ready["output_slot"]==0 and not ready["switching"],status=ready)
     return proc,stop,log
 def close_host(state):
     proc,stop,log=state
@@ -96,7 +103,7 @@ state=None
 try:
     state=run_host("first")
     initial=status()
-    step("startup_original",initial["selected"]==0 and initial["output_slot"]==0,status=initial)
+    step("startup_original",initial["selected"]==0 and initial["output_slot"]==0 and int(initial["audio_callback_id"])>0,status=initial)
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True)
         page=browser.new_page()
