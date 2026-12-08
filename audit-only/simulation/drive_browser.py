@@ -253,6 +253,18 @@ try:
         page.locator("#saveSettings").click()
         page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
         step("robot_zero_mix_not_switching",bool(wait(lambda:status()["selected"]==4 and status()["output_slot"]==0 and not status()["switching"],15)))
+        # An unavailable RVC model must not prevent independent DSP tuning.
+        missing=pathlib.Path(settings["index0"][0])
+        backup=missing.with_name(missing.name+".audit-temp")
+        missing.rename(backup)
+        try:
+            page.locator("[name=p28]").fill("75")
+            page.locator("#saveSettings").click()
+            page.wait_for_function("document.getElementById('settingsmsg').textContent.includes('保存・反映しました')",timeout=30000)
+            saved=urllib.parse.parse_qs(fetch("/settings"))
+            step("native_settings_without_rvc_model",float(saved["p28"][0])==75 and bool(saved.get("detail",[""])[0]))
+        finally:
+            backup.rename(missing)
         # Persist audio settings using the same UI, without manually editing paths.
         # Distinct Formants and existing voice values; a single shared set.
         test_params={1:24,3:0.15,4:0.2,13:18,14:0.2,15:0.3,16:-7,17:0.65,18:0.75,19:1,20:0.4,21:0.6,2:1,22:2,23:-2,24:0.5,5:-55,6:140,7:70,8:2100,9:1,10:95,11:-1,25:140,26:65,27:40,28:70,29:35,30:85}

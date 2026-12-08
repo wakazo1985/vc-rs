@@ -21,7 +21,11 @@ delay_only=array.array("f",[0.0])*latency+x[:-latency]
 negative=relative(raw,aligned(delay_only))
 assert negative<1e-8
 actual=relative(raw,aligned(y))
-strength_error=relative(raw,aligned(data["strength"]))
+# Strength=0 is the aligned original with the existing output peak protection.
+# Independently calculate its documented smooth knee, including full-scale input.
+def protected(v):
+    return v if abs(v)<=.85 else math.copysign(.85+.149*math.tanh((abs(v)-.85)/.149),v)
+strength_error=relative([protected(v) for v in raw],aligned(data["strength"]))
 changes={n:relative(aligned(y),aligned(data[n])) for n in ("pitch","formant","strength","metal","clarity")}
 active=[]
 for i in range(start,end-2400,2400):

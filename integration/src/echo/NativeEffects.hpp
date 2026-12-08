@@ -304,6 +304,7 @@ public:
     const bool warming=!robot.ready();
     for(int i=0;i<n;++i){
       updateLevels();
+      if(mix==0.f&&smoothedMix<=1e-4f)smoothedMix=0.f;
       const float y=robot.tick(clean(input[i]),semitones,formantShift,smoothedMix,smoothedGain,robotStrength,robotMetal,robotClarity);
       output[i]=warming||smoothedMix==0.f?input[i]:y;
     }

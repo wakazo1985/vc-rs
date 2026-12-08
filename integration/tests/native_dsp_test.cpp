@@ -178,6 +178,11 @@ int main(){
     std::cout<<"ROBOT_LPC rate="<<rate<<" vowel_a_rms="<<std::sqrt(ea)<<" vowel_i_rms="<<std::sqrt(ei)<<" pitch_diff="<<diffEnergy(vowelA,higher)<<" formant_diff="<<diffEnergy(vowelA,shifted)<<'\n';
     v.select(0);v.process(4,x.data(),y.data(),512,0,0,0,1);
     for(int i=0;i<512;++i)if(y[i]!=x[i])return 35;
+    // Switch from active wet to zero and verify exact settled bypass, not just status.
+    for(int p=0;p<rate;p+=256)v.process(4,x.data()+p,y.data()+p,std::min(256,rate-p),0,0,1,1);
+    for(int p=0;p<rate;p+=256)v.process(4,x.data()+p,y.data()+p,std::min(256,rate-p),0,0,0,1);
+    if(v.ready())return 44;
+    for(int i=rate/2;i<rate;++i)if(y[i]!=x[i])return 45;
     // Reproduce the harmonic vowel case from the audit with production F10.
     // The control input's natural cycle fluctuations are not treated as bugs.
     for(int f0:{100,137,180,220})for(int vowel:{0,1,2}){

@@ -422,10 +422,10 @@ bool testHtmlSettings(AEffect* effect,const char* root,const char* python,bool r
         if(!waitSave(values,"settings_saved"))return false;
         // Reject invalid updates after a valid save, not only during first setup.
         auto badUpdate=values;
-        put(badUpdate,"p13","17"); put(badUpdate,"index3",index+".missing");
+        put(badUpdate,"p13","17"); put(badUpdate,"index0",index+".missing");
         if(!waitSave(badUpdate,"settings_failed"))return false;
         auto preserved=get();
-        if(value(preserved,"root")!=root||value(preserved,"index3")!=index||
+        if(value(preserved,"root")!=root||value(preserved,"index0")!=index||
            std::abs(std::stod(value(preserved,"p13"))-16.0)>1e-6){
             std::cerr<<"Rejected update changed the saved configuration\n";return false;
         }
