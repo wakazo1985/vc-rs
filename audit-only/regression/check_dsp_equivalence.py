@@ -1,7 +1,8 @@
 """Run the actual old and new C++ DSP and require byte-identical output."""
 import hashlib,json,pathlib,subprocess,sys,tempfile
 root=pathlib.Path(__file__).resolve().parents[2]
-old="d1f67fb2600015a2e320da59e82417480b4d94ff"
+# Retain the last fully qualified distribution as the reference.
+old="1794e335fec0eba0adedb22bba7abd8eddd2a453"
 out=pathlib.Path(sys.argv[1])
 with tempfile.TemporaryDirectory() as temp:
     d=pathlib.Path(temp)
