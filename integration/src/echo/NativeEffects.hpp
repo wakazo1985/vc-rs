@@ -48,6 +48,7 @@ class RobotTalkBox {
   std::array<float,3200> car0{},car1{},window{},buf0{},buf1{},warped{};
   int N=1,O=1,pos=0,K=0;
   float emphasis=0,FX=0,formantRatio=1;
+  float cachedPitch=1000.f,cachedFormant=1000.f,wanted=100.f;
   float unvoiced0=0,unvoiced1=0,unvoicedOut=0;
   float strength=1,metal=0,clarity=1,metalPhase=0,controlCoef=0;
   bool firstControls=true;
@@ -173,6 +174,7 @@ public:
     buf0.fill(0);buf1.fill(0);car0.fill(0);car1.fill(0);
     d0=d1=d2=d3=d4=u0=u1=u2=u3=u4=0;pos=K=0;emphasis=FX=0;
     phase=0;frequency=100;dryPos=0;wetPower=dryPower=0;
+    cachedPitch=cachedFormant=1000.f;wanted=100.f;formantRatio=1.f;
     unvoiced0=unvoiced1=unvoicedOut=0;
     strength=clarity=1;metal=metalPhase=0;firstControls=true;
     std::fill(dry.begin(),dry.end(),0.f);warm=2*N;first=true;
@@ -190,8 +192,14 @@ public:
       metal+=(metalTarget-metal)*controlCoef;
       clarity+=(clarityTarget-clarity)*controlCoef;
     }
-    const float wanted=100.f*std::exp2(std::clamp(semitones,-24.f,24.f)/12.f);
-    formantRatio=std::exp2(std::clamp(formant,-12.f,12.f)/12.f);
+    if(semitones!=cachedPitch){
+      cachedPitch=semitones;
+      wanted=100.f*std::exp2(std::clamp(semitones,-24.f,24.f)/12.f);
+    }
+    if(formant!=cachedFormant){
+      cachedFormant=formant;
+      formantRatio=std::exp2(std::clamp(formant,-12.f,12.f)/12.f);
+    }
     if(first){frequency=wanted;first=false;}else frequency+=(wanted-frequency)*levelCoef;
     const float dt=frequency/rate,t=phase;
     float saw=2*t-1;
@@ -218,7 +226,7 @@ public:
     p=u0+h0*FX;u0=u1;u1=zeroTiny(FX-h0*p);
     q=u2+h1*u4;u2=u3;u3=zeroTiny(u4-h1*q);u4=FX;
     const float wet=.5f*(p+q); // upstream full-wet parameter taper
-    const float delayed=dry[dryPos];dry[dryPos]=voice;dryPos=(dryPos+1)%dry.size();
+    const float delayed=dry[dryPos];dry[dryPos]=voice;if(++dryPos==dry.size())dryPos=0;
     // Do not increase the voiced gain because the unvoiced portion was
     // deliberately removed from the periodic excitation. Compare like energy.
     const float voicedDry=delayed*(1-unvoicedOut);
@@ -234,7 +242,7 @@ public:
     // Ring modulation adds sum/difference sidebands to voiced LPC output.
     // Keep consonants outside the ring modulation path; no noise source.
     // 137 Hz is an initial design choice, not a vendor preset.
-    const float ring=std::sin(2*kPi*metalPhase);
+    const float ring=metal==0.f?0.f:std::sin(2*kPi*metalPhase);
     metalPhase+=137.f/rate;if(metalPhase>=1)metalPhase-=1;
     const float voiced=wet*normal*((1-metal)+metal*ring);
     const float processed=voiced+unvoicedOut*delayed;
@@ -290,7 +298,7 @@ public:
         stretch.process(in,count,out,count);
         for(int i=p;i<p+count;++i){
           updateLevels();
-          const float delayed=dry[dryPos];dry[dryPos]=clean(input[i]);dryPos=(dryPos+1)%dry.size();
+          const float delayed=dry[dryPos];dry[dryPos]=clean(input[i]);if(++dryPos==dry.size())dryPos=0;
           if(priming>0)--priming;
           if(warming){output[i]=input[i];continue;}
           const float processed=smoothedMix*output[i]*smoothedGain+(1-smoothedMix)*delayed;

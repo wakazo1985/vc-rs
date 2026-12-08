@@ -102,6 +102,7 @@ private:
   void ApplyVoiceParameters(int slot);
   std::unique_ptr<voicebank::LocalControl> mLocalControl;
   std::string mTanuesaDirectory, mTanuesaError, mTanuesaArgs;
+  uint64_t mNextSettingsPublish=0; // idle thread; commands always publish immediately
 #if IPLUG_DSP
   void ProcessVoiceBlock(sample** inputs, sample** outputs, int nFrames);
   std::unique_ptr<voicebank::NativeVoice> mNativeVoice;
@@ -135,7 +136,6 @@ private:
   voicebank::HotkeyCapture mHotkeyCapture;
   bool mHotkeyStartFailed = false;
   void SyncParametersToWorker();
-  void SyncVoiceParameters();
   void ResetFormantTrialDefaults();
   std::atomic<bool> mVoiceParamsDirty{false};
   int CalculateLatencyFrames(double blockMs) const;

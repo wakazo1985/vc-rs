@@ -35,6 +35,7 @@ jobs:
           for obsolete in ("mDiagnosticEnabled","mControlStarted","std::fill(mWetOutput"):
               assert obsolete not in cpp+hdr, obsolete
           assert "pathsSnapshot" not in worker
+          assert "SyncVoiceParameters" not in cpp+hdr
           assert "mDryDelay[static_cast<size_t>(write)] = mMonoInput[frame];" in cpp
           assert "mDryDelay[static_cast<size_t>(read)]" in cpp
           assert "mDryDelay.size() / 2" not in cpp
@@ -91,6 +92,10 @@ jobs:
           node-version: '22'
       - name: Require all known-defect regressions
         run: python3 audit-only/regression/check_known_defects.py regression-report/known-defects.json
+      - name: Require bit-exact DSP equivalence with previous approved candidate
+        run: |
+          git fetch --no-tags --depth=1 origin 1794e335fec0eba0adedb22bba7abd8eddd2a453
+          python3 audit-only/regression/check_dsp_equivalence.py regression-report/dsp-equivalence.json
       - name: Render actual production DSP on spoken speech
         run: |
           sudo apt-get update -qq

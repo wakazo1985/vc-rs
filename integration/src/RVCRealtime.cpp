@@ -653,9 +653,10 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   const int maxDelay = static_cast<int>(mDryDelay.size());
   const int delay = std::clamp(mTargetDelayFrames.load(std::memory_order_relaxed), 0, maxDelay - 1);
   const int readPosition = (mDryWritePosition + maxDelay - delay) % maxDelay;
+  int write = mDryWritePosition;
   for (int frame = 0; frame < nFrames; ++frame) {
-    const int write = (mDryWritePosition + frame) % maxDelay;
     mDryDelay[static_cast<size_t>(write)] = mMonoInput[frame];
+    if (++write == maxDelay) write = 0;
   }
 
   if (target >= 3 && mNativeVoice) {
@@ -696,10 +697,11 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
   mOutputGeneration = outputGeneration;
   const float mix = static_cast<float>(GetParam(kDryWet)->Value() / 100.0);
   const float gain = static_cast<float>(std::pow(10.0, GetParam(kOutputGain)->Value() / 20.0));
+  int read = readPosition;
   for (int frame = 0; frame < nFrames; ++frame) {
-    const int read = (readPosition + frame) % maxDelay;
     const float wet = mWetOutput[static_cast<size_t>(frame)] * gain;
     const sample mono = static_cast<sample>(voicebank::protect(mDryDelay[static_cast<size_t>(read)] * (1.0f - mix) + wet * mix));
+    if (++read == maxDelay) read = 0;
     for (int channel = 0; channel < nOut; ++channel)
       outputs[channel][frame] = mono;
   }
@@ -843,25 +845,29 @@ void RVCRealtime::ServiceLocalControl()
   } else if (command.kind == voicebank::ControlCommand::SaveSettings) {
     result = ApplyHtmlSettings(command) ? "settings_saved" : "settings_failed";
   }
-  httplib::Params settings;
-  {
-    std::lock_guard<std::mutex> lock(mStateMutex);
-    settings.emplace("bundled", mBundledRoot.empty()?"0":"1");
-    settings.emplace("warmup", StartupWarmupState());
-    settings.emplace("tanuesa_dir",mTanuesaDirectory);
-    settings.emplace("tanuesa_args",mTanuesaArgs);
-    settings.emplace("tanuesa_error",mTanuesaError);
-    settings.emplace("root", mRvcRoot.Get());
-    settings.emplace("python", mPythonPath.Get());
-    for (int i = 0; i < kVoiceCount; ++i) {
-      settings.emplace("model"+std::to_string(i), mModelPaths[i].Get());
-      settings.emplace("index"+std::to_string(i), mIndexPaths[i].Get());
+  const auto settingsNow=GetTickCount64();
+  if(command.kind==voicebank::ControlCommand::SaveSettings||settingsNow>=mNextSettingsPublish){
+    mNextSettingsPublish=settingsNow+100;
+    httplib::Params settings;
+    {
+      std::lock_guard<std::mutex> lock(mStateMutex);
+      settings.emplace("bundled", mBundledRoot.empty()?"0":"1");
+      settings.emplace("warmup", StartupWarmupState());
+      settings.emplace("tanuesa_dir",mTanuesaDirectory);
+      settings.emplace("tanuesa_args",mTanuesaArgs);
+      settings.emplace("tanuesa_error",mTanuesaError);
+      settings.emplace("root", mRvcRoot.Get());
+      settings.emplace("python", mPythonPath.Get());
+      for (int i = 0; i < kVoiceCount; ++i) {
+        settings.emplace("model"+std::to_string(i), mModelPaths[i].Get());
+        settings.emplace("index"+std::to_string(i), mIndexPaths[i].Get());
+      }
+      settings.emplace("detail", mValidationMessage.Get());
     }
-    settings.emplace("detail", mValidationMessage.Get());
+    for (int i = 0; i < kNumParams; ++i)
+      if (i != kCharacter) settings.emplace("p"+std::to_string(i), std::to_string(GetParam(i)->Value()));
+    mLocalControl->PublishSettings(std::move(settings));
   }
-  for (int i = 0; i < kNumParams; ++i)
-    if (i != kCharacter) settings.emplace("p"+std::to_string(i), std::to_string(GetParam(i)->Value()));
-  mLocalControl->PublishSettings(std::move(settings));
   const int selected = mRequestedSlot.load(std::memory_order_acquire);
   const auto audibleState=mAudibleState.load(std::memory_order_acquire);
   const int audible=AudibleSlot(audibleState);
@@ -1174,12 +1180,6 @@ int RVCRealtime::UnserializeState(const IByteChunk& chunk, int startPos)
   SyncParametersToWorker();
   UpdateFileLabels();
   return startPos;
-}
-
-void RVCRealtime::SyncVoiceParameters()
-{
-  const int selected = mConfiguredSlot.load(std::memory_order_acquire);
-  if (selected > 0) ApplyVoiceParameters(selected - 1);
 }
 
 void RVCRealtime::ApplyVoiceParameters(int slot)
