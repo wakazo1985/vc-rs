@@ -63,16 +63,17 @@ console.log(JSON.stringify({state:document.documentElement.dataset.result,sent:s
             result.append(dict(file=name,scenario=scenario,pass_=ok,**got))
     return all(x["pass_"] for x in result),dict(cases=len(result),failures=[x for x in result if not x["pass_"]])
 def peak():
-    body=capture(r"float inputPeak=0;(.*?)auto finishDiagnostics",cpp)
+    body=capture(r"float inputPeak=0;(.*?)float peak=0;",cpp)
     # Compile the actual production peak loop with asymmetric, silent,
     # anti-phase, mono and disconnected inputs; never infer host silence
     # from the mono peak alone.
     cases=[(0,.8,2,(.4,0,.8)),(.8,-.8,2,(0,.8,.8)),(0,0,2,(0,0,0)),(.8,0,1,(.8,.8,.8)),(.8,.8,0,(0,0,0))]
     results=[]
     for l,r,n,expected in cases:
-        code="#include <algorithm>\n#include <cmath>\n#include <iostream>\nint main(){float l[]={"+str(float(l))+"f},r[]={"+str(float(r))+"f};float* inputs[]={l,r};int nFrames=1;bool diagnose=true;auto NInChansConnected=[](){return "+str(n)+";};float inputPeak=0;"+body+"std::cout<<inputPeak<<' '<<leftPeak<<' '<<rightPeak;}"
+        code="#include <algorithm>\n#include <cmath>\n#include <iostream>\n#include <vector>\nint main(){std::vector<float> mMonoInput(1,-999.f);float l[]={"+str(float(l))+"f},r[]={"+str(float(r))+"f};float* inputs[]={l,r};int nFrames=1;bool diagnose=true;auto NInChansConnected=[](){return "+str(n)+";};float inputPeak=0;"+body+"std::cout<<inputPeak<<' '<<leftPeak<<' '<<rightPeak<<' '<<mMonoInput[0];}"
         got=tuple(map(float,compile_run(code).split()))
-        results.append(dict(channels=n,left=l,right=r,reported=got,expected=expected,passed=all(abs(a-b)<1e-5 for a,b in zip(got,expected))))
+        cached=l if n==1 else (l+r)*.5 if n==2 else -999.
+        results.append(dict(channels=n,left=l,right=r,reported=got,expected=(*expected,cached),passed=len(got)==4 and all(abs(a-b)<1e-5 for a,b in zip(got,(*expected,cached)))))
     return all(x["passed"] for x in results),dict(cases=results)
 def original_status():
     # Verify both main editor status and log text have an explicit original-mode guard.

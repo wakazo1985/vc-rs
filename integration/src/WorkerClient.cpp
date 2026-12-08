@@ -648,6 +648,12 @@ bool WorkerClient::stopWorker()
             return false; // retain handles; do not start a second Worker
         }
     }
+    if(ipc_&&!ipc_->configPath.empty()){
+        // Process termination has been confirmed above (or no process was launched).
+        // Retain .log and .process.log for diagnostic export; remove only transient configs.
+        DeleteFileW(utf8ToWide(ipc_->configPath+".reload").c_str());
+        DeleteFileW(utf8ToWide(ipc_->configPath).c_str());
+    }
     ipc_.reset();
     return true;
 }

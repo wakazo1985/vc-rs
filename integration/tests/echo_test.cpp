@@ -24,6 +24,15 @@ int main(){
    for(int i=0;i<d*3;++i)if(e.process(0,true)!=0)return 8;
    std::cout<<"ECHO_WET rate="<<rate<<" ms="<<ms<<" first="<<first<<" second="<<second<<" third="<<third<<'\n';
   }
+  // Explicit source reset followed by another hold must never replay the prior voice.
+  {
+    voicebank::HoldEcho reset;reset.prepare(rate);reset.setParameters(120,.55f,.5f);
+    for(int i=0;i<rate/2;++i)reset.process(.25f,true);
+    reset.reset();reset.reset();
+    for(int i=0;i<rate;++i)if(reset.process(0,true)!=0)return 11;
+    reset.prepare(rate*2);reset.setParameters(120,.55f,.5f);
+    for(int i=0;i<rate;++i)if(reset.process(0,true)!=0)return 12;
+  }
   voicebank::HoldEcho e;e.prepare(rate);e.setParameters(120,0,.5f);
   for(int i=0;i<rate;++i){float x=.2f*std::sin(2*voicebank::kPi*213*i/rate);if(e.process(x,true)!=x)return 9;}
   e.reset();e.setParameters(120,1,0);

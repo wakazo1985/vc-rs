@@ -35,9 +35,11 @@ int main(int argc,char** argv){
         float mix=section==5?0.f:1.f;
         float strength=section==1?.7f:1.f,metal=section==1?.8f:0.f,clarity=section==2?.3f:1.f;
         v.process(slot,in.data(),y.data(),n,slot==3?-8.f:pitch,formant,mix,1.f,strength,metal,clarity);
-        e.setParameters(120,.55f,.5f);
+        if(pos==0&&(section==2||section==3||section==6))e.reset();
+        e.setParameters(section==6?60:120,.55f,.5f);
         for(int i=0;i<n;++i){
-          y[i]=e.process(y[i],section==2||section==3);
+          const bool held=section==2||section==3||(section==6&&(pos+i)%2048<1800);
+          y[i]=e.process(y[i],held);
           if(!std::isfinite(y[i]))return 3;
         }
         if(std::fwrite(y.data(),sizeof(float),n,out)!=size_t(n))return 4;

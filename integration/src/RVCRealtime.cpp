@@ -514,6 +514,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   float inputPeak=0;
   float leftPeak=0,rightPeak=0;
   const int inputChannels=NInChansConnected();
+  const bool monoPrepared=diagnose&&inputChannels>0&&nFrames<=static_cast<int>(mMonoInput.size());
   if(diagnose&&inputChannels>0){
     for(int i=0;i<nFrames;++i){
       const float l=static_cast<float>(inputs[0][i]);
@@ -522,16 +523,17 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
       if(std::isfinite(r))rightPeak=std::max(rightPeak,std::abs(r));
       const float v=inputChannels==1?l:static_cast<float>(0.5*(inputs[0][i]+inputs[1][i]));
       if(std::isfinite(v))inputPeak=std::max(inputPeak,std::abs(v));
+      if(monoPrepared)mMonoInput[static_cast<size_t>(i)]=inputChannels==1?static_cast<float>(0.5*(inputs[0][i]+inputs[0][i])):v;
     }
   }
-  auto finishDiagnostics=[&]() noexcept {
+  float peak=0;uint64_t clip=0,invalid=0;
+  const auto measureOutput=[&](float v) noexcept {
+    if(!std::isfinite(v)){++invalid;return;}
+    const float a=std::abs(v);peak=std::max(peak,a);if(a>=1.0f)++clip;
+  };
+  auto finishDiagnostics=[&](bool alreadyMeasured=false) noexcept {
     if(!diagnose)return;
-    float peak=0;uint64_t clip=0,invalid=0;
-    for(int i=0;i<nFrames;++i){
-      const float v=static_cast<float>(outputs[0][i]);
-      if(!std::isfinite(v)){++invalid;continue;}
-      const float a=std::abs(v);peak=std::max(peak,a);if(a>=1.0f)++clip;
-    }
+    if(!alreadyMeasured)for(int i=0;i<nFrames;++i)measureOutput(static_cast<float>(outputs[0][i]));
     auto updatePeak=[](std::atomic<float>& target,float value) noexcept {
       float old=target.load(std::memory_order_relaxed);
       while(value>old&&!target.compare_exchange_weak(old,value,std::memory_order_relaxed)){}
@@ -551,7 +553,7 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   mOutputSource = -1;
   mOutputGeneration = 0;
   mAuditRead.store(0,std::memory_order_relaxed);mAuditConverted.store(false,std::memory_order_relaxed);
-  ProcessVoiceBlock(inputs, outputs, nFrames);
+  ProcessVoiceBlock(inputs, outputs, nFrames, monoPrepared);
   mAudibleState.store((mOutputGeneration<<3)|static_cast<uint64_t>(mOutputSource+1),std::memory_order_release);
   if(nFrames>0&&NOutChansConnected()>0)mAudioCallbackId.fetch_add(1,std::memory_order_relaxed);
   if (!mControlOwner.load(std::memory_order_acquire) || !mHoldEcho || nFrames <= 0 || NOutChansConnected() <= 0) { finishDiagnostics(); return; }
@@ -575,19 +577,21 @@ void RVCRealtime::ProcessBlock(sample** inputs, sample** outputs, const int nFra
   mLastEchoState=echoState;mLastEchoSource=mOutputSource;mLastEchoGeneration=mOutputGeneration;
   mHoldEcho->setParameters(float(GetParam(kEchoTime)->Value()),float(GetParam(kEchoLevel)->Value()/100.0),float(GetParam(kEchoFeedback)->Value()/100.0));
   float echoWetPeak=0;
+  const int outputChannels=NOutChansConnected();
   for (int i = 0; i < nFrames; ++i) {
     const float dry=static_cast<float>(outputs[0][i]);
     const float effected=(held||mHoldEcho->active())?mHoldEcho->process(dry,held):dry;
     echoWetPeak=std::max(echoWetPeak,std::abs(effected-dry));
     const sample mono=static_cast<sample>(mSourceTransition.process(effected,mOutputSource,mOutputTransitionEpoch));
-    for (int ch = 0; ch < NOutChansConnected(); ++ch) outputs[ch][i] = mono;
+    for (int ch = 0; ch < outputChannels; ++ch) outputs[ch][i] = mono;
+    if(diagnose)measureOutput(static_cast<float>(mono));
   }
   float previous=mDiagEchoWetPeak.load(std::memory_order_relaxed);
   while(echoWetPeak>previous&&!mDiagEchoWetPeak.compare_exchange_weak(previous,echoWetPeak,std::memory_order_relaxed)){}
-  finishDiagnostics();
+  finishDiagnostics(true);
 }
 
-void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int nFrames)
+void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int nFrames, bool monoPrepared)
 {
   const int nIn = NInChansConnected();
   const int nOut = NOutChansConnected();
@@ -627,10 +631,12 @@ void RVCRealtime::ProcessVoiceBlock(sample** inputs, sample** outputs, const int
     return;
   }
 
-  const sample* inL = inputs[0];
-  const sample* inR = inputs[nIn > 1 ? 1 : 0];
-  for (int frame = 0; frame < nFrames; ++frame)
-    mMonoInput[static_cast<size_t>(frame)] = static_cast<float>(0.5 * (inL[frame] + inR[frame]));
+  if(!monoPrepared){
+    const sample* inL = inputs[0];
+    const sample* inR = inputs[nIn > 1 ? 1 : 0];
+    for (int frame = 0; frame < nFrames; ++frame)
+      mMonoInput[static_cast<size_t>(frame)] = static_cast<float>(0.5 * (inL[frame] + inR[frame]));
+  }
 
   rvc::WorkerClient::AudioResult audio;
   uint64_t outputGeneration=0;
@@ -868,6 +874,10 @@ void RVCRealtime::ServiceLocalControl()
       if (i != kCharacter) settings.emplace("p"+std::to_string(i), std::to_string(GetParam(i)->Value()));
     mLocalControl->PublishSettings(std::move(settings));
   }
+  // The browser polls at 1 s; bounded status snapshots avoid idle string churn.
+  // Always complete commands immediately, independently of the snapshot interval.
+  if(!result&&settingsNow<mNextStatusPublish)return;
+  mNextStatusPublish=settingsNow+25;
   const int selected = mRequestedSlot.load(std::memory_order_acquire);
   const auto audibleState=mAudibleState.load(std::memory_order_acquire);
   const int audible=AudibleSlot(audibleState);

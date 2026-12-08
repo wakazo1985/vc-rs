@@ -327,11 +327,11 @@ class HoldEcho {
   float rate=48000,wet=.55f,feedback=.5f,wetTarget=.55f,fbTarget=.5f,timeMs=120.f;
   float damp=0,hp=0,lpCoef=0,hpCoef=0,smooth=0;
   int ramp=0,rampLength=1;
-  bool wasHeld=false;
-  void clearHistory()noexcept{std::fill(history.begin(),history.end(),0.f);write=0;damp=hp=0;}
+  bool wasHeld=false,historyClean=true;
+  void clearHistory()noexcept{if(!historyClean)std::fill(history.begin(),history.end(),0.f);historyClean=true;write=0;damp=hp=0;}
 public:
   void prepare(float sr){
-    rate=std::max(8000.f,sr);history.assign(size_t(std::ceil(rate*.500))+2,0.f);
+    rate=std::max(8000.f,sr);history.assign(size_t(std::ceil(rate*.500))+2,0.f);historyClean=true;
     rampLength=std::max(1,int(std::lround(rate*.010f)));
     lpCoef=1-std::exp(-2*kPi*4500.f/rate);hpCoef=1-std::exp(-2*kPi*120.f/rate);
     smooth=1-std::exp(-1/(rate*.010f));reset();
@@ -352,10 +352,12 @@ public:
     if(!held&&ramp==0)return input;
     ramp=std::clamp(ramp+(held?1:-1),0,rampLength);
     wet+=(wetTarget-wet)*smooth;feedback+=(fbTarget-feedback)*smooth;
-    const float repeat=history[(write+history.size()-delay)%history.size()];
+    const size_t read=write>=delay?write-delay:write+history.size()-delay;
+    const float repeat=history[read];
     hp=zeroTiny(hp+hpCoef*(repeat-hp));
     damp=zeroTiny(damp+lpCoef*(repeat-hp-damp));
     history[write]=held?zeroTiny(clean(input)+feedback*damp):0.f;
+    historyClean=false;
     if(++write==history.size())write=0;
     const float added=wet*float(ramp)/rampLength*repeat;
     return added==0.f?input:protect(input+added);
