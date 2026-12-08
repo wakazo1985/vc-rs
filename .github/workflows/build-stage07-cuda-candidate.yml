@@ -94,7 +94,9 @@ jobs:
         run: python3 audit-only/regression/check_known_defects.py regression-report/known-defects.json
       - name: Require bit-exact DSP equivalence with previous approved candidate
         run: |
-          git fetch --no-tags --depth=1 origin 1794e335fec0eba0adedb22bba7abd8eddd2a453
+          BASELINE=$(python3 -c 'import ast,pathlib; a=ast.parse(pathlib.Path("audit-only/regression/check_dsp_equivalence.py").read_text()); print(next(n.value.value for n in a.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="old" for t in n.targets)))')
+          git fetch --no-tags --depth=1 origin "$BASELINE"
+          git cat-file -e "$BASELINE:integration/src/echo/NativeEffects.hpp"
           python3 audit-only/regression/check_dsp_equivalence.py regression-report/dsp-equivalence.json
       - name: Render actual production DSP on spoken speech
         run: |
